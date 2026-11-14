@@ -58,7 +58,7 @@
    *   section-ink   group and section headings: neutral, one step off ink.
    *                 Structure reads from size and spacing, not a third hue.
    * All text roles hold ≥4.5:1 on canvas, paper, panel and their own wash. */
-  --color-section-ink: #4b453e;
+  --color-section-ink: #3D3833;
   --color-selected: #dfe8f0;
   --color-selected-ink: #1d4d6d;
   --color-attention: #b33a12;
@@ -99,10 +99,9 @@
   --color-primary-foreground: #FFFFFF;
   --color-sidebar: #fbfaf6;
 
-  /* Fraunces/Space Grotesk/JetBrains Mono carry no CJK glyphs — the fallback
-   * stacks keep the Latin identity and land Chinese on deliberate Song-style
-   * serif (display) and system sans (body/mono) faces. */
-  --font-display: 'Newsreader Variable', 'Newsreader', Georgia, 'Songti SC', 'Noto Serif SC', 'SimSun', serif;
+  /* Interface headings share the interface family; size, weight and spacing
+   * supply the display treatment rather than a second typeface. */
+  --font-display: var(--font-sans);
   --font-sans: 'Instrument Sans Variable', 'Instrument Sans', ui-sans-serif, system-ui, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
   /* Mono text is copied and typed back: JetBrains Mono's contextual
@@ -147,7 +146,7 @@
   --color-amber-rule: #96783F;
   --color-success: #9AC6AE;
   --color-danger: #F1A29A;
-  --color-section-ink: #C1C5C5;
+  --color-section-ink: #CDCFCD;
   --color-selected: #24323B;
   --color-selected-ink: #A3CBDE;
   --color-attention: #F4AE8D;
@@ -1450,7 +1449,7 @@ body[data-pane-resizing='true'] {
  * the composer tray and the sent bubble. Soft 10px tiles on a faint ink or
  * warm wash, no borders — the same language as the header pills. */
 .context-chip-quote-mark {
-  font-family: var(--font-display);
+  font-family: var(--kiki-prose-font, var(--font-sans));
   font-size: 18px;
   line-height: 1;
   transform: translateY(3px);
@@ -1673,8 +1672,8 @@ input[data-add-search]:focus-visible {
 }
 /* Assistant answers read as set prose: Newsreader for Latin at a reading
  * size, with Chinese falling through to the UI sans faces (a Song face at
- * this size reads thin and spotty on Windows) rather than the display
- * stack's Song fallbacks. Code, tables and chrome inside keep their own
+ * this size reads thin and spotty on Windows). Headings share the answer's
+ * prose family. Code, tables and chrome inside keep their own
  * families. Prose takes the full transcript column like every other row:
  * the column (--kiki-chat-content-width) is the one measure, so answers,
  * bubbles, activity rows and cards all end on the same right edge. */
@@ -1725,7 +1724,7 @@ input[data-add-search]:focus-visible {
 .kiki-md h2,
 .kiki-md h3,
 .kiki-md h4 {
-  font-family: var(--font-display);
+  font-family: var(--kiki-prose-font, var(--font-sans));
   font-weight: 600;
   letter-spacing: -0.01em;
   margin: 0.9em 0 0.35em;

@@ -2,9 +2,9 @@
  * The GUI's one icon family. Every drawn mark in the app comes from here.
  *
  * Spec: a 16px viewBox with content kept inside the 2–14 box, a 1.35 stroke,
- * round caps and joins, no fill, `stroke="currentColor"`. Three rendered
- * sizes only: 12 (inline — relation marks, chevrons, tag prefixes), 14
- * (timeline row heads, row actions) and 16 (navigation, header buttons).
+ * round caps and joins, no fill, `stroke="currentColor"`. Render at 12 inline,
+ * 14 or 16 beside text, and 20 inside circular buttons. Line marks should span
+ * 9–12 units of the 16-unit viewBox to keep proportions consistent.
  * Colour is inherited from the text; resting marks sit at `ink-faint`.
  *
  * Unicode glyphs (◧ ⌕ ✎ ☰ ⋯ × ✓ ▸) are never icons: they come from different
@@ -50,6 +50,9 @@ export type IconName =
   | 'close'
   | 'menu'
   | 'more'
+  // The same three dots stacked, for a control whose own space is a tall
+  // column (a list row's action strip beside two lines of text).
+  | 'moreVertical'
   | 'plus'
   | 'arrowRight'
   | 'arrowDown'
@@ -67,6 +70,7 @@ export type IconName =
   | 'collapse'
   | 'grip'
   | 'stop'
+  | 'trash'
   | 'quote'
   | 'star'
   | 'starFilled'
@@ -90,12 +94,13 @@ export type IconName =
   | 'smartphone'
   | 'plugin';
 
-export type IconSize = 12 | 14 | 16;
+export type IconSize = 12 | 14 | 16 | 20;
 
 const SIZE_CLASS: Record<IconSize, string> = {
   12: 'h-3 w-3',
   14: 'h-3.5 w-3.5',
   16: 'h-4 w-4',
+  20: 'h-5 w-5',
 };
 
 const PATHS: Record<IconName, ReactNode> = {
@@ -211,9 +216,10 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   chevron: <path d="m6 3.8 4.2 4.2L6 12.2" />,
-  close: <path d="m4.5 4.5 7 7m0-7-7 7" />,
+  close: <path d="m3.5 3.5 9 9m0-9-9 9" />,
   menu: <path d="M2.8 4.5h10.4M2.8 8h10.4M2.8 11.5h10.4" />,
   more: <path d="M3.5 8h.01M8 8h.01M12.5 8h.01" strokeWidth={2.2} />,
+  moreVertical: <path d="M8 3.5v.01M8 8v.01M8 12.5v.01" strokeWidth={2.2} />,
   plus: <path d="M8 3v10M3 8h10" />,
   arrowRight: <path d="M3 8h10m-3.8-3.8L13 8l-3.8 3.8" />,
   arrowDown: <path d="M8 3v10m-3.8-3.8L8 13l3.8-3.8" />,
@@ -264,7 +270,8 @@ const PATHS: Record<IconName, ReactNode> = {
   collapse: <path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5l4-4M6.5 9.5l-4 4" />,
   // Six dots: a drag handle.
   grip: <path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" strokeWidth={2.2} />,
-  stop: <rect x="4.5" y="4.5" width="7" height="7" rx="1.2" fill="currentColor" />,
+  stop: <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />,
+  trash: <path d="M2.5 4h11M6.5 4V2.9a.4.4 0 0 1 .4-.4h2.2a.4.4 0 0 1 .4.4V4m-7.2 0 .65 8.15a1.4 1.4 0 0 0 1.4 1.35h3.3a1.4 1.4 0 0 0 1.4-1.35L13.7 4M6.6 6.8v4.4m2.8-4.4v4.4" />,
   quote: <path d="M3 11.5c0-3 1-5 3.5-6M9 11.5c0-3 1-5 3.5-6M3 11.5h2.6V9H3zM9 11.5h2.6V9H9z" />,
   star: <path d="M8 2l1.6 3.4 3.7.5-2.7 2.6.7 3.7L8 10.4l-3.3 1.8.7-3.7L2.7 5.9l3.7-.5z" />,
   starFilled: <path d="M8 2l1.6 3.4 3.7.5-2.7 2.6.7 3.7L8 10.4l-3.3 1.8.7-3.7L2.7 5.9l3.7-.5z" fill="currentColor" />,
@@ -346,7 +353,7 @@ const PATHS: Record<IconName, ReactNode> = {
 
 interface IconProps {
   readonly name: IconName;
-  /** One of the three family sizes. Ignored when `className` sets its own box. */
+  /** One of the family sizes. Ignored when `className` sets its own box. */
   readonly size?: IconSize;
   /** Extra classes (colour, rotation). A class containing `h-` replaces the size box. */
   readonly className?: string;

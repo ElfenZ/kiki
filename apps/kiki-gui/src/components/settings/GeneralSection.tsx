@@ -14,7 +14,7 @@ import {
 } from '@kiki/session-core/settings';
 import { useHost } from '../../host';
 import { useI18n } from '../../i18n';
-import { useCoarsePointer, usePhoneMode } from '../../lib/layoutHooks';
+import { usePhoneMode } from '../../lib/layoutHooks';
 import { useOptionalConnection } from '../../state/connection';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Toggle } from '../controls';
@@ -41,9 +41,9 @@ export function GeneralSection() {
   const [desktopPrefs, setDesktopPrefs] = useState(readDesktopPrefs);
   const [confirmClearDrafts, setConfirmClearDrafts] = useState(false);
   const isDesktop = host.kind === 'tauri';
-  // Touch: Enter is always the newline key there, so the send-key choice has
-  // nothing to choose. Phone mode: the terminal's opt-in.
-  const coarsePointer = useCoarsePointer();
+  // Phone mode is the one place Enter is always the newline key: a software
+  // keyboard has no Shift or Ctrl to fall back on, so the send-key choice has
+  // nothing to choose there. A touch laptop or tablet keeps the choice.
   const phoneMode = usePhoneMode();
 
   useEffect(() => {
@@ -81,7 +81,11 @@ export function GeneralSection() {
 
       <SectionCard id="st-card-composer" title={t('st.composer.title')} scope="app">
         <SettingsBox>
-          {coarsePointer ? null : (
+          {/* A phone has no Shift or Ctrl on its software keyboard, so Enter is
+              fixed as the newline key there and this choice has nothing to
+              choose. Every other surface — a touch laptop or tablet included
+              — keeps the setting and follows it. */}
+          {phoneMode ? null : (
             <SettingField
               label={t('st.composer.sendShortcut')}
               labelId="send-shortcut-label"

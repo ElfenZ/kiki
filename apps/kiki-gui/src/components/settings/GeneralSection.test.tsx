@@ -285,6 +285,39 @@ describe('PlanSettings plan gate defaults', () => {
     expect(app.querySelector('[data-sidebar-nav-toggles]')).toBeNull();
   });
 
+  it('offers the send shortcut on a touch laptop, and only leaves it out on a phone', async () => {
+    // jsdom has no matchMedia; phone mode is the only query the card asks about.
+    const mediaWindow = window as unknown as Record<string, unknown>;
+    const original = mediaWindow['matchMedia'];
+    const stub = (phone: boolean) => {
+      mediaWindow['matchMedia'] = (query: string) => ({
+        matches: phone ? query.includes('pointer: coarse') && query.includes('max-width: 639px') : query === '(pointer: coarse)',
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      });
+    };
+    try {
+      // A touch laptop reports a coarse pointer at desktop width: the choice applies.
+      stub(false);
+      const laptop = await renderSection('general');
+      expect(laptop.querySelector('#send-shortcut-select')).not.toBeNull();
+
+      // A phone has no Shift or Ctrl on its software keyboard, so Enter stays
+      // the newline key there and the choice has nothing to choose.
+      stub(true);
+      const phone = await renderSection('general');
+      expect(phone.querySelector('#send-shortcut-select')).toBeNull();
+    } finally {
+      if (original === undefined) delete mediaWindow['matchMedia'];
+      else mediaWindow['matchMedia'] = original;
+    }
+  });
+
   it('offers four permission defaults, saving review immediately', async () => {
     const container = await renderSection('permissions');
     const card = container.querySelector('#st-card-permission-defaults')!;

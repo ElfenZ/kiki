@@ -277,7 +277,7 @@ export function SettingsNavTree({
         data-settings-nav-leaf={id}
         aria-current={isCurrent ? 'page' : undefined}
         onClick={() => { onNavigate(id as SectionId); onAfterNavigate?.(); }}
-        className={`row-interactive flex h-8 items-center gap-2 px-3 text-left text-[13px] pointer-coarse:h-11 pointer-coarse:text-[15px] ${
+        className={`row-interactive flex h-8 items-center gap-2 pl-5 pr-3 text-left ${SETTINGS_NAV_ITEM_SIZE} pointer-coarse:h-11 ${
           isCurrent ? 'font-medium text-ink' : 'text-ink-soft hover:text-ink'
         }`}
       >
@@ -332,7 +332,7 @@ export function SettingsNavTree({
       ) : null}
       {groups.map((node) => (
         <div key={node.id} data-settings-nav-group={node.id}>
-          <p className="flex h-7 items-center px-2 text-[12px] font-medium text-section-ink">
+          <p className={`flex h-7 items-center pl-2 pr-3 ${SETTINGS_GROUP_LABEL_SIZE} font-semibold text-section-ink`}>
             {t(node.labelKey)}
           </p>
           <div className="flex flex-col gap-0.5">
@@ -348,6 +348,9 @@ export function SettingsNavTree({
     </div>
   );
 }
+
+export const SETTINGS_GROUP_LABEL_SIZE = 'text-[13px] pointer-coarse:text-[15px]';
+export const SETTINGS_NAV_ITEM_SIZE = 'text-[13px] pointer-coarse:text-[15px]';
 
 export function SettingsNav({
   active,

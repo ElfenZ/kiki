@@ -467,7 +467,7 @@ export function ProfileSelect({
 
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Escape/arrow handling
-    <div ref={rootRef} className="relative min-w-0" data-profile-select onKeyDown={(e) => {
+    <div ref={rootRef} className="relative flex min-w-0 items-center" data-profile-select onKeyDown={(e) => {
       if (e.key === 'Escape' && open) {
         e.stopPropagation();
         close(true);
@@ -508,7 +508,7 @@ export function ProfileSelect({
         }}
         className={showPersona === true
           ? 'flex h-7 min-w-0 max-w-44 items-center gap-1.5 rounded-full pr-1.5 pl-1.5 text-[13px] font-medium text-ink outline-none transition-colors hover:bg-ink/[0.04] focus-visible:ring-2 focus-visible:ring-selected-ink/40 disabled:opacity-60 pointer-coarse:h-10'
-          : `${STATUS_SEGMENT_CLASS} max-w-52 ${pending ? 'pr-5 font-medium text-accent-ink hover:text-accent-ink' : choice.profile !== undefined || choice.profile_file !== undefined ? STATUS_SEGMENT_SET : ''} disabled:cursor-not-allowed disabled:opacity-60`}
+          : `${STATUS_SEGMENT_CLASS} max-w-52 ${pending ? 'pr-8 pointer-coarse:pr-12 font-medium text-accent-ink hover:text-accent-ink' : choice.profile !== undefined || choice.profile_file !== undefined ? STATUS_SEGMENT_SET : ''} disabled:cursor-not-allowed disabled:opacity-60`}
       >
         {showPersona === true ? (
           <>
@@ -526,13 +526,17 @@ export function ProfileSelect({
       </button>
 
       {pending && onCancelPending !== undefined ? (
+        // In the row, not over it: an absolutely placed ✕ had to guess the
+        // width of a label that changes with the profile name, and on touch it
+        // grew to 32px and covered the last character. As a sibling it takes
+        // its own space, so the label truncates before reaching it.
         <button
           type="button"
           data-execution-cancel-pending
           aria-label={t('composer.execution.cancelPending')}
           title={t('composer.execution.cancelPending')}
           onClick={() => { onCancelPending(); }}
-          className="absolute top-1/2 right-1.5 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded-full text-accent-ink transition-colors hover:bg-accent-ink/[0.08] focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none pointer-coarse:h-8 pointer-coarse:w-8"
+          className="-ml-6 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-accent-ink transition-colors hover:bg-accent-ink/[0.08] focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none pointer-coarse:-ml-9 pointer-coarse:h-8 pointer-coarse:w-8"
         >
           <Icon name="close" size={12} />
         </button>

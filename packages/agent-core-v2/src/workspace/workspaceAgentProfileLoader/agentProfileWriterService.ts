@@ -4,7 +4,7 @@ import { executorPromptSchema } from '@kiki/agent-profiles/executorPrompt';
 import { KikiContextSchema } from '@kiki/agent-profiles/agentProfile';
 import { modelProfilePatchToWire, subagentLeasePatchToWire } from '@kiki/agent-profiles/modelPromptProjection';
 import { PromptOverridesSchema } from '@kiki/agent-profiles/promptOverrides';
-import { recipeOptionValuesSchema, updateNamedAgentModelProfileEntrySchema, updateNamedAgentSubagentEntrySchema } from '@kiki/protocol';
+import { executorInstanceChoiceSchema, executorLaunchPatchSchema, recipeOptionValuesSchema, updateNamedAgentModelProfileEntrySchema, updateNamedAgentSubagentEntrySchema } from '@kiki/protocol';
 import { join } from 'pathe';
 
 import { atomicCreate, atomicWrite } from '#/_base/utils/fs';
@@ -73,6 +73,8 @@ const TOP_LEVEL_KEYS = new Set([
   'whenToUse',
   'main',
   'executor',
+  'executorInstance',
+  'executorLaunch',
   'executorPrompt',
   'allowKikiSubagents',
   'kikiContext',
@@ -561,6 +563,14 @@ function validateRequest(request: AgentProfileWriteRequest): void {
     issues.push({ path: 'main', message: 'main must be boolean or null' });
   }
   validateOptionalString(request.executor, 'executor', issues);
+  if (request.executorInstance !== undefined && request.executorInstance !== null
+    && !executorInstanceChoiceSchema.safeParse(request.executorInstance).success) {
+    issues.push({ path: 'executorInstance', message: 'executorInstance must be main, auto, an instance id, an account mapping, or null' });
+  }
+  if (request.executorLaunch !== undefined && request.executorLaunch !== null
+    && !executorLaunchPatchSchema.safeParse(request.executorLaunch).success) {
+    issues.push({ path: 'executorLaunch', message: 'executorLaunch must be an executor launch patch or null' });
+  }
   if (request.allowKikiSubagents !== undefined && request.allowKikiSubagents !== null && typeof request.allowKikiSubagents !== 'boolean') {
     issues.push({ path: 'allowKikiSubagents', message: 'allowKikiSubagents must be boolean or null' });
   }
@@ -640,6 +650,8 @@ function validateRequest(request: AgentProfileWriteRequest): void {
     request.whenToUse,
     request.main,
     request.executor,
+    request.executorInstance,
+    request.executorLaunch,
     request.executorPrompt,
     request.allowKikiSubagents,
     request.kikiContext,

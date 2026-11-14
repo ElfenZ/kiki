@@ -1,10 +1,15 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 
 import { downloadToFile, type FetchLike } from '#/app/capability/host';
 import { extractBinaryZip } from '#/os/backends/node-local/binaryArchive';
+
+const execFileAsync = promisify(execFile);
+const CHROME_SANDBOX_ACE = '*S-1-15-2-1:(OI)(CI)RX';
 
 export const BROWSER_DRIVER_VERSION = '0.38.2';
 const RELEASE = 'https://raw.githubusercontent.com/X-T-E-R/kiki/4c64f17a9dbc5ded7b08157204468995d3931566/';
@@ -18,6 +23,11 @@ export const BROWSER_DRIVER_FILES: Readonly<Record<string, { url: string; sha256
 };
 export const CHROME_METADATA_URL = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json';
 export type BrowserResourceReporter = (step: string, percent?: number) => void;
+
+async function grantChromeSandboxAccess(directory: string): Promise<void> {
+  if (process.platform !== 'win32') return;
+  await execFileAsync('icacls', [directory, '/grant', CHROME_SANDBOX_ACE, '/T', '/C', '/Q'], { windowsHide: true }).catch(() => undefined);
+}
 
 export function browserResourcePaths(home: string) {
   const root = join(home, 'browser', 'resources');
@@ -136,6 +146,7 @@ async function downloadAndInstallChrome(home: string, report: BrowserResourceRep
     const extracted = join(staging, 'extracted');
     await mkdir(extracted);
     await extractBinaryZip(archive, extracted);
+    await grantChromeSandboxAccess(extracted);
     signal?.throwIfAborted();
     report('verify');
     const files = Object.fromEntries(await Promise.all(['chrome.exe', 'chrome.dll'].map(async (name) => [name, await digest(join(extracted, 'chrome-win64', name))])));
@@ -146,7 +157,7 @@ async function downloadAndInstallChrome(home: string, report: BrowserResourceRep
 }
 
 export async function installBrowserChrome(home: string, report: BrowserResourceReporter, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<void> {
-  if (await installedBrowserChrome(home) !== undefined) return;
+  if (await installedBrowserChrome(home) !== undefined) { await grantChromeSandboxAccess(browserResourcePaths(home).chromeDirectory); return; }
   await downloadAndInstallChrome(home, report, fetchImpl, signal);
 }
 

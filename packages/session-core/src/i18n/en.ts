@@ -3186,6 +3186,7 @@ export const en = {
   'st.skin.accent': 'Accent color',
   'st.skin.accentReset': 'Use the skin\'s accent',
   'st.skin.font': 'Interface font',
+  'st.skin.fontHint': 'Type used for the interface, menus, buttons and headings.',
   'st.skin.fontMono': 'Code font',
   'st.skin.fontSkin': 'From the skin',
   'st.skin.fontSkinNamed': 'From the skin · {face}',

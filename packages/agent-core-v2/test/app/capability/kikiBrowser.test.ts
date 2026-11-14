@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
@@ -124,6 +126,23 @@ describe('browser components in isolated Kiki home', () => {
     expect(await installedBrowserChrome(home)).toEqual({ executable: browserResourcePaths(home).chrome, version });
     expect(await readdir(browserResourcePaths(home).root)).toEqual(['chrome']);
   });
+
+  it.skipIf(process.platform !== 'win32')('grants the Chrome sandbox access ACE when installing and when repairing an existing tree', async () => {
+    const isolated = await mkdtemp(join(tmpdir(), 'browser-ace-'));
+    try {
+      const ace = (path: string) => execFileSync('powershell', ['-NoProfile', '-Command', `(Get-Acl -LiteralPath '${path}').Sddl`], { windowsHide: true, encoding: 'utf8' }).includes(';;;AC)');
+      const chrome = browserResourcePaths(isolated).chrome;
+      await installBrowserChrome(isolated, () => {}, fetchSource);
+      expect(ace(chrome)).toBe(true);
+      execFileSync('icacls', [browserResourcePaths(isolated).chromeDirectory, '/remove:g', '*S-1-15-2-1', '/T', '/C', '/Q'], { windowsHide: true });
+      expect(ace(chrome)).toBe(false);
+      await installBrowserChrome(isolated, () => {}, fetchSource);
+      expect(ace(chrome)).toBe(true);
+      expect(await readdir(browserResourcePaths(isolated).root)).toEqual(['chrome']);
+    } finally {
+      await rm(isolated, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    }
+  }, 60_000);
 
   it('repairs corrupted managed driver files while preserving them when the replacement download fails', async () => {
     const entry = createKikiBrowserEntry(ctx());

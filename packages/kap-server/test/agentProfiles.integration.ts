@@ -2850,6 +2850,7 @@ describe('GET /api/agents', () => {
         allowed_models: ['fixture/a'], allowed_efforts: ['max'], can_spawn_subagents: true, preferred_subagents: ['explore'], deny_subagents: ['blocked'],
         allowed_subagents: ['explore', { name: 'reviewer', model_alias: 'fixture/b', thinking_effort: 'high' }],
         model_profiles: [{ alias: 'fixture/a', when: 'long tasks', thinking_effort: 'max' }],
+        executor_instance: 'auto',
       }),
     });
     const patched = (await patch.json()) as Envelope<unknown>;
@@ -2857,6 +2858,7 @@ describe('GET /api/agents', () => {
     expect(patched.data).toMatchObject({
       main: true, restrict_models_to_menu: true, allowed_models: ['fixture/a'], allowed_efforts: ['max'], can_spawn_subagents: true, preferred_subagents: ['explore'], deny_subagents: ['blocked'],
       model_profiles: [{ alias: 'fixture/a', when: 'long tasks', thinking_effort: 'max' }],
+      executor_instance: 'auto',
     });
     const subagents = (patched.data as { allowed_subagents?: unknown[] }).allowed_subagents;
     expect(subagents?.[0]).toBe('explore');

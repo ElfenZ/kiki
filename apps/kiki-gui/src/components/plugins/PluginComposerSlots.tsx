@@ -275,7 +275,7 @@ export function buildPluginPanelHref(input: {
 }): string {
   const params = new URLSearchParams();
   params.set('panel', `${input.pluginId}:${input.panelId}`);
-  const effectiveSessionId = input.sessionId ?? readLastSessionId();
+  const effectiveSessionId = input.sessionId ?? (input.workspaceId === undefined ? readLastSessionId() : undefined);
   if (effectiveSessionId !== undefined && effectiveSessionId !== '') {
     params.set('session', effectiveSessionId);
   } else if (input.workspaceId !== undefined && input.workspaceId !== '') {
@@ -350,7 +350,7 @@ export function useExecutePluginSlotAction() {
         ) {
           return true;
         }
-        const targetSessionId = sessionId ?? readLastSessionId();
+        const targetSessionId = sessionId;
         if (targetSessionId !== undefined && targetSessionId !== '') {
           const targetRoute = `/s/${encodeURIComponent(targetSessionId)}`;
           const alreadyAtTargetSession =

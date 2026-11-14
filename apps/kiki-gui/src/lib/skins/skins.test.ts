@@ -68,6 +68,16 @@ afterEach(() => {
 });
 
 describe('built-in skins', () => {
+  it('distinguishes explicitly defined section ink from soft body ink', () => {
+    for (const skin of BUILTIN_SKINS) {
+      for (const theme of declaredVariants(skin)) {
+        const colors = skin.variants[theme]!.colors;
+        if (colors?.sectionInk !== undefined) {
+          expect(colors.sectionInk.toUpperCase(), `${skin.id}/${theme}`).not.toBe(colors.inkSoft?.toUpperCase());
+        }
+      }
+    }
+  });
   it('ships exactly six paired families with complete palettes and Inkstone as the default dark', () => {
     expect(BUILTIN_SKINS.map((skin) => skin.id)).toEqual(['paper', 'porcelain', 'celadon', 'apricot', 'iris', 'contrast']);
     for (const skin of BUILTIN_SKINS) {

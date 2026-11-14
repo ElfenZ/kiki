@@ -82,6 +82,18 @@ describe('ProviderConnectionExtras', () => {
     expect(button(container, 'Save')?.disabled ?? true).toBe(true);
   });
 
+  it('reads a stored model source into the draft instead of reporting an unsaved change', async () => {
+    // A connection whose model list is pinned arrives with a source the form's
+    // own default does not have. Reading it is not an edit: an editor that
+    // called it one would keep the whole settings page flagged as unsaved from
+    // its first paint, with nothing on screen to save.
+    getProviderEntity.mockResolvedValue({ ...ENTITY, model_source: 'static' });
+    const container = await render();
+    expect(container.querySelector('[data-provider-model-source]')?.textContent).toContain('Configured only');
+    expect(container.querySelector('[data-settings-draft="provider-extras-gw"]')?.getAttribute('data-dirty')).toBeNull();
+    expect(button(container, 'Save')?.disabled ?? true).toBe(true);
+  });
+
   it('sends only replaced, added and removed names plus the model source', async () => {
     const container = await render();
     await pickValue(container.querySelector('[data-provider-model-source]')!, 'data-provider-model-source', 'discover');

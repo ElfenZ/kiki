@@ -3156,6 +3156,7 @@ export const zh = {
   'st.skin.accent': '强调色',
   'st.skin.accentReset': '使用皮肤的强调色',
   'st.skin.font': '界面字体',
+  'st.skin.fontHint': '界面、菜单、按钮与标题的字体。',
   'st.skin.fontMono': '代码字体',
   'st.skin.fontSkin': '跟随皮肤',
   'st.skin.fontSkinNamed': '跟随皮肤 · {face}',

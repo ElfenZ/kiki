@@ -50,7 +50,14 @@ import {
   mergeSearchPages,
   searchNextPageParam,
   Sidebar,
+  SIDEBAR_GROUP_LABEL_SIZE,
+  SIDEBAR_SESSION_TITLE_SIZE,
 } from './Sidebar';
+
+it('keeps sidebar group labels at least as large as session titles', () => {
+  const px = (size: string) => Number(size.match(/\[(\d+)px\]/)![1]);
+  expect(px(SIDEBAR_GROUP_LABEL_SIZE)).toBeGreaterThanOrEqual(px(SIDEBAR_SESSION_TITLE_SIZE));
+});
 
 const searchMessages = vi.fn();
 const getSession = vi.fn<(id: string) => Promise<Session>>();
@@ -745,6 +752,13 @@ describe('Sidebar header controls', () => {
     expect(container.querySelector('[data-activity-badge]')?.getAttribute('data-activity-badge-tone')).toBe('needs-you');
     expect(container.querySelector('[data-nav-activity]')?.getAttribute('aria-label'))
       .toBe('1 item needs you');
+    // The count hangs on the glyph, not on the button: a coarse pointer grows
+    // the button to 40px while the icon stays 16px, so a badge on the button's
+    // corner drifts off the bell.
+    const anchored = container.querySelector('[data-activity-badge]')?.parentElement;
+    expect(anchored?.tagName).toBe('SPAN');
+    expect(anchored?.querySelector('svg')).not.toBeNull();
+    expect(anchored?.getAttribute('class')).toContain('relative');
   });
 
   it('counts finished-unread runs on the badge in the quieter tone', async () => {
@@ -867,6 +881,44 @@ describe('Sidebar session row states', () => {
       .toBe('…/apps/gui');
     expect(container.querySelector('[data-session-row="s-question-path"] [data-session-needs-you]')?.textContent)
       .toBe('Awaiting answer');
+  });
+
+  it('gives the first line to the title and leads the second with the time', async () => {
+    // A title is the one thing a reader scans for, so it owns the whole first
+    // line; the time opens the row's own line instead of eating the title's end.
+    const quiet = session('s-quiet');
+    const { container } = await mount({
+      sessions: [quiet],
+      groupBy: 'workspace',
+      sessionGroups: [{ key: 'ws_test', label: 'ws_test', items: [quiet] }],
+    });
+    const row = container.querySelector('[data-session-row="s-quiet"]')!;
+    expect(row.querySelector('[data-session-location]')).toBeNull();
+    expect(row.querySelector('[data-session-time]')).toBeNull();
+    const time = row.querySelector('[data-session-time-touch]');
+    expect(time).not.toBeNull();
+    // First in the line: the facts follow it, never lead it.
+    expect(time?.parentElement?.firstElementChild).toBe(time);
+  });
+
+  it('says the last move and a run at the timestamp size, a step under the facts', async () => {
+    listPrompts.mockResolvedValue({ active: { created_at: new Date(Date.now() - 224_000).toISOString(), content: 'Run the checks' }, queued: [] });
+    listTasks.mockResolvedValue({ items: [] });
+    const running = {
+      ...session('s-size'),
+      busy: true,
+      executing: true,
+      main_turn_active: true,
+      metadata: { cwd: 'C:/workshop/apps/kiki-gui' },
+    };
+    const { container } = await mount({ sessions: [running], sessionGroups: [{ key: 'today', label: 'Today', items: [running] }] });
+    for (let index = 0; index < 4; index += 1) await settle();
+    // Both timestamps are 11px; the facts that share the line stay at 12px.
+    const time = container.querySelector('[data-session-row="s-size"] [data-session-time-touch]');
+    const live = container.querySelector('[data-session-row="s-size"] [data-session-live]');
+    expect(time?.className).toContain('text-[11px]');
+    expect(live?.className).toContain('text-[11px]');
+    expect(time?.parentElement?.className).toContain('text-[12px]');
   });
 
   it('formats runs over a day as whole localized day counts', async () => {
@@ -2459,7 +2511,9 @@ describe('Sidebar grouping', () => {
   it('shows the time at the end of the row and needs-you once, on the bell', async () => {
     const blocked = { ...session('blocked'), pending_interaction: 'approval' as const, last_seq: 3 };
     const { container } = await mount({ sessions: [blocked], sessionGroups: [{ key: 'today', label: 'Today', items: [blocked] }] });
-    expect(container.querySelector('[data-session-row="blocked"] [data-session-time]')).not.toBeNull();
+    // The time closes the row's own line, leaving the first line to the title.
+    expect(container.querySelector('[data-session-row="blocked"] [data-session-time-touch]')).not.toBeNull();
+    expect(container.querySelector('[data-session-row="blocked"] [data-session-time]')).toBeNull();
     expect(container.querySelector('[data-status-shortcut="needs-me"]')).toBeNull();
     expect(container.querySelector('[data-activity-badge]')).not.toBeNull();
     expect(container.querySelector('[data-session-row="blocked"] [data-session-needs-you]')?.textContent).toBe('Awaiting approval');

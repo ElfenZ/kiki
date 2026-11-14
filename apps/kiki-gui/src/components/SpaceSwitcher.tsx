@@ -33,7 +33,6 @@ import { PairSheet } from './settings/remote/PairSheet';
 import { useRemoteSpaceEntry, useReturnToLocalSpace } from './settings/remote/useRemoteSpaceEntry';
 import { SpaceDot } from './settings/spaces/SpaceDot';
 import { SpaceSwitchSheet, classifyRemoteSwitchError, type SpaceRowFailure } from './SpaceSwitchSheet';
-import { Wordmark } from './Wordmark';
 
 /**
  * §6.4 / §9.4: the sidebar position bar is the one space entry. It is always a
@@ -318,24 +317,25 @@ export function SpaceSwitcher() {
             return !value;
           });
         }}
-        className="group -ml-2 flex h-11 w-[calc(100%+0.5rem)] min-w-0 flex-col justify-center rounded-md px-2 text-left text-ink transition-colors hover:bg-ink/[0.04] aria-expanded:bg-ink/[0.05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected-ink"
+        className="group -ml-2 flex h-7 w-[calc(100%+0.5rem)] min-w-0 items-center rounded-md px-2 text-left text-ink transition-colors hover:bg-ink/[0.04] aria-expanded:bg-ink/[0.05] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected-ink pointer-coarse:h-10"
       >
+        {/* One line: the space's dot, its name and the chevron. The wordmark
+            lives in the row above (Sidebar), so this bar is only about which
+            space you are in. It keeps a fixed height and truncates instead of
+            wrapping: the full name is in the title and the menu. */}
         <span className="flex w-full min-w-0 items-center gap-1.5 leading-tight">
-          <span aria-hidden className="shrink-0"><Wordmark /></span>
-          <SpaceDot color={location.spaceColor ?? (location.inRemoteScope || here === null ? 'var(--color-ink-faint)' : undefined)} className="ml-0.5" />
+          <SpaceDot color={location.spaceColor ?? (location.inRemoteScope || here === null ? 'var(--color-ink-faint)' : undefined)} className="shrink-0" />
           <span data-space-switcher-name title={barSpaceName} className="min-w-0 flex-1 truncate text-[13px] font-medium leading-[18px]">{barSpaceName}</span>
-          <Icon name="chevron" size={12} className="shrink-0 rotate-90 text-ink-faint transition-transform group-hover:text-ink-soft group-aria-expanded:-rotate-90" />
-        </span>
-        {barSubtitle !== '' || pending > 0 ? (
-          <span className="flex w-full min-w-0 items-center gap-1.5 pl-[42px] leading-tight">
-            <span data-space-switcher-subtitle title={barSubtitle || undefined} className="min-w-0 flex-1 truncate text-[11px] leading-[15px] text-ink-faint">
+          {barSubtitle !== '' ? (
+            <span data-space-switcher-subtitle title={barSubtitle} className="min-w-0 max-w-[45%] shrink truncate text-[11px] leading-[15px] text-ink-faint">
               {barSubtitle}
             </span>
-            {pending > 0 ? (
-              <span data-space-switcher-pending className="shrink-0 rounded-full bg-attention px-1.5 text-[10.5px] font-semibold tabular-nums leading-[16px] text-on-accent">{pending}</span>
-            ) : null}
-          </span>
-        ) : null}
+          ) : null}
+          {pending > 0 ? (
+            <span data-space-switcher-pending className="shrink-0 rounded-full bg-attention px-1.5 text-[10.5px] font-semibold tabular-nums leading-[16px] text-on-accent">{pending}</span>
+          ) : null}
+          <Icon name="chevron" size={12} className="shrink-0 rotate-90 text-ink-faint transition-transform group-hover:text-ink-soft group-aria-expanded:-rotate-90" />
+        </span>
       </button>
       {open ? (
         <SpaceSwitchSheet

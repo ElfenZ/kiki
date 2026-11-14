@@ -80,6 +80,9 @@ export function PluginPanelHost({
       : sessionId !== undefined && sessionId !== ''
         ? { session_id: sessionId }
         : undefined);
+  const targetWorkspaceId = effectiveTarget !== undefined && 'workspace_id' in effectiveTarget
+    ? effectiveTarget.workspace_id
+    : undefined;
   const targetKey = scopeKey(effectiveTarget);
   const resolvedClassName =
     className ??
@@ -101,8 +104,8 @@ export function PluginPanelHost({
   // session changes under an already-loaded panel.
   useEffect(() => {
     if (!loaded) return;
-    post({ channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null });
-  }, [loaded, sessionId, post]);
+    post({ channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, workspaceId: targetWorkspaceId ?? null });
+  }, [loaded, sessionId, targetWorkspaceId, post]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {

@@ -17,7 +17,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { sortWorkspacesByRecency } from '@kiki/session-core/sessions';
-import { importHistoryPath, pluginSettingsPath, readLastSessionId } from '@kiki/session-core/settings';
+import { importHistoryPath, pluginSettingsPath } from '@kiki/session-core/settings';
 
 import type { PluginUsageTarget } from '@kiki/protocol';
 
@@ -144,8 +144,8 @@ export function CapabilitiesPage({ onToggleSidebar }: { readonly onToggleSidebar
   const [install, setInstall] = useState<InstallRequest | null>(null);
   const panel = params.get('panel');
   const [panelPluginId, panelId] = panel?.split(':') ?? [];
-  const sessionId = params.get('session') ?? readLastSessionId();
   const panelScope = panelScopeFrom(params);
+  const sessionId = panelScope.sessionId;
 
   // Import history moved to the sessions route, where it belongs: bringing an
   // old conversation in is a way of working with sessions, and reading it as a

@@ -619,13 +619,13 @@ export function ExecutionSelect({
           />
         )}
         triggerLabel={triggerLabel}
-        labelClassName="@max-[16rem]/toolbar:sr-only"
+        labelClassName={`@max-[16rem]/toolbar:sr-only ${pending && onCancelPending !== undefined ? 'pr-6 pointer-coarse:pr-10' : ''}`}
         triggerSuffix={domainNote !== undefined ? (
           <span data-model-domain-note className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-rule">
             <span className="sr-only">{domainNote}</span>
           </span>
         ) : undefined}
-        buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-64 ${pending ? 'pr-5 font-medium text-accent-ink hover:text-accent-ink' : choice.executor !== 'native' || isExternalClient ? STATUS_SEGMENT_SET : ''} disabled:cursor-not-allowed disabled:opacity-60`}
+        buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-64 ${pending ? 'font-medium text-accent-ink hover:text-accent-ink' : choice.executor !== 'native' || isExternalClient ? STATUS_SEGMENT_SET : ''} disabled:cursor-not-allowed disabled:opacity-60`}
         panelClassName={`anim-enter ${COMPOSER_PANEL_START} flex max-h-[min(var(--cp-max-h,none),28rem)] w-[min(340px,calc(100vw-2rem))] flex-col overflow-hidden ${POPOVER_SURFACE_CLASS} [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:shrink`}
         panelHeader={panelHeader}
         panelFooter={panelFooter}

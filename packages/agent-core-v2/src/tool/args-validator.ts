@@ -273,6 +273,8 @@ export interface ToolArgsValidation {
   readonly ignored?: readonly string[];
 }
 
+/** Recovers calls that name a declared argument the way another harness spells it (`file_path` for
+ *  `path`), then coerces values and drops arguments the schema does not declare. */
 export function validateToolArgsWithCoercion(
   validator: ToolArgsValidator,
   schema: Record<string, unknown>,
@@ -283,19 +285,45 @@ export function validateToolArgsWithCoercion(
     return { args, error: null };
   }
 
-  const coerced = coerceToolArgs(schema, args);
-  if (coerced !== args && validateToolArgs(validator, coerced as JsonType) === null) {
+  const renamed = renameAliasedArguments(schema, args);
+  const coerced = coerceToolArgs(schema, renamed);
+  const remaining = validateToolArgs(validator, coerced as JsonType);
+  const error = renamed === args ? originalError : (remaining ?? originalError);
+  if (coerced !== args && remaining === null) {
     return { args: coerced, error: null };
   }
 
   const stripped = stripUnknownArguments(validator, schema, coerced);
-  if (stripped === undefined) return { args, error: originalError };
+  if (stripped === undefined) return { args, error };
   if (stripped.suggestions.length > 0) {
     const remaining = validateToolArgs(validator, stripped.args as JsonType);
     return { args, error: [...stripped.suggestions, ...(remaining === null ? [] : [remaining])].join('; ') };
   }
-  if (validateToolArgs(validator, stripped.args as JsonType) !== null) return { args, error: originalError };
+  if (validateToolArgs(validator, stripped.args as JsonType) !== null) return { args, error };
   return { args: stripped.args, error: null, ignored: stripped.ignored };
+}
+
+const ARGUMENT_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['filepath', 'path'],
+  ['offset', 'line_offset'],
+  ['limit', 'n_lines'],
+  ['oldstr', 'old_string'],
+  ['newstr', 'new_string'],
+]);
+
+function renameAliasedArguments(schema: SchemaObject, value: unknown): unknown {
+  if (!isSchemaValueObject(value)) return value;
+  const declared = new Set(schemaNodesAt(schema, []).flatMap(declaredPropertyNames));
+  let renamed: Record<string, unknown> | undefined;
+  for (const [name, entry] of Object.entries(value)) {
+    if (declared.has(name)) continue;
+    const target = ARGUMENT_ALIASES.get(normalizedArgumentName(name));
+    if (target === undefined || !declared.has(target) || Object.hasOwn(value, target)) continue;
+    renamed ??= { ...value };
+    Reflect.deleteProperty(renamed, name);
+    renamed[target] = entry;
+  }
+  return renamed ?? value;
 }
 
 interface StrippedArguments {

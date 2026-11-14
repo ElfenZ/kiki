@@ -105,7 +105,7 @@ import {
 import { pendingModelSwitchChange, type PendingModelSwitch } from '@kiki/session-core/session/modelSwitchQueue';
 import { anyOverlayOpen, registerOverlay } from '../lib/uiBusy';
 import { useSeatFileDrop } from './seatFileDrop';
-import { isCoarsePointer, useCoarsePointer } from '../lib/layoutHooks';
+import { isCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
 import { pastedMediaType } from '../lib/pastedFiles';
 import { pushToast } from '../lib/toasts';
 import { matchesShortcutAction } from '../lib/shortcuts';
@@ -786,7 +786,8 @@ export function Composer({
   ).sendShortcut;
   // Phone contract: the IME's Enter is the newline key (sending belongs to
   // the button), and the input text stays ≥16px so iOS never zooms on focus.
-  const coarsePointer = useCoarsePointer();
+  // A touch laptop or tablet is not a phone: it keeps the saved send key.
+  const phoneMode = usePhoneMode();
   const text = normalizeComposerText(value);
   const textareaRef = useRef<ComposerInputHandle>(null);
   const composingRef = useRef(false);
@@ -2727,9 +2728,10 @@ export function Composer({
       },
       sendShortcut,
     );
-    if (coarsePointer && enterAction === 'send') {
-      // A software keyboard's Enter is the newline key; only ⌘/Ctrl+Enter
-      // (a hardware keyboard on a tablet) still sends from the keyboard.
+    if (phoneMode && enterAction === 'send') {
+      // A phone's software keyboard has no Shift or Ctrl to fall back on, so
+      // its Enter stays the newline key; only ⌘/Ctrl+Enter (a hardware
+      // keyboard) still sends from there. A touch laptop keeps the setting.
       return;
     }
     if (enterAction === 'send' || enterAction === 'send-now') {
@@ -3264,7 +3266,7 @@ export function Composer({
               <p className="min-w-0 flex-1 truncate text-[11.5px] leading-snug text-amber-ink">
                 {/* A touch keyboard's Enter is the newline key, so the hint
                     names no keys there; ✓ and ✕ are right beside it. */}
-                {t(coarsePointer ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
+                {t(phoneMode ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
               </p>
               <button
                 type="button"
@@ -3548,7 +3550,7 @@ export function Composer({
               references={overlayTokens}
               skillSpans={skillSpans}
               label={t('composer.inputAria')}
-              enterKeyHint={coarsePointer ? 'enter' : undefined}
+              enterKeyHint={phoneMode || sendShortcut === 'cmd-enter' ? 'enter' : undefined}
               onCompositionStart={() => {
                 composingRef.current = true;
                 pushUndoSnapshot({ text, cursor: textareaRef.current?.selectionStart ?? lastCursorRef.current });
@@ -3713,9 +3715,9 @@ export function Composer({
                 </div>
               ))}
             </div>
-            <div className="ml-1 flex shrink-0 items-center gap-1 self-start">
+            <div className="ml-1 flex shrink-0 items-center gap-2">
               {contextUsage !== undefined ? (
-                <ContextMeter
+                <div className="mr-1"><ContextMeter
                   used={contextUsage.used}
                   limit={contextUsage.limit}
                   usage={sessionUsage}
@@ -3726,7 +3728,7 @@ export function Composer({
                   onCompact={onCompactContext}
                   autoCompact={contextAutoCompact}
                   compactAvailability={compactAvailability}
-                />
+                /></div>
               ) : null}
               {queueEditing && onQueueEditRemove !== undefined ? (
                 // Queue-edit mode: the stop button becomes the remove control
@@ -3771,15 +3773,7 @@ export function Composer({
                   {queueEditRemoveArmed ? (
                     t('composer.queueEditRemoveConfirm')
                   ) : (
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden>
-                      <path
-                        d="M2.5 4h11M6.5 4V2.9a.4.4 0 0 1 .4-.4h2.2a.4.4 0 0 1 .4.4V4m-7.2 0 .65 8.15a1.4 1.4 0 0 0 1.4 1.35h3.3a1.4 1.4 0 0 0 1.4-1.35L13.7 4M6.6 6.8v4.4m2.8-4.4v4.4"
-                        stroke="currentColor"
-                        strokeWidth="1.3"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <Icon name="trash" size={20} />
                   )}
                 </button>
               ) : busy && onAbort !== undefined ? (
@@ -3791,7 +3785,7 @@ export function Composer({
                   aria-label={abortPending === true ? t('tasks.stopping') : t('composer.abortTitle')}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-danger/40 text-danger transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10"
                 >
-                  <Icon name="stop" size={12} />
+                  <Icon name="stop" size={20} />
                 </button>
               ) : null}
               {/* While busy, Send stays mounted beside Stop so a queued prompt
@@ -3813,7 +3807,7 @@ export function Composer({
                   aria-label={t('common.cancel')}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
                 >
-                  <Icon name="close" size={12} />
+                  <Icon name="close" size={20} />
                 </button>
               ) : null}
               <div
@@ -3855,29 +3849,13 @@ export function Composer({
                   className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none pointer-coarse:h-10 pointer-coarse:w-10 ${
                     canSend
                       ? 'bg-accent text-primary-foreground hover:bg-accent-deep'
-                      : 'bg-paper text-ink-faint'
+                      : 'bg-ink/[0.04] text-ink-faint hover:bg-ink/[0.08]'
                   }`}
                 >
                   {queueEditing ? (
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-                      <path
-                        d="M3 8.5 6.5 12 13 4.5"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <Icon name="check" size={20} />
                   ) : (
-                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
-                      <path
-                        d="M2.5 8h10M9 3.5 13.5 8 9 12.5"
-                        stroke="currentColor"
-                        strokeWidth="1.8"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
+                    <Icon name="arrowRight" size={20} />
                   )}
                 </button>
                 {/* Coarse pointers have no hover and no long-press: an explicit
@@ -3969,12 +3947,12 @@ export function Composer({
                   disabled={abortPending}
                   className="relative inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 text-[12px] leading-4 font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-top-1.5 pointer-coarse:after:-bottom-4.5"
                 >
-                  <Icon name="stop" size={12} />
+                  <Icon name="stop" size={14} />
                   {abortPending ? t('tasks.stopping') : t('composer.status.stop')}
                 </button>
               ) : null}
             </>
-          ) : text.trim() === '' && !busy && !coarsePointer ? (
+          ) : text.trim() === '' && !busy && !phoneMode ? (
             // Keyboard chords only: a software keyboard's Enter is a newline
             // (see onKeyDown), so on touch this line would describe the wrong
             // keys and spend a row above the open keyboard.
@@ -4012,7 +3990,7 @@ function SlashMenuBody({
   onHoverRow: (index: number) => void;
 }) {
   const { t } = useI18n();
-  const coarsePointer = useCoarsePointer();
+  const phoneMode = usePhoneMode();
   const skills = items.filter((item) => item.kind === 'skill');
   const plugins = items.filter((item) => item.kind === 'plugin');
   const actions = items.filter((item) => item.kind === 'action');
@@ -4094,7 +4072,7 @@ function SlashMenuBody({
       {items.length === 0 ? (
         <p className="px-3 py-2 text-[13px] text-ink-faint">
           {/* On touch Enter is a newline; the line goes out from the send button. */}
-          {t(coarsePointer ? 'composer.slash.emptyTouch' : 'composer.slash.empty')}
+          {t(phoneMode ? 'composer.slash.emptyTouch' : 'composer.slash.empty')}
         </p>
       ) : null}
       {skillsFailed && hasSession ? (

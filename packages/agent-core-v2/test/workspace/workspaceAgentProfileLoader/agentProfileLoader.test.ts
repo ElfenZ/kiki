@@ -1177,6 +1177,35 @@ describe('agent profile loaders + session catalog', () => {
     });
   });
 
+  it('writes and clears the executor instance of an external profile', async () => {
+    await withFixture(async (fixture) => {
+      const profilePath = await writeAgent(join(fixture.homeDir, 'agents'), 'lead.md', agentMd('lead', 'Lead'));
+      await withStack(fixture, undefined, async (stack) => {
+        await stack.ready();
+        const scheduled = await stack.writer.update({
+          name: 'lead', scope: 'user', executor: 'grok-acp', executorInstance: 'instance-work',
+        });
+        expect(scheduled.profile).toMatchObject({ executor: 'grok-acp', executorInstance: 'instance-work' });
+        expect(await readFile(profilePath, 'utf8')).toContain('executor_instance: "instance-work"');
+
+        const account = await stack.writer.update({
+          name: 'lead', scope: 'user', executorInstance: { account_id: 'work' },
+        });
+        expect(account.profile.executorInstance).toEqual({ account_id: 'work' });
+
+        const cleared = await stack.writer.update({ name: 'lead', scope: 'user', executorInstance: null });
+        expect(cleared.profile.executorInstance).toBeUndefined();
+        expect(await readFile(profilePath, 'utf8')).not.toContain('executor_instance');
+
+        const before = await readFile(profilePath, 'utf8');
+        await expect(stack.writer.update({
+          name: 'lead', scope: 'user', executorInstance: 'not-an-instance' as never,
+        })).rejects.toMatchObject({ code: 'validation.failed' });
+        expect(await readFile(profilePath, 'utf8')).toBe(before);
+      });
+    });
+  });
+
   it('creates scoped profiles without overwriting and duplicates a loaded template', async () => {
     await withFixture(async (fixture) => {
       await withStack(fixture, undefined, async (stack) => {

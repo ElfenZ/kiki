@@ -1713,7 +1713,7 @@ export function PermissionSelect({
             : value !== RECOMMENDED_PERMISSION_MODE ? STATUS_SEGMENT_SET : ''
         }`}
       >
-        <Icon name="gate" size={14} className={danger ? '' : STATUS_SEGMENT_ICON_CLASS} />
+        <Icon name="gate" size={16} className={danger ? '' : STATUS_SEGMENT_ICON_CLASS} />
         {/* Narrow composers keep the shield; the mode name stays in the tooltip. */}
         <span className="min-w-0 truncate @max-[24rem]/toolbar:sr-only">{t(current.labelKey)}</span>
       </button>

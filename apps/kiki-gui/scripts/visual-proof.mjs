@@ -37,6 +37,7 @@ import { createToolGroupsWalker } from './visual-proof-tool-groups.mjs';
 import { createProfileEditorWalker } from './visual-proof-profile-editor.mjs';
 import { createModelsPageWalker } from './visual-proof-models-page.mjs';
 import { createSettingsIaWalker } from './visual-proof-settings-ia.mjs';
+import { createTypographyWalker } from './visual-proof-typography.mjs';
 import { createSettingsEnginesWalker } from './visual-proof-settings-engines.mjs';
 import { createWorktreesWalker } from './visual-proof-worktrees.mjs';
 import { createNativeSshWalker } from './visual-proof-native-ssh.mjs';
@@ -6780,6 +6781,10 @@ async function scenarioSettingsEngines() {
   await walk();
 }
 
+async function scenarioTypography() {
+  await createTypographyWalker({ page, shot, selectSession, webUrl: WEB_URL, fixtureUrl, fixtureToken: FIXTURE_TOKEN })();
+}
+
 async function scenarioSettingsIa() {
   const walk = createSettingsIaWalker({
     page, shot, resizeViewport, setProofTheme, view: job().view,
@@ -7717,6 +7722,7 @@ function scenario(name, run, extra = {}) {
 
 /** Registry fields a scenario needs beyond name and body. */
 const ENTRY_EXTRA = {
+  typography: { fixture: 'context-ring' },
   cockpit: { fixture: 'rail-scale' },
   'composer-caret': { fixture: 'thread-links' },
   'sidebar-workspace-activity': { fixture: 'sidebar-workspace-groups' },
@@ -7789,6 +7795,7 @@ const BODIES = [
   ['settings-shipped', scenarioSettingsShipped],
   ['settings-nbsearch', scenarioSettingsNbSearch],
   ['settings-ia', scenarioSettingsIa],
+  ['typography', scenarioTypography],
   ['settings-engines', scenarioSettingsEngines],
   ['slash-commands', scenarioSlashCommands],
   ['attachments', scenarioAttachments],
@@ -7854,6 +7861,16 @@ async function main() {
       process.exitCode = 1;
     }
     return;
+  }
+  // This dedicated walk needs the context fixture's running turn to remain
+  // visible across three captures. Keep its usual frames, but hold completion
+  // in this process only; other proof invocations use the unmodified fixture.
+  if (argv.includes('--only=typography')) {
+    const { default: fixture } = await import('../fixtures/context-ring.scenario.mjs');
+    const end = fixture.onPrompt.findIndex((step) => step.frame?.type === 'turn.ended');
+    if (end < 0) throw new Error('context fixture has no turn completion to hold');
+    fixture.onPrompt.splice(end, 0, { waitFor: 'release' });
+    fixture.onPrompt.splice(2, 0, { frame: { type: 'assistant.delta', offset: 0, payload: { turnId: 7, delta: '### Typography heading\n\nAn example reply.\n\n' } } });
   }
   const { failed } = await runProof({
     root: ROOT,

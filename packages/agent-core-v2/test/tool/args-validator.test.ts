@@ -227,3 +227,60 @@ describe('args-validator unknown arguments', () => {
     expect(validateWithCoercion(open, input)).toEqual({ args: input, error: null });
   });
 });
+
+describe('args-validator aliased argument names', () => {
+  const read = {
+    type: 'object',
+    properties: { path: { type: 'string' }, line_offset: { type: 'integer' }, n_lines: { type: 'integer' } },
+    required: ['path'],
+    additionalProperties: false,
+  };
+
+  it('renames a declared argument spelled the way another harness spells it', () => {
+    expect(validateWithCoercion(read, { file_path: 'a.md' })).toEqual({ args: { path: 'a.md' }, error: null });
+    expect(validateWithCoercion(read, { filePath: 'a.md' })).toEqual({ args: { path: 'a.md' }, error: null });
+    expect(validateWithCoercion(read, { file_path: 'a.md', line_offset: 3 })).toEqual({
+      args: { path: 'a.md', line_offset: 3 },
+      error: null,
+    });
+  });
+
+  it('renames paging arguments and still coerces them', () => {
+    expect(validateWithCoercion(read, { path: 'a.md', offset: '3', limit: '5' })).toEqual({
+      args: { path: 'a.md', line_offset: 3, n_lines: 5 },
+      error: null,
+    });
+  });
+
+  it('prefers the declared name when both are supplied', () => {
+    expect(validateWithCoercion(read, { path: 'a.md', file_path: 'b.md' })).toEqual({
+      args: { path: 'a.md' },
+      error: null,
+      ignored: ['file_path'],
+    });
+  });
+
+  it('leaves an alias alone when the schema itself declares that name', () => {
+    const own = {
+      type: 'object',
+      properties: { file_path: { type: 'string' }, path: { type: 'string' } },
+      required: ['file_path'],
+      additionalProperties: false,
+    };
+    expect(validateWithCoercion(own, { file_path: 'a.md' })).toEqual({ args: { file_path: 'a.md' }, error: null });
+  });
+
+  it('does not rename to an argument the schema never declares', () => {
+    const noPath = {
+      type: 'object',
+      properties: { query: { type: 'string' } },
+      required: ['query'],
+      additionalProperties: false,
+    };
+    expect(validateWithCoercion(noPath, { file_path: 'a.md' }).error).toContain("must have required property 'query'");
+  });
+
+  it('does not rename an argument name outside the alias table', () => {
+    expect(validateWithCoercion(read, { filename: 'a.md' }).error).toContain("must have required property 'path'");
+  });
+});

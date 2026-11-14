@@ -167,7 +167,7 @@ const TWO = { items: [
 ] };
 
 describe('SpaceSwitcher', () => {
-  it('keeps the wordmark a two-line position bar with Main space and This computer for a single-home user', async () => {
+  it('keeps the space a one-line bar with Main space and This computer for a single-home user', async () => {
     list.mockResolvedValue({ items: [TWO.items[0]] });
     await render();
     const trigger = document.querySelector<HTMLButtonElement>('[data-space-switcher="main"]');
@@ -209,6 +209,30 @@ describe('SpaceSwitcher', () => {
       expect(scopeNavigate).toHaveBeenCalledExactlyOnceWith({ homeId: 'h-b', scopeId: 'local', inPlace: true });
       expect(host.openSpace).not.toHaveBeenCalled();
     } finally { unregister(); }
+  });
+
+  it('keeps the space on one bar line, with the full name in the tooltip', async () => {
+    // The bar is one fixed-height line under the wordmark: a long name truncates
+    // there instead of growing the row, and the full name stays available in the
+    // tooltip and in the menu. The subtitle shares the line, smaller and quieter.
+    configureSpaceStorage({ homeId: 'h-long', name: 'Kiki 文档整理与模型配置空间', color: '#295c58' });
+    list.mockResolvedValue({
+      items: [
+        { id: 'main', name: 'Main space', path: 'C:/k', primary: true },
+        { id: 'h-long', name: 'Kiki 文档整理与模型配置空间', path: 'D:/long', primary: false },
+      ],
+    });
+    await render();
+    const trigger = document.querySelector<HTMLElement>('[data-space-switcher="h-long"]')!;
+    const name = trigger.querySelector('[data-space-switcher-name]')!;
+    expect(name.textContent).toBe('Kiki 文档整理与模型配置空间');
+    expect(name.className).toContain('truncate');
+    expect(name.getAttribute('title')).toBe('Kiki 文档整理与模型配置空间');
+    // Both lines of text share one row, so the bar never grows with the name.
+    const line = name.parentElement!;
+    expect(line.className).toContain('items-center');
+    expect(line.querySelector('[data-space-switcher-subtitle]')?.textContent).toBe('This computer');
+    expect(trigger.className).toContain('h-7');
   });
 
   it('names the current space inside one and jumps with Ctrl+Alt+1', async () => {

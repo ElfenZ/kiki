@@ -84,6 +84,7 @@ import {
 } from '../request-auth';
 import { normalizeToolCallIdsForProvider, sanitizeToolCallId } from '../tool-call-id';
 import { observeResponseFetch } from '../observe-response';
+import { toAnthropicInputSchema } from './anthropicToolSchema';
 
 function normalizeAnthropicStopReason(raw: string | null | undefined): {
   finishReason: FinishReason | null;
@@ -405,7 +406,7 @@ function convertTool(tool: Tool): AnthropicToolParam {
   return {
     name: tool.name,
     description: tool.description,
-    input_schema: tool.parameters as AnthropicTool['input_schema'],
+    input_schema: toAnthropicInputSchema(tool.parameters) as AnthropicTool['input_schema'],
   };
 }
 

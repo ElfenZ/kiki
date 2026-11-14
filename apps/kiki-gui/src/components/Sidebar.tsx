@@ -111,6 +111,7 @@ import { AnchoredPopover } from './overlays/AnchoredPopover';
 import { LifeMark } from './LifeMark';
 import { DisclosureChevron, Icon, resolvePluginSlotIconName, Spinner } from './icons';
 import { SpaceSwitcher } from './SpaceSwitcher';
+import { Wordmark } from './Wordmark';
 import { SidebarPersonaSection } from './persona/SidebarPersonaSection';
 import { PersonaAvatar, personaAvatarOf } from './persona/PersonaAvatar';
 import { JoinRoomDialog, NewThreadRoomDialog } from './room/ThreadRoomDialogs';
@@ -134,6 +135,9 @@ export { mergeSearchPages, searchNextPageParam } from '../lib/sessionSearch';
 export const WORKSPACE_GROUP_PREVIEW = 8;
 
 // Nav icons all come from the shared family (components/icons.tsx).
+export const SIDEBAR_GROUP_LABEL_SIZE = 'text-[13px]';
+export const SIDEBAR_SESSION_TITLE_SIZE = 'text-[13px]';
+
 const ICON = 'h-4 w-4 shrink-0';
 /** Quiet square control for the wordmark row (search, activity). */
 const HEADER_ICON =
@@ -1472,12 +1476,16 @@ export function Sidebar({
         onPointerDown={startResize}
         onDoubleClick={reset}
       />
-      {/* Wordmark row doubles as the utility row: search and activity are two
-          quiet icons, so the vertical space a permanent search field used to
-          take belongs to the session list. The wordmark itself is the space
-          menu (§6.4) and carries the current space's color and name. */}
-      <div className="flex h-12 shrink-0 items-center gap-1 pr-2 pl-4">
-        <div className="min-w-0 flex-1"><SpaceSwitcher /></div>
+      {/* The wordmark row keeps the brand and the two utilities. It is the same
+          48px as the conversation header beside it (PageHeader), and it hangs
+          one stage gap below the window edge because the sheet beside it does:
+          the two bars then sit on one line. The phone drawer already pads the
+          safe-area inset and keeps it. */}
+      <div className="flex min-h-12 shrink-0 items-center gap-1 pr-2 pl-4 md:mt-[var(--kiki-stage-gap)]">
+        {/* The wordmark's ink sits a couple of pixels above its line box, so it
+            drops to meet the utilities' centre instead of leaving them looking
+            low beside it. */}
+        <span className="min-w-0 flex-1 truncate translate-y-[2px]"><Wordmark /></span>
         <button
           type="button"
           data-search-toggle
@@ -1501,23 +1509,31 @@ export function Sidebar({
           aria-current={location.pathname === '/activity' ? 'page' : undefined}
           title={activityLabel}
           onClick={() => { void navigate('/activity'); }}
-          className={`relative ${HEADER_ICON}`}
+          className={HEADER_ICON}
         >
-          <Icon name="bell" size={16} />
-          {inbox.total > 0 ? (
-            // The count itself; attention tone while anything is blocked on
-            // the user, the accent when it is only finished runs to read.
-            <span
-              data-activity-badge={inbox.total}
-              data-activity-badge-tone={inbox.needsYou.length > 0 ? 'needs-you' : 'unread'}
-              aria-hidden
-              className={`pointer-events-none absolute -top-1 -right-1 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-[3px] text-[10px] leading-none font-semibold tabular-nums text-on-accent ring-2 ring-canvas ${
-                inbox.needsYou.length > 0 ? 'bg-attention' : 'bg-accent'
-              }`}
-            >
-              {inbox.total > 99 ? '99+' : inbox.total}
-            </span>
-          ) : null}
+          {/* The count hangs on the glyph, not on the hit target. A touch
+              device grows the button to 40px while the icon stays 16px, so a
+              badge anchored to the button's corner drifts off the bell and up
+              under the window's top edge. */}
+          <span className="relative flex items-center justify-center">
+            <Icon name="bell" size={16} />
+            {inbox.total > 0 ? (
+              // The count itself; attention tone while anything is blocked on
+              // the user, the accent when it is only finished runs to read.
+              // Small and tucked onto the bell's corner: a bigger badge with a
+              // wide canvas ring read as a mark of its own.
+              <span
+                data-activity-badge={inbox.total}
+                data-activity-badge-tone={inbox.needsYou.length > 0 ? 'needs-you' : 'unread'}
+                aria-hidden
+                className={`pointer-events-none absolute -top-[3px] -right-[3px] flex h-3 min-w-3 items-center justify-center rounded-full px-1 text-[9px] leading-none font-semibold tabular-nums text-on-accent ring-[1.5px] ring-canvas ${
+                  inbox.needsYou.length > 0 ? 'bg-attention' : 'bg-accent'
+                }`}
+              >
+                {inbox.total > 99 ? '99+' : inbox.total}
+              </span>
+            ) : null}
+          </span>
         </button>
         {onClose !== undefined ? (
           // The phone drawer's exit sits in the thumb's top-left arc, beside
@@ -1532,6 +1548,10 @@ export function Sidebar({
             <Icon name="close" size={16} />
           </button>
         ) : null}
+      </div>
+
+      <div className="-mt-1 shrink-0 pr-2 pb-1 pl-4">
+        <SpaceSwitcher />
       </div>
 
       <div className="space-y-1 px-2 pb-3">
@@ -2341,9 +2361,10 @@ function SessionRow({
   const emphasis = active || rowState === 'needs-me' || rowState === 'unread';
   const archiveState = archiveError !== undefined ? 'failed' : archiving ? 'archiving' : undefined;
   const hasFacts = location !== undefined || fact !== undefined || archived || session.worktree !== undefined || externalSource !== undefined;
-  // Root rows with a ⋯ only: a temporary row keeps its time on the first line
-  // (it has no actions), and a nested row stays one line.
-  const touchTime = !nested && !temporary;
+  // A root row carries its time on the second line, beside whatever the row
+  // has to say; that leaves the whole first line to the title. A nested row
+  // stays one line and a temporary row has no actions to make room for.
+  const secondLineTime = !nested && !temporary;
   return (
     <div
       className="group relative"
@@ -2381,7 +2402,7 @@ function SessionRow({
         <span className="min-w-0 flex-1">
           <span
             data-session-title
-            className={`flex items-center gap-1 text-[13px] leading-[19px] ${
+            className={`flex items-center gap-1 pr-8 ${SIDEBAR_SESSION_TITLE_SIZE} leading-[19px] pointer-coarse:pr-10 ${
               emphasis
                 ? 'font-medium text-ink'
                 : archived
@@ -2407,9 +2428,10 @@ function SessionRow({
               </span>
             ) : null}
             <span className="min-w-0 flex-1 truncate">{label}</span>
-            {/* Trailing slot: the time, replaced by the row actions on hover /
-              * focus. Wide enough for the two 28px actions so the title never
-              * slides under them. */}
+            {/* The first line holds only the title and its glyphs: a root row
+              * puts its time at the head of the second line, so a long title
+              * keeps the full width instead of competing with a timestamp. */}
+            {secondLineTime ? null : (
             <span
               data-session-time
               className={`min-w-13 shrink-0 text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums ${
@@ -2419,9 +2441,21 @@ function SessionRow({
               {/* The row's own activity — not the family aggregate that ordered it. */}
               <RelativeTime at={session.own_updated_at ?? session.updated_at} />
             </span>
+            )}
           </span>
-          {hasFacts || touchTime ? (
-            <span className={`mt-px min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint ${hasFacts ? 'flex' : 'hidden [@media(hover:none)]:flex'}`}>
+          {hasFacts || secondLineTime ? (
+            <span className="mt-px flex min-w-0 items-center gap-1.5 pr-8 text-[12px] leading-4 text-ink-faint pointer-coarse:pr-10">
+              {secondLineTime ? (
+                // The time leads the row's own line: the title keeps the whole
+                // first line, and the date sits where the eye starts the second
+                // line rather than competing with the title's end. It is one
+                // step smaller than the facts beside it — it is a timestamp,
+                // not something to read first.
+                <span data-session-time-touch className="shrink-0 text-[11px] tabular-nums">
+                  <RelativeTime at={session.own_updated_at ?? session.updated_at} />
+                </span>
+              ) : null}
+              {secondLineTime && hasFacts ? <span aria-hidden className="shrink-0">·</span> : null}
               {/* The source tag leads this line: which client drove the work is
                   a fact about the row, while everything after it is about right
                   now and can change under the reader. */}
@@ -2450,7 +2484,7 @@ function SessionRow({
                   {fact.text}
                 </span>
               ) : fact.kind === 'live' ? (
-                <span data-session-live title={fact.detail} className="shrink-0 whitespace-nowrap text-ink-soft tabular-nums">{fact.text}</span>
+                <span data-session-live title={fact.detail} className="shrink-0 text-[11px] whitespace-nowrap text-ink-soft tabular-nums">{fact.text}</span>
               ) : fact.kind === 'archiving' ? (
                 // The one place a row says what it is waiting for, in the same
                 // quiet second line as every other row fact.
@@ -2468,25 +2502,17 @@ function SessionRow({
               ) : null}
               <WorktreeMark worktree={session.worktree} className={fact === undefined && location === undefined ? 'max-w-full' : 'max-w-[40%] shrink-0'} />
               {archived ? <span className="shrink-0">{fact === undefined && location === undefined ? '' : '· '}{t('sidebar.archived')}</span> : null}
-              {touchTime ? (
-                // Without hover the ⋯ covers the first line's time slot for
-                // good (it is the only way into the row menu on iOS), so on
-                // touch the time ends this line instead.
-                <span data-session-time-touch className="ml-auto hidden shrink-0 pl-1 tabular-nums [@media(hover:none)]:inline">
-                  <RelativeTime at={session.own_updated_at ?? session.updated_at} />
-                </span>
-              ) : null}
             </span>
           ) : null}
         </span>
       </button>
 
-      {/* Hover/focus affordances: quick pin toggle, then the full action
-        * menu. They take over the trailing time slot; both stay reachable
-        * from the keyboard via focus-within. */}
+      {/* The row's one action, a vertical strip on the right of both lines: it
+        * matches the height of the title plus the time instead of covering the
+        * end of either. The pin toggle appears in front of it on hover. */}
       {temporary ? null : (
       <div
-        className={`absolute top-0.5 right-1 flex items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
+        className={`absolute top-0 right-1 flex h-full items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
           menuOpen ? 'opacity-100' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'
         }`}
       >
@@ -2516,9 +2542,12 @@ function SessionRow({
             const rect = event.currentTarget.getBoundingClientRect();
             onMenu(rect.right + 4, rect.top, true);
           }}
-          className="flex h-7 w-7 items-center justify-center rounded-md pointer-coarse:h-10 pointer-coarse:w-10 text-[13px] leading-none text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink"
+          // A vertical strip beside two lines of text: it matches the row's own
+          // height and keeps a real hit width, so it never sits on the title or
+          // the time it belongs to.
+          className="flex h-full min-h-7 w-8 items-center justify-center rounded-md text-[13px] leading-none text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink pointer-coarse:w-10"
         >
-          <Icon name="more" size={14} />
+          <Icon name="moreVertical" size={14} />
         </button>
       </div>
       )}
@@ -2632,7 +2661,7 @@ function RoomConversationRow({
         <span className="min-w-0 flex-1">
           <span
             data-room-title
-            className={`flex items-center gap-1 text-[13px] leading-[19px] ${
+            className={`flex items-center gap-1 pr-8 ${SIDEBAR_SESSION_TITLE_SIZE} leading-[19px] pointer-coarse:pr-10 ${
               emphasis
                 ? 'font-medium text-ink'
                 : archived
@@ -2657,8 +2686,14 @@ function RoomConversationRow({
               <RelativeTime at={item.updated_at} />
             </span>
           </span>
-          {/* Always there on touch: it carries the time the ⋯ covers above. */}
-          <span className={`mt-px min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint ${hasFacts ? 'flex' : 'hidden [@media(hover:none)]:flex'}`}>
+          {/* The time leads the second line, as on a thread row, and only when
+            * the row has a second line to put it on. */}
+          {hasFacts ? (
+          <span className="mt-px flex min-w-0 items-center gap-1.5 pr-8 text-[12px] leading-4 text-ink-faint pointer-coarse:pr-10">
+            <span data-room-time-touch className="shrink-0 text-[11px] tabular-nums">
+              <RelativeTime at={item.updated_at} />
+            </span>
+            <span aria-hidden className="shrink-0">·</span>
             {visibleLocation === undefined ? null : (
               <span data-room-location className="min-w-0 flex-1 truncate" title={location}>{visibleLocation}</span>
             )}
@@ -2678,17 +2713,15 @@ function RoomConversationRow({
               <span data-room-archive-error className="min-w-0 truncate" title={fact.text}>{fact.text}</span>
             )}
             {archived ? <span className="shrink-0">{visibleLocation === undefined && fact === undefined ? '' : '· '}{t('sidebar.archived')}</span> : null}
-            <span data-room-time-touch className="ml-auto hidden shrink-0 pl-1 tabular-nums [@media(hover:none)]:inline">
-              <RelativeTime at={item.updated_at} />
-            </span>
           </span>
+          ) : null}
         </span>
       </button>
 
-      {/* Hover/focus affordances, same contract as the thread row: quick pin
-        * toggle, then the full action menu, over the trailing time slot. */}
+      {/* Hover/focus affordances, same contract as the thread row: a vertical
+        * strip beside the row's lines, never over the title or the time. */}
       <div
-        className={`absolute top-0.5 right-1 flex items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
+        className={`absolute top-0 right-1 flex h-full items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
           menuOpen ? 'opacity-100' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100'
         }`}
       >
@@ -2719,9 +2752,9 @@ function RoomConversationRow({
             const rect = event.currentTarget.getBoundingClientRect();
             onMenu(rect.right + 4, rect.top, true);
           }}
-          className="flex h-7 w-7 items-center justify-center rounded-md pointer-coarse:h-10 pointer-coarse:w-10 text-[13px] leading-none text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink"
+          className="flex h-full min-h-7 w-8 items-center justify-center rounded-md text-[13px] leading-none text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink pointer-coarse:w-10"
         >
-          <Icon name="more" size={14} />
+          <Icon name="moreVertical" size={14} />
         </button>
       </div>
     </div>
@@ -3058,7 +3091,7 @@ function WorkspaceGroupHeader({
       </span>
     </>
   );
-  const rowClass = 'flex h-7 w-full items-center gap-2 pr-1 pl-2 text-left text-[12px] leading-4 font-medium text-ink-soft';
+  const rowClass = `flex h-7 w-full items-center gap-2 pr-1 pl-2 text-left ${SIDEBAR_GROUP_LABEL_SIZE} leading-[19px] font-medium text-ink-soft`;
   return (
     <div className="group/ws sticky top-0 z-[1] bg-canvas" data-session-group-header={groupKey}>
       {foldable ? (

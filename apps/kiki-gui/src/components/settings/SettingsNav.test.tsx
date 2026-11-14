@@ -12,8 +12,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { I18nProvider } from '../../i18n';
 import { writeIaPrototypeMode } from '../../lib/settingsIaPrototype';
-import { SettingsNav } from './SettingsNav';
+import { SettingsNav, SETTINGS_GROUP_LABEL_SIZE, SETTINGS_NAV_ITEM_SIZE } from './SettingsNav';
 import { UnknownSettingsSection } from './UnknownSection';
+
+it('keeps settings group labels at least as large as navigation items', () => {
+  const sizes = (value: string) => [...value.matchAll(/\[(\d+)px\]/g)].map((match) => Number(match[1]));
+  const group = sizes(SETTINGS_GROUP_LABEL_SIZE);
+  const item = sizes(SETTINGS_NAV_ITEM_SIZE);
+  expect(group).toHaveLength(2);
+  expect(item).toHaveLength(2);
+  for (const index of [0, 1]) expect(group[index]).toBeGreaterThanOrEqual(item[index]!);
+});
 
 const containers: HTMLDivElement[] = [];
 const roots: Root[] = [];

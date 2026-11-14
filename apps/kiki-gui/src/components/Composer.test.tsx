@@ -16,6 +16,7 @@ import type { HostFileDrop } from '../host';
 import { I18nProvider } from '../i18n';
 import { API_CODES, ApiError, type NamedAgentProfile } from '../lib/client';
 import { clearToasts, getToasts } from '../lib/toasts';
+import { PHONE_QUERY } from '../lib/layoutHooks';
 import { PERMISSION_MODES } from '../lib/permissionModes';
 import { composerInputOf as registeredComposerInputOf } from '../lib/composerInput';
 import { Composer } from './Composer';
@@ -4944,16 +4945,16 @@ describe('Composer projected profile model menu', () => {
   });
 });
 
-describe('Composer on coarse pointers (phone contract)', () => {
-  // jsdom has no matchMedia; `(pointer: coarse)` is the only query the
-  // composer asks about. Stubbed per test so the desktop suites keep running
-  // without the API at all.
+describe('Composer on touch screens', () => {
+  // jsdom has no matchMedia; `(pointer: coarse)` and the phone query are the
+  // only two the composer asks about. Stubbed per test so the desktop suites
+  // keep running without the API at all.
   const mediaWindow = window as unknown as Record<string, unknown>;
   let originalMatchMedia: unknown;
 
-  function stubCoarsePointer(): void {
+  function stubTouch(phone: boolean): void {
     mediaWindow['matchMedia'] = (query: string) => ({
-      matches: query === '(pointer: coarse)',
+      matches: phone ? query === PHONE_QUERY || query === '(pointer: coarse)' : query === '(pointer: coarse)',
       media: query,
       onchange: null,
       addEventListener: () => {},
@@ -4973,8 +4974,8 @@ describe('Composer on coarse pointers (phone contract)', () => {
     else mediaWindow['matchMedia'] = originalMatchMedia;
   });
 
-  it('turns the software-keyboard Enter into a newline; sending belongs to the button', async () => {
-    stubCoarsePointer();
+  it('keeps the phone contract: the software-keyboard Enter is a newline, sending belongs to the button', async () => {
+    stubTouch(true);
     const onSend = vi.fn();
     const { container } = await renderComposer({ value: 'mobile draft', onSend });
     const textarea = composerInput(container);
@@ -4985,8 +4986,8 @@ describe('Composer on coarse pointers (phone contract)', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it('still sends from a hardware keyboard: Ctrl/Cmd+Enter steers the running turn', async () => {
-    stubCoarsePointer();
+  it('keeps a phone sending from a hardware keyboard: Ctrl/Cmd+Enter steers the running turn', async () => {
+    stubTouch(true);
     const onSend = vi.fn();
     const onSendNow = vi.fn();
     const { container } = await renderComposer({ value: 'steer this', busy: true, onSend, onSendNow });
@@ -5002,6 +5003,38 @@ describe('Composer on coarse pointers (phone contract)', () => {
     await settle();
     expect(onSend).not.toHaveBeenCalled();
     expect(onSendNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows the saved send key on a touch laptop, which is not a phone', async () => {
+    stubTouch(false);
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: 'desktop touch', onSend });
+    const textarea = composerInput(container);
+    // Enter sends, so the software keyboard's return key is not the newline key.
+    expect(textarea.getAttribute('enterkeyhint')).toBeNull();
+
+    await pressKey(textarea, { key: 'Enter' });
+    await settle();
+    expect(onSend).toHaveBeenCalledWith('desktop touch', []);
+  });
+
+  it('honours the ⌘/Ctrl+Enter setting on a touch laptop', async () => {
+    stubTouch(false);
+    writeSettings({ sendShortcut: 'cmd-enter' });
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: 'cmd mode', onSend });
+    const textarea = composerInput(container);
+    // Enter is the newline key under this setting, so the hint says so.
+    expect(textarea.getAttribute('enterkeyhint')).toBe('enter');
+
+    await pressKey(textarea, { key: 'Enter' });
+    await settle();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await pressKey(textarea, { key: 'Enter', ctrlKey: true });
+    await settle();
+    expect(onSend).toHaveBeenCalledWith('cmd mode', []);
+    writeSettings({ sendShortcut: 'enter' });
   });
 });
 

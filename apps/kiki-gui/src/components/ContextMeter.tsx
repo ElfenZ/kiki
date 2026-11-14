@@ -313,7 +313,7 @@ export function ContextMeter({
               cy="12"
               r="9.5"
               fill="none"
-              strokeWidth="2.25"
+              strokeWidth="2"
               stroke="var(--color-hairline)"
             />
             <circle
@@ -321,7 +321,7 @@ export function ContextMeter({
               cy="12"
               r="9.5"
               fill="none"
-              strokeWidth="2.25"
+              strokeWidth="2"
               strokeLinecap="round"
               pathLength="100"
               strokeDasharray="100"
@@ -378,7 +378,7 @@ export function ContextMeter({
                   cy="12"
                   r="9.5"
                   fill="none"
-                  strokeWidth="2.25"
+                  strokeWidth="2"
                   stroke="var(--color-hairline)"
                 />
                 <circle
@@ -386,7 +386,7 @@ export function ContextMeter({
                   cy="12"
                   r="9.5"
                   fill="none"
-                  strokeWidth="2.25"
+                  strokeWidth="2"
                   strokeLinecap="round"
                   pathLength="100"
                   strokeDasharray="100"
