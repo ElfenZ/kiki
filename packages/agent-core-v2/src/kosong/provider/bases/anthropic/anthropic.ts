@@ -76,6 +76,7 @@ import {
   type AnthropicModelVersion,
 } from './anthropic-profile';
 import { mergeConsecutiveUserMessages } from '../merge-user-messages';
+import { isGeminiModel } from '#/kosong/contract/modelFamily';
 import {
   mergeProviderRequestAuth,
   requestIdentityFetchForAuth,
@@ -139,6 +140,7 @@ export interface AnthropicOptions {
   apiKey?: string | undefined;
   baseUrl?: string | undefined;
   model: string;
+  pricingModel?: string;
   defaultMaxTokens?: number | undefined;
   betaFeatures?: string[] | undefined;
   defaultHeaders?: Record<string, string>;
@@ -444,6 +446,7 @@ function convertMessage(
   message: Message,
   model: string,
   acceptedImageMimes: ReadonlySet<string>,
+  includeToolSignature: boolean,
 ): MessageParam {
   const role = message.role;
 
@@ -514,12 +517,17 @@ function convertMessage(
           throw new ChatProviderError('Tool call arguments must be valid JSON.');
         }
       }
-      blocks.push({
+      const block: ToolUseBlockParam & { signature?: string } = {
         type: 'tool_use',
         id: tc.id,
         name: tc.name,
         input: toolInput,
-      } satisfies ToolUseBlockParam);
+      };
+      const signature = tc.extras?.['anthropic_tool_signature'];
+      if (includeToolSignature && typeof signature === 'string' && signature.length > 0) {
+        block.signature = signature;
+      }
+      blocks.push(block);
     }
   }
 
@@ -740,14 +748,17 @@ class AnthropicStreamedMessage implements StreamedMessage {
             ? { type: 'think' as const, think: '', redacted: block.data }
             : { type: 'think' as const, think: '' };
           break;
-        case 'tool_use':
+        case 'tool_use': {
+          const signature: unknown = block.signature;
           yield {
             type: 'function',
             id: block.id ?? crypto.randomUUID(),
             name: block.name ?? '',
             arguments: block.input !== undefined ? JSON.stringify(block.input) : null,
+            extras: typeof signature === 'string' && signature.length > 0 ? { anthropic_tool_signature: signature } : undefined,
           } satisfies ToolCall;
           break;
+        }
       }
     }
   }
@@ -812,7 +823,8 @@ class AnthropicStreamedMessage implements StreamedMessage {
                 : { type: 'think' as const, think: '' };
               break;
             }
-            case 'tool_use':
+            case 'tool_use': {
+              const signature = (block as { signature?: unknown }).signature;
               streamed.tool = true;
               toolUseBlockIndexes.add(blockIndex);
               yield {
@@ -821,8 +833,10 @@ class AnthropicStreamedMessage implements StreamedMessage {
                 name: block.name,
                 arguments: '',
                 _streamIndex: blockIndex,
+                extras: typeof signature === 'string' && signature.length > 0 ? { anthropic_tool_signature: signature } : undefined,
               } satisfies ToolCall;
               break;
+            }
           }
         } else if (eventType === 'content_block_delta') {
           const deltaEvt = evt as unknown as RawContentBlockDeltaEvent;
@@ -846,6 +860,7 @@ class AnthropicStreamedMessage implements StreamedMessage {
               };
               break;
             case 'signature_delta':
+              if (toolUseBlockIndexes.has(blockIndex)) break;
               if (delta.signature.length > 0) streamed.signed = true;
               yield {
                 type: 'think',
@@ -955,6 +970,7 @@ export class AnthropicChatProvider implements ChatProvider {
   readonly name: string = 'anthropic';
 
   private readonly _model: string;
+  private readonly _isGemini: boolean;
   private readonly _stream: boolean;
   private readonly _client: Anthropic | undefined;
   private readonly _generationKwargs: AnthropicGenerationKwargs;
@@ -975,6 +991,7 @@ export class AnthropicChatProvider implements ChatProvider {
 
   constructor(options: AnthropicOptions) {
     this._model = options.model;
+    this._isGemini = isGeminiModel(options.model) || (options.pricingModel !== undefined && isGeminiModel(options.pricingModel));
     this._stream = options.stream ?? true;
     this._metadata = options.metadata;
     this._adaptiveThinking = options.adaptiveThinking;
@@ -1027,23 +1044,12 @@ export class AnthropicChatProvider implements ChatProvider {
           } as TextBlockParam,
         ]
       : [];
-    const ordinaryHistory: Message[] = [];
-    for (const message of history) {
-      if (message.role !== 'system' || message.content.length !== 1 ||
-        message.content[0]?.type !== 'text' ||
-        !message.content[0].text.startsWith('<dynamic_tool_schemas>')) {
-        ordinaryHistory.push(message);
-        continue;
-      }
-      system.push({ type: 'text', text: message.content[0].text });
-    }
-
     const messages = mergeConsecutiveUserMessages(
       normalizeToolCallIdsForProvider(
-        ordinaryHistory.filter((msg) => !isToolDeclarationOnlyMessage(msg)),
+        history.filter((msg) => !isToolDeclarationOnlyMessage(msg)),
         ANTHROPIC_TOOL_CALL_ID_POLICY,
       )
-        .map((msg) => convertMessage(msg, this._model, this._acceptedImageMimes))
+        .map((msg) => convertMessage(msg, this._model, this._acceptedImageMimes, this._isGemini))
         .filter(shouldKeepConvertedMessage),
       {
         isUser: (message) => message.role === 'user',
@@ -1181,6 +1187,12 @@ export class AnthropicChatProvider implements ChatProvider {
 
     if (anthropicTools.length > 0) {
       createParams['tools'] = anthropicTools;
+      const choice = options?.toolChoice;
+      if (choice !== undefined) {
+        createParams['tool_choice'] = typeof choice === 'object'
+          ? { type: 'tool', name: choice.name }
+          : { type: choice === 'required' ? 'any' : choice };
+      }
     }
 
     if (metadata !== undefined) {

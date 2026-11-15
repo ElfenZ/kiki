@@ -14,6 +14,7 @@ Kiki 可以同时连接多家模型提供商。API 密钥是适用范围最广�
 | `openai_responses` | OpenAI Responses API | OpenAI 较新的 Responses 接口 |
 | `google-genai` | Google GenAI | Gemini API |
 | `vertexai` | Google GenAI on Vertex | Google Cloud Vertex AI |
+| `openai_decisions` | OpenAI Decisions | 原生 `/v1/decisions` 决策服务；权限审查与记忆推荐 |
 | `system_one` | System One | Jev 等决策服务；权限审查与记忆推荐 |
 | `pair_score` | 重排分数 | 兼容重排器或分类器，用于记忆排序 |
 
@@ -23,7 +24,7 @@ Kiki 可以同时连接多家模型提供商。API 密钥是适用范围最广�
 
 ### 决策连接
 
-决策连接统一保存地址、协议和凭证。权限审查与[记忆顾问](../guides/memory.md#记忆顾问)可共用一个连接，各自保留来源选择与行为设置。填写兼容服务的地址和远端模型名即可，无需创建本地对话模型或填写上下文长度。
+决策连接可以作为独立连接统一保存地址、协议和凭证，也可以在已有对话供应商上直接挂载决策能力。权限审查与[记忆顾问](../guides/memory.md#记忆顾问)可共用一个连接，各自保留来源选择与行为设置。填写兼容服务的地址和远端模型名即可，无需创建本地对话模型或填写上下文长度。
 
 下面两个功能共用 Jev 连接，读取服务器已有的环境变量：
 
@@ -41,11 +42,28 @@ source = { kind = "connection", connection = "judgment" }
 source = { kind = "connection", connection = "judgment" }
 ```
 
-`default_model` 是发送给远端决策服务的模型名。来源可通过 `model` 覆盖它，也可用 `{ kind = "model", model = "review-model" }` 选择已有对话模型别名。修改一方的来源不会改变另一方。[记忆顾问](../guides/memory.md#记忆顾问)开启后使用所选来源；保存来源会保留已有的关闭设置。
+如果对话网关在同一地址上同时提供 `/v1/decisions`、System One 或重排接口，可以直接在供应商下配置 `[providers.<name>.decision.<protocol>]`，无需再建一个重复填写 API 密钥的连接：
 
-重排器使用 `type = "pair_score"`，填写其 `base_url` 和远端 `default_model`。配对分数支持记忆**排序**，不支持**筛选**或权限审查。默认在基础路径后添加 `/systemone` 或 `/rerank`；服务使用其他路由时，可用 `decision_endpoint` 填写路径或完整 URL，须与基础地址同源（协议、主机和端口相同），且不含嵌入式凭据。
+```toml
+[providers.gateway]
+type = "openai"
+base_url = "https://example.com/v1"
 
-两种连接均使用现有提供商凭证字段和自定义请求头。允许无认证 HTTP 请求的服务可不填凭证；显式指定的 `api_key_env` 无值且无其他认证方式时，会报告认证问题，上游返回 401 或 403 时也一样。API 密钥通过现有连接凭证字段或 `credentials.toml` 保存。[决策连接测试](../server/rest-api.md#决策连接)使用虚构内容验证所选服务。
+[providers.gateway.decision.openai_decisions]
+model = "decisions-model"
+
+[permission.reviewer]
+source = { kind = "connection", connection = "gateway", protocol = "openai_decisions" }
+
+[memory.advisor]
+source = { kind = "connection", connection = "gateway", protocol = "openai_decisions" }
+```
+
+`default_model`（或 `[providers.<name>.decision.<protocol>]` 中的 `model`）是发送给远端决策服务的模型名。来源可通过 `model` 覆盖它，也可用 `{ kind = "model", model = "review-model" }` 选择已有对话模型别名。修改一方的来源不会改变另一方。[记忆顾问](../guides/memory.md#记忆顾问)开启后使用所选来源；保存来源会保留已有的关闭设置。
+
+独立的 OpenAI Decisions 服务使用 `type = "openai_decisions"`（`base_url` 默认为 `https://api.openai.com/v1`）。重排器使用 `type = "pair_score"`，填写其 `base_url` 和远端 `default_model`。配对分数支持记忆**排序**，不支持**筛选**或权限审查。默认在基础路径后添加 `/decisions`、`/systemone` 或 `/rerank`；服务使用其他路由时，可在独立连接上用 `decision_endpoint`（或在 `[providers.<name>.decision.<protocol>]` 中用 `endpoint`）填写路径或完整 URL，须与基础地址同源（协议、主机和端口相同），且不含嵌入式凭据。
+
+决策服务统一复用现有供应商凭证字段和自定义请求头。允许无认证 HTTP 请求的服务可不填凭证；显式指定的 `api_key_env` 无值且无其他认证方式时，会报告认证问题，上游返回 401 或 403 时也一样。API 密钥通过现有连接凭证字段或 `credentials.toml` 保存。[决策连接测试](../server/rest-api.md#决策连接)使用虚构内容验证所选服务。
 
 旧的 Reviewer `backend = "jev"` 和顾问 `selector` 配置继续可用。显式[整理 Reviewer 密钥](../server/rest-api.md#决策连接)会在服务器上转存旧密钥、切换 Reviewer 来源，再清除旧字段。部分完成时会保留较新的设置：先刷新并核对连接和 Reviewer，再重试。若 Reviewer 密钥已换新、目标连接仍持旧密钥，应选择新的连接名；冲突连接始终保留。使用环境变量的连接无需转存密钥。
 
@@ -382,7 +400,7 @@ Kiki 内置六种身份。内置身份只读，用「复制并编辑」得到的
 | OpenCode | `opencode_compatible` / `opencode` | `opencode/{version}` User-Agent、`x-opencode-client: cli`，以及动态的 `x-opencode-session`、`x-opencode-request` |
 | 无 | `none` / `none` | 不发送 Kiki 自选的身份字段：User-Agent、保留身份请求头与 `X-Msh-*` 设备头都会被移除。供应商认证协议要求的字段仍会发出——OAuth token、账号请求头、Grok 客户端版本标记——因为那些属于协议本身，不属于身份 |
 
-Kimi Code 默认使用 `lineage.session_scope = "agent_session"`，将该 Agent 会话身份以 `session_<UUID>` 的形式写入 Responses 的 `prompt_cache_key` 和 Messages 的 `metadata.user_id`。不同会话、同一会话内的不同 Agent 使用不同值；同一个 Agent 在重试、后续轮次、续跑和上下文压缩后保持原值。显式选择 `preset = "kimi_code"` 或 `profile = "kimi_code"` 时也使用这一默认值。
+Kimi Code 默认使用 `lineage.session_scope = "agent_session"`，将该 Agent 会话身份以 `session_<UUID>` 的形式写入 Responses 的 `prompt_cache_key` 和 Messages 的 `metadata.user_id`。不同会话、同一会话内的不同 Agent 使用不同值；同一个 Agent 在同一上下文窗口内重试、开始新轮次或续跑时保持原值。上下文压缩可轮换 Agent 专属的缓存键，但不改变共享会话身份。显式选择 `preset = "kimi_code"` 或 `profile = "kimi_code"` 时也使用这一默认值。
 
 ### OpenCode
 
@@ -412,7 +430,7 @@ Kimi Code 默认使用 `lineage.session_scope = "agent_session"`，将该 Agent 
 preset = "opencode_compatible"
 ```
 
-如果需要保留 Kimi Code 原先在同一会话所有 Agent 间共享身份的行为，可显式选择 `shared_session`。此时仍使用原始 Kiki 会话 ID 作为缓存身份：
+对 Kimi Code，选择 `shared_session` 可将原始 Kiki 会话 ID 用作共享缓存身份：
 
 ```toml
 [providers.my-gateway.request_identity]
@@ -421,6 +439,18 @@ profile = "kimi_code"
 [providers.my-gateway.request_identity.overrides.lineage]
 session_scope = "shared_session"
 ```
+
+在同一个 `overrides.lineage` 表中设置 `branch_session_scope`，可单独控制 Branch 分叉，不改变普通 subagent：
+
+| 值 | 分叉的会话身份 |
+| --- | --- |
+| `follow_session_scope`（默认） | 跟随 `session_scope`，但 Gemini 分叉使用 `agent_session` |
+| `shared_session` | 使用共享会话，Gemini 也不例外 |
+| `agent_session` | 每个分叉使用独立身份 |
+
+Codex 分叉保留与 main 相同的共享会话和缓存键，上下文压缩后也不改变，同时各有独立的线程 ID。Gemini 通过原生 `google-genai` 协议、上游模型名或 `pricing_model` 识别，因此也覆盖 Messages 网关上的 Gemini。若 `session_scope = "none"`，始终不发送会话身份。
+
+原生 Google GenAI `generateContent` 不发送 Request Identity 会话字段，设置会作用于本地身份及实际发送该字段的适配器。
 
 有效的 `config.toml` 修改会[自动热载](./config-files.md#配置修改如何生效)。每个轮次准备第一次模型请求时会冻结该轮的请求身份；修改从下一轮生效，无需重启 Kiki。
 

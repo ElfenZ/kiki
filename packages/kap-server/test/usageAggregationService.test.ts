@@ -13,6 +13,7 @@ import type { UsageFact } from '@kiki/agent-core-v2/agent/usage/usageFact';
 import type { UsageReadModelSession } from '@kiki/agent-core-v2/persistence/interface/usageReadModel';
 import { stubBootstrap } from '../../agent-core-v2/test/app/bootstrap/stubs';
 import { stubLog } from '../../agent-core-v2/test/_base/log/stubs';
+import { stubSessionIndexMirror } from '../../agent-core-v2/test/app/sessionIndex/stubs';
 
 import {
   AppendLogStore,
@@ -25,6 +26,7 @@ import {
   IFileSystemStorageService,
   IRetainedUsageService,
   ISessionIndex,
+  ISessionIndexMirror,
   RETAINED_USAGE_VERSION,
   RETAINED_USAGE_KEY,
   EPHEMERAL_USAGE_KEY,
@@ -47,6 +49,8 @@ import { IModelPricingService } from '../src/pricing/modelPricingService';
 import { UsageAggregationService } from '../src/usage/usageAggregationService';
 import { UsageSourceTracker, type UsageSourceChange, type UsageSourceChanges } from '../src/usage/usageSourceTracker';
 import { UsageRecoveryPool } from '../src/usage/usageRecovery';
+import { IAtomicDocumentStore } from '@kiki/agent-core-v2/persistence/interface/atomicDocumentStore';
+import { JsonAtomicDocumentStore } from '@kiki/agent-core-v2/persistence/backends/node-fs/atomicDocumentStore';
 
 const queryFixtures: { home: string; ix: TestInstantiationService; store: IQueryStore; model?: IUsageReadModel }[] = [];
 afterEach(async () => {
@@ -253,6 +257,7 @@ function fixture(
     },
   }) as unknown as IFileSystemStorageService;
   ix.stub(IFileSystemStorageService, storage);
+  ix.set(IAtomicDocumentStore, new SyncDescriptor(JsonAtomicDocumentStore));
   ix.set(IUsageReadModel, new SyncDescriptor(SqliteUsageReadModel));
   ix.set(IAppendLogStore, new SyncDescriptor(AppendLogStore));
   ix.set(IUsageFactStore, new SyncDescriptor(UsageFactStore));
@@ -320,6 +325,7 @@ function fixture(
     _serviceBrand: undefined,
     recordOperation: async () => {},
     readOperationSummary: async () => ({ complete: true }),
+    privateSessions: async (signal) => model.privateSessions(signal),
     retainDeletedSession: async () => { throw new Error('retain is not used'); },
     prepareReadModel: async (_query, includeEphemeral = true) => {
       await publishRows(includeEphemeral);
@@ -347,9 +353,11 @@ function fixture(
     refreshNow: async () => false,
     status: () => ({ source: 'empty', keys: 0 }),
   };
+  const sessionIndexMirror = stubSessionIndexMirror();
   const core = {
     accessor: {
       get: (identifier: unknown) => {
+        if (identifier === ISessionIndexMirror) return sessionIndexMirror;
         if (identifier === ISessionIndex) return index;
         if (identifier === IFileSystemStorageService) return storage;
         if (identifier === IRetainedUsageService) return retainedUsage;
@@ -397,6 +405,7 @@ async function openRange(sessions: readonly SessionSummary[], wires: Readonly<Re
   ix.stub(ILogService, stubLog());
   ix.stub(IFileSystemStorageService, storage);
   ix.set(IQueryStore, new SyncDescriptor<IQueryStore>(sqlite ? SqliteQueryStore : MiniDbQueryStore));
+  ix.set(IAtomicDocumentStore, new SyncDescriptor(JsonAtomicDocumentStore));
   ix.set(IUsageReadModel, new SyncDescriptor(SqliteUsageReadModel));
   ix.set(IAppendLogStore, new SyncDescriptor(AppendLogStore));
   ix.set(IUsageFactStore, new SyncDescriptor(UsageFactStore));
@@ -1818,6 +1827,7 @@ describe('UsageSourceTracker', () => {
     const core = { accessor: { get: (id: unknown) => {
       if (id === IFileSystemStorageService) return storage;
       if (id === IAppendLogStore) return logs;
+      if (id === ISessionIndexMirror) return stubSessionIndexMirror();
       if (id === IBootstrapService) return { scope: () => 'store' };
       if (id === ILogService) return { warn: () => {} };
       throw new Error('unexpected service');
@@ -1878,6 +1888,7 @@ describe('UsageSourceTracker', () => {
     const core = { accessor: { get: (id: unknown) => {
       if (id === IFileSystemStorageService) return storage;
       if (id === IAppendLogStore) return logs;
+      if (id === ISessionIndexMirror) return stubSessionIndexMirror();
       if (id === IBootstrapService) return { scope: () => 'retained-store' };
       throw new Error('unexpected service');
     } } } as unknown as Scope;
@@ -1920,6 +1931,7 @@ describe('UsageSourceTracker', () => {
     const core = { accessor: { get: (id: unknown) => {
       if (id === IFileSystemStorageService) return storage;
       if (id === IAppendLogStore) return logs;
+      if (id === ISessionIndexMirror) return stubSessionIndexMirror();
       if (id === IBootstrapService) return { scope: () => 'retained-store' };
       throw new Error('unexpected service');
     } } } as unknown as Scope;
@@ -1955,6 +1967,7 @@ describe('UsageSourceTracker', () => {
       const core = { accessor: { get: (id: unknown) => {
         if (id === IFileSystemStorageService) return { pathFor: () => root, watch: () => Event.None };
         if (id === IAppendLogStore) return { registerProjection: () => ({ dispose() {} }), onDidWrite: writes.event };
+        if (id === ISessionIndexMirror) return stubSessionIndexMirror();
         if (id === IBootstrapService) return { scope: () => 'store' };
         if (id === ILogService) return { warn: () => { warnings++; } };
         throw new Error('unexpected service');
@@ -2485,5 +2498,134 @@ describe('SQLite Usage history source lifecycle', () => {
     expect(result.reliability.usage_coverage?.known_records).toBe(2);
     expect(f.readBytes.get(first)).toBe(bytes);
     resumed.dispose();
+  });
+
+  it('publishes unchanged census rows during a wire append and revisits only the changed session', async () => {
+    const changes = new Emitter<UsageSourceChange>();
+    const f = fixture([summary('stable', 'w'), summary('stream', 'w')], {}, Date.now, {}, undefined, undefined, undefined, undefined, undefined,
+      { ready: true, onDidChange: changes.event });
+    const index = f.core.accessor.get(ISessionIndex);
+    const listRecent = vi.spyOn(index, 'listRecent');
+    const getSession = vi.spyOn(index, 'get');
+    let enter!: () => void, unblock!: () => void;
+    const reached = new Promise<void>((resolve) => { enter = resolve; });
+    const release = new Promise<void>((resolve) => { unblock = resolve; });
+    const facts = f.facts.journalSize.bind(f.facts);
+    vi.spyOn(f.facts, 'journalSize').mockImplementation(async (source, signal) => {
+      if (source === scope('w', 'stream')) { enter(); await release; }
+      return facts(source, signal);
+    });
+    try {
+      f.service['discoverImportProgress']();
+      await reached;
+      f.setWire(scope('w', 'stream'), [usageRecord(2)]);
+      changes.fire({ kind: 'agent', sessionKey: 'w\0stream', agentId: 'main' });
+      unblock();
+      await f.service['progressInventory'];
+      expect(f.service['progressRows'].map((row) => row.summary.id)).toEqual(['stable']);
+      expect(f.service['progressInventoryReady']).toBe(false);
+      f.service['discoverImportProgress']();
+      await f.service['progressInventory'];
+      expect(f.service['progressRows'].map((row) => row.summary.id)).toEqual(['stable', 'stream']);
+      expect(f.service['progressInventoryReady']).toBe(true);
+      expect(listRecent).toHaveBeenCalledTimes(1);
+      expect(getSession.mock.calls.map(([id]) => id)).toEqual(['stream']);
+
+      const prior = f.service['progressRowsBySession'].get('w\0stream');
+      const nextEntered = new Promise<void>((resolve) => { enter = resolve; });
+      const nextRelease = new Promise<void>((resolve) => { unblock = resolve; });
+      vi.spyOn(f.facts, 'journalSize').mockImplementation(async (source, signal) => {
+        if (source === scope('w', 'stream')) { enter(); await nextRelease; }
+        return facts(source, signal);
+      });
+      changes.fire({ kind: 'agent', sessionKey: 'w\0stable', agentId: 'main' });
+      changes.fire({ kind: 'agent', sessionKey: 'w\0stream', agentId: 'main' });
+      f.service['discoverImportProgress']();
+      await nextEntered;
+      f.setWire(scope('w', 'stream'), [usageRecord(2), usageRecord(3)]);
+      changes.fire({ kind: 'agent', sessionKey: 'w\0stream', agentId: 'main' });
+      unblock();
+      await f.service['progressInventory'];
+      expect(f.service['progressRowsBySession'].get('w\0stream')).toBe(prior);
+      expect(f.service['progressDirtySessions']).toEqual(new Set(['w\0stream']));
+      f.service['discoverImportProgress']();
+      await f.service['progressInventory'];
+      expect(f.service['progressRowsBySession'].get('w\0stream')).not.toBe(prior);
+      expect(f.service['progressInventoryReady']).toBe(true);
+      expect(listRecent).toHaveBeenCalledTimes(1);
+    } finally { unblock(); await f.service['progressInventory']; f.service.dispose(); changes.dispose(); }
+  });
+
+  it('keeps a newer full census request when the older census finishes', async () => {
+    const changes = new Emitter<UsageSourceChange>();
+    const f = fixture([summary('s', 'w')], {}, Date.now, {}, undefined, undefined, undefined, undefined, undefined,
+      { ready: true, onDidChange: changes.event });
+    let enter!: () => void, unblock!: () => void;
+    const reached = new Promise<void>((resolve) => { enter = resolve; });
+    const release = new Promise<void>((resolve) => { unblock = resolve; });
+    const original = f.facts.journalSize.bind(f.facts);
+    vi.spyOn(f.facts, 'journalSize').mockImplementationOnce(async (source, signal) => {
+      enter();
+      await release;
+      return original(source, signal);
+    });
+    try {
+      f.service['discoverImportProgress']();
+      await reached;
+      f.service.startFullRescan();
+      await expect.poll(() => f.service.rescanStatus().state).toBe('completed');
+      unblock();
+      await f.service['progressInventory'];
+      expect(f.service['progressInventoryReady']).toBe(false);
+      const listRecent = vi.spyOn(f.core.accessor.get(ISessionIndex), 'listRecent');
+      await query(f.service);
+      await f.service['progressInventory'];
+      expect(listRecent).toHaveBeenCalledTimes(1);
+      expect(f.service['progressInventoryReady']).toBe(true);
+    } finally { unblock(); await f.service['progressInventory']; f.service.dispose(); changes.dispose(); }
+  });
+
+  it('invalidates only the changed agent metadata and refreshes import progress incrementally on agent updates', async () => {
+    const changes = new Emitter<UsageSourceChange>();
+    const s1 = summary('s1', 'w');
+    const s2 = summary('s2', 'w');
+    const main1 = 'sessions/w/s1/agents/main';
+    const sub1 = 'sessions/w/s1/agents/sub-1';
+    const main2 = 'sessions/w/s2/agents/main';
+    const f = fixture(
+      [s1, s2],
+      { [main1]: [usageRecord(1, 1)], [sub1]: [usageRecord(2, 1)], [main2]: [usageRecord(3, 1)] },
+      Date.now,
+      {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ready: true, onDidChange: changes.event },
+    );
+    f.setAgentIds(['main', 'sub-1']);
+    try {
+      const initial = await query(f.service);
+      expect(initial.reliability.complete).toBe(true);
+      await Reflect.get(f.service, 'progressInventory');
+
+      const listRecent = vi.spyOn(f.core.accessor.get(ISessionIndex), 'listRecent');
+      f.agentLists.clear();
+      f.sourceProbes.clear();
+      f.setWire(sub1, [usageRecord(2, 1), usageRecord(4, 2)]);
+      changes.fire({ kind: 'agent', sessionKey: 'w\0s1', agentId: 'sub-1' });
+
+      const next = await query(f.service);
+      await Reflect.get(f.service, 'progressInventory');
+      expect(next.reliability.complete).toBe(true);
+      expect(next.summary.tokens.output).toBe(4);
+      expect(listRecent).not.toHaveBeenCalled();
+      expect([...f.agentLists.keys()]).toEqual(['sessions/w/s1/agents']);
+      expect([...f.sourceProbes.keys()]).toEqual([sub1]);
+    } finally {
+      f.service.dispose();
+      changes.dispose();
+    }
   });
 });

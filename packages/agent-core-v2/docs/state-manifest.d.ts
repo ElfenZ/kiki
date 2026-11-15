@@ -585,6 +585,7 @@ export interface SessionStateSnapshot {
     readonly activityUpdatedAt?: number;
     readonly executionPhase?: 'failed' | 'running' | 'pausing' | 'paused' | 'resuming';
     readonly archived: boolean;
+    readonly private?: boolean;
     readonly archivedAt?: number;
     readonly cwd?: string;
     readonly delivery?: 'message' | 'reply';
@@ -2983,6 +2984,10 @@ export interface AgentStateSnapshot {
         }) => void;
       }) => undefined)[];
       readonly cacheKey?: string;
+      readonly toolChoice?: 'none' | 'auto' | 'required' | {
+        readonly type: 'function';
+        readonly name: string;
+      };
       readonly googleContinuationToken?: string;
       readonly serviceTier?: 'default' | 'auto' | 'flex' | 'priority' | /* ApiDefaultParameter — packages/agent-core-v2/src/kosong/contract/generationParameters.ts */ {
         kind: 'api_default';
@@ -3906,6 +3911,10 @@ export interface AgentStateSnapshot {
       enabled?: boolean;
       baseUrl?: string;
       decisionEndpoint?: string;
+      decision?: Partial<Record<'system_one' | 'pair_score' | 'openai_decisions', /* ProviderDecisionCapability — packages/agent-core-v2/src/kosong/provider/provider.ts */ {
+        model?: string;
+        endpoint?: string;
+      }>>;
       customHeaders?: Record<string, string>;
       defaultModel?: string;
       defaults?: /* GenerationParameters — packages/agent-core-v2/src/kosong/contract/generationParameters.ts */ {
@@ -3928,6 +3937,7 @@ export interface AgentStateSnapshot {
           lineage?: {
             format?: 'none' | 'kimi_code' | 'codex' | 'claude_code' | 'grok_build' | 'opencode';
             sessionScope?: 'none' | 'shared_session' | 'agent_session';
+            branchSessionScope?: 'shared_session' | 'agent_session' | 'follow_session_scope';
             threadIdentity?: 'agent' | 'none';
             parentThread?: 'none' | 'immediate_agent';
             subagentMarker?: 'none' | 'enabled';
@@ -3996,6 +4006,7 @@ export interface AgentStateSnapshot {
       lineage: {
         format: /* RequestIdentityLineageFormat — packages/agent-core-v2/src/kosong/requestIdentity/requestIdentityPolicy.ts */ 'none' | 'kimi_code' | 'codex' | 'claude_code' | 'grok_build' | 'opencode';
         sessionScope: 'none' | 'shared_session' | 'agent_session';
+        branchSessionScope: 'shared_session' | 'agent_session' | 'follow_session_scope';
         threadIdentity: 'agent' | 'none';
         parentThread: 'none' | 'immediate_agent';
         subagentMarker: 'none' | 'enabled';

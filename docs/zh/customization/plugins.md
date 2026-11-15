@@ -72,7 +72,7 @@ Plugin 的大部分内容是声明式的：Skills、Agent、提示词文本、�
 - **本地改动在当前这段对话里生效。** 首次用 `/plugins install --trust <path>` 安装，再用 `/plugins enable <id>` 开启全局使用（终端首次安装默认不开启全局使用）；改完源目录后用同一路径再执行一次 `/plugins install <path>`，托管副本被替换、plugin 保持启用，命令返回后新工具就能在这段对话里用。不需要 `/plugins reload`、`/reload` 或 `/new`，已同意过的来源也不会再问 `--trust`。
 - **更新会等该 plugin 正在执行的工作结束。** 运行中的调用在旧版本上跑完，切换期间到达的调用排队后在新版本上执行；其他 plugin 不受影响，已按旧工具定义解析但未执行的调用会要求重试而不是按新规则继续。
 - **包预览不会阻塞已安装的工具或 Skill。** 预览会读取包括依赖文件在内的完整包；预览请求断开后，剩余下载、解压和指纹计算会取消，安装仍须先完成预览。
-- **`/plugins reload` 是全局重读**，重读 `installed.json` 和每个托管副本，从不复制源目录，所以它不是应用源目录改动的方式；系统提示词指令和 plugin Skill 仍按各自文档的时机重建（见[系统提示词指令](#系统提示词指令)和[插件 Agent](#插件-agent)）。
+- **`/plugins reload` 是全局重读**，重读 `installed.json` 和每个托管副本。对应的已认证 REST 请求是 `POST /api/plugins/<id>:reload`；id 必须已安装，重载会刷新全部插件及已打开面板的缓存。两种方式都不复制源目录，源目录有改动时应重新安装；系统提示词指令和 plugin Skill 仍按各自文档的时机重建（见[系统提示词指令](#系统提示词指令)和[插件 Agent](#插件-agent)）。
 - **本地安装会被拷贝**到 `$KIKI_HOME/plugins/managed/<id>/`，CLI 始终从这份副本运行。改源目录后重新安装；手改托管副本没有更新路径，之后重新安装还会覆盖它。
 - **移除 plugin 只删除安装记录**，托管副本和源文件仍留在磁盘上。
 - **每个 Kiki home 只安装一份插件**，工作区与会话共用这个包，各自选择是否使用。
@@ -525,6 +525,41 @@ return { output: text };
 通过 `window.parent.postMessage` 发送 `{ channel: 'kiki.panel.v1', kind: 'request', id: 1, method: 'plugin.openFile', path: 'README.md' }`。路径必须相对工作区，最多 4096 字符。宿主固定插件、面板及会话或工作区，消息中的目标 ID 不能改变作用范围。插件必须在该范围启用、声明文件系统权限，且面板不能是设置面板。服务器拒绝 URL、绝对路径、父目录跳转、不存在的文件、目录和逃出工作区的符号链接。即使声明了 `fs: 'outside'`，此桥接也不授予工作区外访问权。
 
 GUI 创建原生标签页后返回 `ok: true` 和 `result: { opened: true }`；这只确认标签页打开，不保证文件内容加载成功。失败返回 `ok: false` 及字符串 `error`。iframe 沙箱仍为 `allow-scripts`，不需要访问父页面 DOM 或认证 token。为已有宿主增加此桥接时，需要重新构建 GUI 和服务器，再从源目录重装插件并重新打开面板。
+
+### 面板二进制流
+
+沙箱面板可通过 `plugin.openStream` 与插件后端交换视频和控制帧。iframe 保持 `sandbox="allow-scripts"`，不能自行连接网络；父页面建立经过认证的连接，再向面板转交 `MessagePort`。流目前要求 GUI 直连服务器，不经过远端连接代理。
+
+在 `entry.mjs` 导出 `openPanelStream(stream, args, session, context)`，或通过 `api.registerPanelStream(handler)` 注册。可以直接返回元数据，也可以返回 `{ result, onBinary, onText, onClose }`，同时提供输入处理函数和元数据：
+
+```js
+export function openPanelStream(stream, args, session, context) {
+  session.onBinary(bytes => session.sendBinary(bytes));
+  session.onText(text => session.sendText(text));
+  return { protocol: "example-video-v1", width: 1080, height: 1920 };
+}
+```
+
+`session` 提供 `sendBinary(Uint8Array | ArrayBuffer)`、`sendText(string | object)`、`close(reason?)`、`onBinary`、`onText`、`onClose`、`signal` 和 `bufferedAmount()`。注册监听器会返回取消订阅函数。发送返回 `false` 表示背压：限制生产端队列，不要重发这一帧。打开期间发出的帧会暂存，最多 4 MiB，直到宿主连接。单帧上限为 16 MiB；超过缓冲上限会关闭流。`@kiki/plugin-sdk` 导出 `PluginPanelStreamSession`、`PluginPanelStreamContext` 和 `PluginPanelStreamHandler` 类型。
+
+在 iframe 内发送带唯一 id 的面板请求，并从成功响应的 `event.ports[0]` 取得端口：
+
+```js
+parent.postMessage({
+  channel: "kiki.panel.v1", kind: "request", id: 1,
+  method: "plugin.openStream", stream: "video", args: { fps: 60 }
+}, "*");
+window.addEventListener("message", event => {
+  if (event.source !== parent || event.data?.kind !== "response" || event.data.id !== 1 || !event.data.ok) return;
+  const port = event.ports[0];
+  port.onmessage = event => console.log(event.data);
+  port.postMessage(new Uint8Array([1, 2]).buffer);
+});
+```
+
+流名称须匹配 `/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/`。二进制帧以可转移的 `ArrayBuffer` 到达；字符串原样传递，端口发送的对象转换为 JSON 文本。向端口发送 `{ __kikiStreamControl: "close" }` 可关闭流。后端关闭时，端口收到 `{ __kikiStreamEvent: "close", code, reason }`。打开流计入面板请求限额，端口帧不计入。导航、iframe 重载和组件卸载都会取消正在打开的流，并关闭活动流。插件关闭时也会释放其流。设置面板不能附带会话；其他面板仍检查会话和工作区插件访问权限。
+
+父页面通过 WebSocket 连接 `/api/plugins/{plugin_id}/panels/{panel_id}/stream`，沿用 GUI 的 bearer 子协议或浏览器 cookie 认证。首个文本帧为 `{ type: "open", stream, args, session_id, workspace_id }`；服务器先回复 `{ type: "ready", ok: true, result }` 或 `{ type: "ready", ok: false, error }`，再转发原始二进制帧和文本帧。宿主与插件进程之间使用 capability token 认证的回环套接字传输二进制数据，不经过 JSON-RPC stdout。
 
 ### 外部 harness 账号来源
 

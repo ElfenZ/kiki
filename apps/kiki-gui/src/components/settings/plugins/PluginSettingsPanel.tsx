@@ -22,13 +22,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
+import { withPluginPanelPresentation } from '@kiki/protocol';
 import { errorText } from '@kiki/session-core/i18n';
 
 import { useI18n, type Locale } from '../../../i18n';
 import { prefersDark, type ResolvedTheme } from '../../../lib/theme';
 import { useConnection } from '../../../state/connection';
 
-import { bridgeBody, isPanelRequest, patchValues, PANEL_CHANNEL as CHANNEL, type PanelRequest } from '../../capabilities/pluginPanelBridge';
+import {
+  bridgeBody,
+  isPanelRequest,
+  isPluginPanelStreamName,
+  patchValues,
+  PANEL_CHANNEL as CHANNEL,
+  PluginPanelStreamBridge,
+  type PanelRequest,
+} from '../../capabilities/pluginPanelBridge';
 import { InlineError } from '../../controls';
 import { useDirtyReporter } from '../../dirtyGuard';
 import { Spinner } from '../../icons';
@@ -123,6 +132,7 @@ interface SettingsFrameRequest {
   readonly action?: unknown;
   readonly args?: unknown;
   readonly url?: unknown;
+  readonly stream?: unknown;
   readonly prerequisiteId?: unknown;
   readonly consent?: unknown;
   readonly values?: unknown;
@@ -135,51 +145,6 @@ function isSettingsRequest(data: unknown): data is SettingsFrameRequest {
   const record = data as Record<string, unknown>;
   return record['channel'] === CHANNEL && record['kind'] === 'request' && Number.isSafeInteger(record['id'])
     && record['method'] === 'plugin.dirty';
-}
-
-const PANEL_HOST_BRIDGE_SCRIPT = `<script>(function(){
-const CHANNEL='kiki.panel.v1';
-function applyPresentation(p){
-  if(!p||typeof p!=='object')return;
-  const root=document.documentElement;
-  if(p.theme==='dark'||p.theme==='light')root.style.colorScheme=p.theme;
-  if(p.tokens&&typeof p.tokens==='object'){
-    for(const [k,v] of Object.entries(p.tokens)){if(typeof v==='string')root.style.setProperty(k,v);}
-    const aliases=[['--paper','--color-paper'],['--ink','--color-ink'],['--soft','--color-ink-soft'],['--line','--color-hairline'],['--accent','--color-accent']];
-    for(const [alias,src] of aliases){if(typeof p.tokens[src]==='string')root.style.setProperty(alias,p.tokens[src]);}
-  }
-  if(p.locale==='en'||p.locale==='zh')root.lang=p.locale==='zh'?'zh-CN':'en';
-}
-let lastHeight=0;
-function reportHeight(){
-  const body=document.body,doc=document.documentElement;
-  if(!body||!doc)return;
-  const h=Math.ceil(Math.max(body.scrollHeight,body.getBoundingClientRect().height));
-  if(h>0&&Math.abs(h-lastHeight)>2){
-    lastHeight=h;
-    parent.postMessage({channel:CHANNEL,kind:'resize',height:h},'*');
-  }
-}
-window.addEventListener('message',function(e){
-  if(e.source!==parent||!e.data||e.data.channel!==CHANNEL)return;
-  if(e.data.kind==='init'||e.data.kind==='presentation'){
-    applyPresentation(e.data.presentation);
-    setTimeout(reportHeight,0);
-  }
-  if(e.data.kind==='response')setTimeout(reportHeight,0);
-});
-window.addEventListener('load',reportHeight);
-document.addEventListener('toggle',reportHeight,true);
-if(typeof ResizeObserver==='function'&&document.documentElement){
-  new ResizeObserver(reportHeight).observe(document.documentElement);
-}
-})();</script>`;
-
-function augmentPanelHtml(html: string): string {
-  if (/<\/body>/i.test(html)) {
-    return html.replace(/<\/body>/i, `${PANEL_HOST_BRIDGE_SCRIPT}</body>`);
-  }
-  return `${html}${PANEL_HOST_BRIDGE_SCRIPT}`;
 }
 
 interface PluginSettingsPanelProps {
@@ -206,22 +171,89 @@ function PluginSettingsDocument({ pluginId, panelId, label }: PluginSettingsPane
   const [frameHeight, setFrameHeight] = useState<number | undefined>(undefined);
   useDirtyReporter(`plugin-settings:${pluginId}`, dirty);
   const serverId = meta?.server_id ?? '';
+  const documentIdentity = `${scopeId}\0${serverId}\0${client.baseUrl}\0${pluginId}\0${panelId}`;
   const documentQuery = useQuery({
     queryKey: ['plugin-panel-document', scopeId, serverId, pluginId, panelId, 'settings'],
     queryFn: () => client.getPluginPanelDocument(pluginId, panelId),
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
+    gcTime: 8 * 60_000,
+    refetchOnWindowFocus: false,
     retry: false,
   });
-  const [renderedHtml, setRenderedHtml] = useState(documentQuery.data?.html);
-  if (!dirty && documentQuery.data !== undefined && renderedHtml !== documentQuery.data.html) {
-    setRenderedHtml(documentQuery.data.html);
-    setFrameHeight(undefined);
+  const panelDocument = documentQuery.data;
+  const lastObservedRef = useRef<{
+    readonly identity: string;
+    readonly doc: NonNullable<typeof panelDocument>;
+  } | null>(null);
+  if (panelDocument !== undefined && lastObservedRef.current?.doc !== panelDocument) {
+    lastObservedRef.current = { identity: documentIdentity, doc: panelDocument };
   }
+  const freshMintedAt = documentQuery.dataUpdatedAt || Date.now();
+  const [renderedState, setRenderedState] = useState<{
+    readonly identity: string;
+    readonly doc: NonNullable<typeof panelDocument>;
+    readonly needsFreshGrant: boolean;
+  } | undefined>(() =>
+    panelDocument === undefined
+      ? undefined
+      : {
+          identity: documentIdentity,
+          doc: panelDocument,
+          needsFreshGrant: panelDocument.url !== undefined && Date.now() - freshMintedAt >= 8 * 60_000,
+        },
+  );
+  if (!dirty && panelDocument !== undefined) {
+    const identityChanged = renderedState !== undefined && renderedState.identity !== documentIdentity;
+    const staleFromPreviousIdentity = lastObservedRef.current?.identity !== documentIdentity;
+    if (
+      renderedState === undefined ||
+      identityChanged ||
+      renderedState.doc.html !== panelDocument.html ||
+      (renderedState.doc.url === undefined) !== (panelDocument.url === undefined) ||
+      (renderedState.needsFreshGrant && !staleFromPreviousIdentity && panelDocument !== renderedState.doc)
+    ) {
+      setRenderedState({
+        identity: documentIdentity,
+        doc: panelDocument,
+        needsFreshGrant:
+          staleFromPreviousIdentity ||
+          (panelDocument.url !== undefined && Date.now() - freshMintedAt >= 8 * 60_000),
+      });
+      setFrameHeight(undefined);
+    }
+  }
+  const renderedDocument = renderedState?.doc;
+  const streamBridgeRef = useRef<PluginPanelStreamBridge | null>(null);
+  streamBridgeRef.current ??= new PluginPanelStreamBridge();
+  const streamScopeRef = useRef<{ identity: string; document: object | undefined; version: number }>({
+    identity: documentIdentity,
+    document: renderedDocument,
+    version: 0,
+  });
+  if (streamScopeRef.current.identity !== documentIdentity || streamScopeRef.current.document !== renderedDocument) {
+    streamScopeRef.current = {
+      identity: documentIdentity,
+      document: renderedDocument,
+      version: streamScopeRef.current.version + 1,
+    };
+  }
+  useEffect(() => {
+    const scope = { ...streamScopeRef.current };
+    return () => {
+      if (streamScopeRef.current.identity === scope.identity && streamScopeRef.current.document === scope.document
+        && streamScopeRef.current.version === scope.version) {
+        streamScopeRef.current = { ...scope, version: scope.version + 1 };
+      }
+      streamBridgeRef.current?.closeAll();
+    };
+  }, [documentIdentity, renderedDocument]);
 
-  const post = useCallback((message: unknown) => {
+  const post = useCallback((message: unknown, transfer?: Transferable[]) => {
     const target = frameRef.current?.contentWindow;
-    if ((target === null || target === undefined) || target !== frameWindowRef.current) return;
-    target.postMessage(message, '*');
+    if ((target === null || target === undefined) || target !== frameWindowRef.current) return false;
+    if (transfer === undefined) target.postMessage(message, '*');
+    else target.postMessage(message, '*', transfer);
+    return true;
   }, []);
 
   // init fires on every real document load — a routed switch to another plugin
@@ -270,9 +302,12 @@ function PluginSettingsDocument({ pluginId, panelId, label }: PluginSettingsPane
       const request = event.data;
       const target = frame.contentWindow;
       const stillHere = () => target !== null && frameRef.current?.contentWindow === target;
-      const respond = (ok: boolean, payload: { result?: unknown; error?: string }) => {
-        if (!stillHere() || target === null) return;
-        target.postMessage({ channel: CHANNEL, kind: 'response', id: request.id, ok, ...payload }, '*');
+      const respond = (ok: boolean, payload: { result?: unknown; error?: string }, transfer?: Transferable[]) => {
+        if (!stillHere() || target === null) return false;
+        const message = { channel: CHANNEL, kind: 'response', id: request.id, ok, ...payload };
+        if (transfer === undefined) target.postMessage(message, '*');
+        else target.postMessage(message, '*', transfer);
+        return true;
       };
       if (request.method === 'plugin.dirty') {
         dirtyRevision.current += 1;
@@ -287,6 +322,28 @@ function PluginSettingsDocument({ pluginId, panelId, label }: PluginSettingsPane
         return;
       }
       recent.current.push(now);
+      if (request.method === 'plugin.openStream') {
+        if (!isPluginPanelStreamName(request.stream)) {
+          respond(false, { error: 'invalid stream' });
+          return;
+        }
+        const frameWindow = frame.contentWindow;
+        const streamScope = { ...streamScopeRef.current };
+        const isCurrent = () => stillHere() && frame.contentWindow === frameWindow
+          && streamScopeRef.current.identity === streamScope.identity
+          && streamScopeRef.current.document === streamScope.document
+          && streamScopeRef.current.version === streamScope.version;
+        void streamBridgeRef.current!.open({
+          client,
+          pluginId,
+          panelId,
+          request: request as PanelRequest,
+          context: {},
+          isCurrent,
+          respond: (message, transfer) => isCurrent() && post(message, transfer),
+        }).catch((error: unknown) => { if (isCurrent()) respond(false, { error: errorText(locale, error) }); });
+        return;
+      }
       if (request.method === 'plugin.settings.get') {
         void client.getPluginSettings(pluginId)
           .then((result) => {
@@ -336,17 +393,20 @@ function PluginSettingsDocument({ pluginId, panelId, label }: PluginSettingsPane
           <button type="button" className={SECONDARY_BUTTON} disabled={documentQuery.isFetching} onClick={() => { void documentQuery.refetch(); }}>{t('common.retry')}</button>
         </div>
       ) : null}
-      {renderedHtml !== undefined ? (
+      {renderedDocument !== undefined ? (
         <iframe
-          key={renderedHtml}
+          key={renderedDocument.url === undefined ? `html:${renderedDocument.html}` : `url:${renderedDocument.url}`}
           ref={frameRef}
           title={label}
-          srcDoc={augmentPanelHtml(renderedHtml)}
+          src={renderedDocument.url === undefined ? undefined : new URL(renderedDocument.url, client.baseUrl || window.location.origin).toString()}
+          srcDoc={renderedDocument.url === undefined ? withPluginPanelPresentation(renderedDocument.html) : undefined}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           onLoad={() => {
             frameWindowRef.current = frameRef.current?.contentWindow ?? null;
             recent.current = [];
+            streamScopeRef.current = { ...streamScopeRef.current, version: streamScopeRef.current.version + 1 };
+            streamBridgeRef.current?.closeAll();
             setLoadSeq((seq) => seq + 1);
           }}
           data-plugin-panel={`${pluginId}:${panelId}`}

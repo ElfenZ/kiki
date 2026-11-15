@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { registerPluginPanelDocuments } from '../../src/routes/pluginPanelDocuments';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -255,11 +256,13 @@ describe('plugin HTTP/WS broker routes and topic ACL', () => {
 
     const core = { accessor: container } as unknown as Scope;
 
+    const mintPanelDocument = registerPluginPanelDocuments(app);
     await app.register(
       async (api) => {
         registerPluginsRoutes(api as never, core, {
           marketplaceUrl: () => undefined,
           serverToken: () => SERVER_TOKEN,
+          mintPanelDocument,
         });
         registerPluginBrokerRoutes(api as never, core);
       },
@@ -939,11 +942,13 @@ describe('plugin HTTP/WS broker routes and topic ACL', () => {
         isValid: async (candidate: string) => candidate === SERVER_TOKEN,
       } as never),
     );
+    const mintPanelDocument = registerPluginPanelDocuments(app);
     await app.register(
       async (api) => {
         registerPluginsRoutes(api as never, scopedHost.app, {
           marketplaceUrl: () => undefined,
           serverToken: () => SERVER_TOKEN,
+          mintPanelDocument,
         });
         registerPluginBrokerRoutes(api as never, scopedHost.app);
       },
@@ -1015,6 +1020,16 @@ describe('plugin HTTP/WS broker routes and topic ACL', () => {
 
     const plan = await pluginService.previewPlugin({ source });
     await pluginService.installPlugin({ source, fingerprint: plan.fingerprint, consent: true });
+
+    const installedInfoRes = await app.inject({
+      method: 'GET',
+      url: '/api/plugins/kiki-phone',
+      headers: authHeaders(),
+    });
+    expect(installedInfoRes.json()).toMatchObject({
+      code: 0,
+      data: { id: 'kiki-phone', enabled: true, globalEnabled: false, defaultEnabled: false },
+    });
 
     const blockedSlotsRes = await app.inject({
       method: 'GET',
@@ -1091,6 +1106,22 @@ describe('plugin HTTP/WS broker routes and topic ACL', () => {
         tapped: { ping: true },
         workspaceId: 'ws-a',
       },
+    });
+
+    const explicitlyGlobalRes = await app.inject({
+      method: 'POST',
+      url: '/api/plugins/kiki-phone:enable',
+      headers: authHeaders(),
+    });
+    expect(explicitlyGlobalRes.json()).toMatchObject({ code: 0 });
+    const enabledInfoRes = await app.inject({
+      method: 'GET',
+      url: '/api/plugins/kiki-phone',
+      headers: authHeaders(),
+    });
+    expect(enabledInfoRes.json()).toMatchObject({
+      code: 0,
+      data: { globalEnabled: true, defaultEnabled: true },
     });
   });
 });

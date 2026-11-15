@@ -10,6 +10,7 @@ import {
 } from '#/agent/contextMemory/contextMemory';
 import { contextWindowEpochKey } from '#/agent/fullCompaction/windowEpoch';
 import { ContextSpliced } from '#/agent/contextMemory/contextEvents';
+import { isSubstantiveContentPart } from '#/agent/contextMemory/vacuousContent';
 import { IPluginService } from '#/app/plugin/plugin';
 import { IAgentPluginStateService } from '#/agent/pluginState/pluginState';
 import { PluginStateError } from '#/agent/pluginState/pluginStateErrors';
@@ -55,6 +56,8 @@ import {
   classifyApiError,
   createAbortError,
   hasExplicitRetryVeto,
+  isRetryableMalformedFunctionCallError,
+  isRetryableMissingTerminalError,
   requestDeliveryProvenance,
   readProviderEventErrorCode,
   isImageFormatError,
@@ -111,6 +114,7 @@ import {
 } from '#/kosong/requestIdentity/requestIdentityPolicy';
 import {
   preflightRequestIdentityProjection,
+  resolveRequestIdentitySessionScope,
   projectRequestIdentity,
   type RequestIdentityProjection,
 } from '#/kosong/requestIdentity/requestIdentityProjector';
@@ -154,6 +158,7 @@ import {
   type ToolCallIdResponseNormalizer,
 } from './toolCallIdNormalizer';
 import { projectDynamicToolSchemas } from './dynamicToolProjection';
+import { PromptCacheWindow } from './promptCacheWindow';
 import {
   LlmRequest,
   llmRequestTraceKey,
@@ -217,6 +222,7 @@ interface ResolvedLLMRequest {
   readonly systemPrompt: string;
   readonly tools: readonly Tool[];
   readonly messages: Message[];
+  readonly contextMessages: readonly Message[];
   readonly source: AgentLLMRequestSource | undefined;
   readonly logFields: AgentLLMRequestLogFields;
 }
@@ -278,7 +284,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
 
   private retryAttribution: { key: string; value: import('#/kosong/model/requestAdmission').RequestAttribution } | undefined;
   private readonly toolCallIdNormalizer = new ToolCallIdNormalizer();
-  private readonly frozenTurnTools = new Map<number, readonly Tool[]>();
+  private promptCacheWindow: PromptCacheWindow | undefined;
   private previousToolset: { hash: string; tools: readonly LlmRequestToolSchema[] } | undefined;
   private readonly toolsetDigests = new WeakMap<readonly Tool[], ToolsetDigest>();
   private systemPromptDigest: { readonly prompt: string; readonly hash: string } | undefined;
@@ -361,7 +367,10 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
     this.states.contributeState(llmRequesterMediaStrippedTurnsKey);
     this.states.contributeState(llmRequesterEmittedThinkingEffortWarningsKey);
     this._register(this.eventBus.subscribe(ContextSpliced, (event) => {
-      if (event.deleteCount > 0) this.closeResponsesTransport();
+      if (event.deleteCount > 0) {
+        this.closeResponsesTransport();
+        this.promptCacheWindow = undefined;
+      }
     }));
     const onDidSectionChange = this.config.onDidSectionChange;
     if (onDidSectionChange !== undefined) {
@@ -611,6 +620,8 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
       return { strip: snapshot };
     };
     let attemptObservedOutput = false;
+    let attemptObservedSubstantiveOutput = false;
+    let attemptObservedVisibleContent = false;
     let attemptStartedAt = Date.now();
     let attemptTraceId: string | undefined;
     const run = async (
@@ -618,6 +629,8 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
       params: ModelRequestParams,
     ): Promise<AgentLLMRequestFinish> => {
       attemptObservedOutput = false;
+      attemptObservedSubstantiveOutput = false;
+      attemptObservedVisibleContent = false;
       attemptStartedAt = Date.now();
       attemptTraceId = undefined;
       onRequestTrace(undefined);
@@ -741,12 +754,17 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
           signal?.throwIfAborted();
           switch (event.type) {
             case 'attempt.discarded':
+              attemptObservedOutput = false;
+              attemptObservedSubstantiveOutput = false;
+              attemptObservedVisibleContent = false;
               toolCallIds.rollback();
               toolCallIds = this.toolCallIdNormalizer.beginResponse();
               onAttemptRetry?.('discard');
               break;
             case 'part':
               attemptObservedOutput ||= !isContentPart(event.part) || !isVacuousContentPart(event.part);
+              attemptObservedSubstantiveOutput ||= !isContentPart(event.part) || isSubstantiveContentPart(event.part);
+              attemptObservedVisibleContent ||= isContentPart(event.part) && isSubstantiveContentPart(event.part);
               handlingPart = true;
               await onPart(this.normalizeStreamPart(toolCallIds, event.part), event.responseInstanceId);
               handlingPart = false;
@@ -812,7 +830,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
         usageKnown: usage !== undefined,
       });
       if (usage !== undefined) {
-        this.tokenCounting.measured(request.messages, [message], usage);
+        this.tokenCounting.measured(request.contextMessages, [message], usage);
       }
       this.logResponse(request.logFields, usage ?? emptyUsage(), timing);
       if (extensions?.hasSettledResponseObservers === true) {
@@ -867,12 +885,16 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
         const retryPolicy = findRetryPolicy(retryConfig?.policies, raw, {
           model: request.model.id, provider: request.model.providerName,
         });
-        if (retry === 'never' || retryPolicy?.retry === false || hasExplicitRetryVeto(error) ||
+        const malformedFunctionCall = source?.type === 'turn' && !attemptObservedVisibleContent && isRetryableMalformedFunctionCallError(error);
+        const missingTerminal = source?.type === 'turn' && !attemptObservedSubstantiveOutput && isRetryableMissingTerminalError(error);
+        const discardRetry = malformedFunctionCall || missingTerminal;
+        if (retry === 'never' || retryPolicy?.retry === false || (hasExplicitRetryVeto(error) && !discardRetry) ||
           isAbortError(error) || signal?.aborted === true) throw error;
-        if (source?.type === 'turn' && isRetryableRequestInterruption(error)) {
-          const partialOutput = attemptObservedOutput || !isRetryableGenerateError(error);
+        if (source?.type === 'turn' && (discardRetry || isRetryableRequestInterruption(error))) {
+          const partialOutput = attemptObservedOutput || (discardRetry
+            ? requestDeliveryProvenance(error) === 'executed' : !isRetryableGenerateError(error));
           if (partialOutput && (retryConfig?.retryPartialResponses === false || onAttemptRetry === undefined)) throw error;
-          const maxAttempts = Math.min(DEFAULT_MAX_RETRY_ATTEMPTS, Math.max(retryPolicy?.maxAttempts ?? retryConfig?.maxAttempts ??
+          const maxAttempts = Math.min(discardRetry ? 3 : DEFAULT_MAX_RETRY_ATTEMPTS, Math.max(retryPolicy?.maxAttempts ?? retryConfig?.maxAttempts ??
             this.config.get<LoopControl>(LOOP_CONTROL_SECTION)?.maxAttemptsPerStep ?? DEFAULT_MAX_RETRY_ATTEMPTS, 1));
           if (interruptionAttempt >= maxAttempts) {
             const details = { retry: false, retry_exhausted: true, retry_attempts: interruptionAttempt, retry_max_attempts: maxAttempts };
@@ -884,10 +906,14 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
             });
             throw error;
           }
-          if (request.model.protocol === 'google-genai') {
-            params = { ...params, googleContinuationToken: readGenerateContinuationToken(error) };
+          if (malformedFunctionCall && params.toolChoice === undefined && request.tools.length > 0 &&
+            params.requestParams?.['tool_choice'] === undefined && request.model.requestParams?.['tool_choice'] === undefined) {
+            params = { ...params, toolChoice: 'auto' };
           }
-          const retryMode: AgentLLMAttemptRetryMode = request.model.protocol !== 'google-genai'
+          if (request.model.protocol === 'google-genai') {
+            params = { ...params, googleContinuationToken: discardRetry ? undefined : readGenerateContinuationToken(error) };
+          }
+          const retryMode: AgentLLMAttemptRetryMode = discardRetry || request.model.protocol !== 'google-genai'
             ? 'discard'
             : params.googleContinuationToken === undefined ? 'retain' : 'continue';
           const discardedPartialOutput = partialOutput && retryMode === 'discard';
@@ -899,7 +925,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
           this.trackApiError(error, attemptStartedAt, signal, source, attemptTraceId);
           const delayMs = readRetryAfterMs(raw) ?? retryPolicy?.backoff ?? retryBackoffDelay(interruptionAttempt - 1, 2_000);
           const fields = retryErrorFields(raw);
-          const errorMessage = `Upstream interrupted; ${action}. ${fields.errorMessage}`;
+          const errorMessage = `${malformedFunctionCall ? 'Malformed function call' : 'Upstream interrupted'}; ${action}. ${fields.errorMessage}`;
           this.log.warn(`upstream interrupted; ${action}`, {
             ...request.logFields, model: request.modelAlias, attempt: interruptionAttempt,
             maxAttempts, delayMs, discardedPartialOutput, retainedPartialOutput, ...fields, ...responseTransportLogFields(error),
@@ -1094,11 +1120,18 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
     messages: readonly Message[],
     source: AgentLLMRequestSource | undefined,
   ): Promise<RequestIdentityProjection> {
+    const sessionScope = resolveRequestIdentitySessionScope({
+      policy: identity.policy,
+      protocol: requester.model.protocol,
+      model: requester.model.name,
+      pricingModel: requester.model.pricingModel,
+      isBranch: identity.isBranch,
+    });
     const dimensions = resolveRequestIdentityDimensions(
       identity.policy,
       identity.isKimiProvider,
       identity.hostRequestHeaders,
-      identity.isBranch === true,
+      sessionScope,
     );
     const epoch = this.states.get(contextWindowEpochKey);
     const summaryCount = messages.filter(
@@ -1125,6 +1158,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
       policy: identity.policy,
       protocol: requester.model.protocol,
       model: requester.model.name,
+      pricingModel: requester.model.pricingModel,
       rawSessionId: this.sessionContext.sessionId,
       rawAgentId: this.agentContext.agentId,
       parentAgentId: identity.parentAgentId,
@@ -1245,6 +1279,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
     const params: ModelRequestParams = {
       ...baseParams,
       thinkingEffort: overrides.thinkingEffort ?? baseParams.thinkingEffort,
+      toolChoice: overrides.toolChoice ?? baseParams.toolChoice,
       cacheKey: identityProjection.cacheKey,
       requestParams: withIdentityParams(
         stripRequestIdentityBodyParams(stripKikiReservedRequestParams(baseParams.requestParams)),
@@ -1257,9 +1292,18 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
       requestIdentity: identityProjection.wire,
     };
     const sections = await this.extensions?.current?.renderPromptSections({
-      sessionId: this.sessionContext.sessionId, agentId: this.agentContext.agentId,
+      sessionId: this.sessionContext.sessionId, agentId: this.agentContext.agentId, workspaceId: this.sessionContext.workspaceId,
       profileName: this.profile.data().profileName, modelAlias: resolved.modelAlias, workspaceRoot: this.sessionContext.cwd,
     });
+    const windowKey = JSON.stringify([
+      this.states.get(contextWindowEpochKey),
+      this.profile.data().renderGeneration,
+      this.profile.data().boundProfile?.promptBase?.promptDiagnostics?.binding_revision ?? this.profile.getCognitionSnapshot()?.bindingRevision ?? cognition.bindingRevision,
+    ]);
+    if (this.promptCacheWindow?.key !== windowKey) this.promptCacheWindow = new PromptCacheWindow(windowKey);
+    const extensionProjection = overrides.source?.type === 'turn' && overrides.systemPrompt === undefined
+      ? this.promptCacheWindow.projectExtensions(sections?.text ?? '', messages)
+      : { text: sections?.text ?? '', messages: [...messages] };
     const systemPrompt = anchoredPrompt ?? (overrides.systemPrompt !== undefined
       ? appendSharedPromptField(
           injectDelegationContext(resolvedSystemPrompt, this.profile.data().boundProfile?.promptBase?.delegationSnippet),
@@ -1273,9 +1317,10 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
       identity,
       modelAlias: resolved.modelAlias,
       thinkingEffort: resolved.thinkingLevel,
-      systemPrompt: sections?.text ? `${systemPrompt}\n\n${sections.text}` : systemPrompt,
-      tools: this.toolsForRequest(overrides, promptFields, promptVariables),
-      messages: [...messages],
+      systemPrompt: extensionProjection.text ? `${systemPrompt}\n\n${extensionProjection.text}` : systemPrompt,
+      tools: this.toolsForRequest(overrides, promptFields, promptVariables, this.promptCacheWindow),
+      messages: extensionProjection.messages,
+      contextMessages: [...messages],
       source: overrides.source,
       logFields: {
         ...logFieldsForSource(overrides.source),
@@ -1299,22 +1344,14 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
     overrides: AgentLLMRequestOverrides,
     promptFields: ResolvedPromptFieldOverrides,
     promptVariables: ReturnType<typeof customPromptVariables>,
+    window: PromptCacheWindow,
   ): readonly Tool[] {
-    const turnId = overrides.source?.type === 'turn' && overrides.tools === undefined
-      ? overrides.source.turnId : undefined;
-    if (turnId !== undefined) {
-      const frozen = this.frozenTurnTools.get(turnId);
-      if (frozen !== undefined) return frozen;
-      for (const id of this.frozenTurnTools.keys()) {
-        if (id < turnId) this.frozenTurnTools.delete(id);
-      }
-    }
     const tools = (overrides.tools ?? this.defaultTools()).map((tool) => ({
       ...tool,
       description: applyToolPromptFields(tool.name, tool.description, promptFields, promptVariables),
     }));
-    if (turnId !== undefined) this.frozenTurnTools.set(turnId, tools);
-    return tools;
+    if (overrides.source?.type !== 'turn' || overrides.tools !== undefined) return tools;
+    return window.toolsForTurn(overrides.source.turnId, tools, JSON.stringify([promptFields.values, promptVariables]));
   }
 
   private resolveTurnConfig(source: AgentLLMRequestSource | undefined): TurnRequestConfig | undefined {
@@ -1634,7 +1671,7 @@ function resolveRequestIdentityDimensions(
   policy: ResolvedRequestIdentityPolicy,
   isKimiProvider: boolean,
   hostHeaders: Readonly<Record<string, string>>,
-  isBranch = false,
+  sessionScope: ResolvedRequestIdentityPolicy['lineage']['sessionScope'],
 ): RequestIdentityDimensions {
   const format = policy.lineage.format;
   const hostHasDeviceIdentity = Object.entries(hostHeaders).some(([name, value]) => {
@@ -1650,10 +1687,8 @@ function resolveRequestIdentityDimensions(
         format === 'claude_code' ||
         (format === 'kimi_code' && isKimiProvider && !hostHasDeviceIdentity)),
     sharedSessionIdentity:
-      policy.lineage.sessionScope === 'shared_session' && policy.preset !== 'kimi_code',
-    agentSessionIdentity:
-      policy.lineage.sessionScope === 'agent_session' ||
-      (isBranch && policy.lineage.sessionScope === 'shared_session' && policy.preset !== 'kimi_code'),
+      (policy.lineage.sessionScope === 'shared_session' || sessionScope === 'shared_session') && policy.preset !== 'kimi_code',
+    agentSessionIdentity: sessionScope === 'agent_session',
     threadIdentity:
       policy.lineage.threadIdentity === 'agent' ||
       policy.lineage.parentThread === 'immediate_agent',

@@ -28,6 +28,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type DragEvent, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useFsSearchFeed, type FsSearchFeedSearch, type FsSearchFeedView } from '../lib/fsSearchFeed';
+import { isPeerConnectionSource } from '../lib/peerAccess';
 import { useNavigate } from 'react-router-dom';
 
 import type { AgentReferenceCandidate, AgentReferenceCandidatesQuery, DeferredAppendTiming, ExecutorModelCatalogResponse, FsSearchHit, PermissionMode, PromptPlanGate, PromptSkillActivation, SessionUsageError } from '@kiki/protocol';
@@ -769,7 +770,7 @@ export function Composer({
   const { client, connectionId, connectionSource, scopeId, localClient, meta } = useConnection();
   // In a remote space the message is delivered on another machine's home, so
   // the line above the card names that home. Nothing to say in a local space.
-  const remoteControlClient = localClient ?? (connectionSource === 'remote' || connectionSource === 'ssh' ? null : client);
+  const remoteControlClient = localClient ?? (isPeerConnectionSource(connectionSource) || connectionSource === 'ssh' ? null : client);
   // Only a remote space reads the list, so a local one keeps no 8-second
   // observer on it.
   const remoteRecords = useRemoteConnections(connectionId === null ? null : remoteControlClient);
@@ -3704,13 +3705,17 @@ export function Composer({
                   className={`flex min-w-0 items-center empty:hidden [&>div]:flex [&>div]:min-w-0 ${
                     segment.key === 'permission'
                       ? 'ml-auto shrink-0 pl-1'
-                      : segment.key === 'plugin-capsules' || segment.key === 'output-layer'
-                        ? 'shrink-0 pl-1'
+                      : segment.key === 'plugin-capsules'
+                        ? 'min-w-0 shrink overflow-hidden pl-0.5 @max-[32rem]/toolbar:hidden'
+                      : segment.key === 'output-layer'
+                        ? 'shrink-0 pl-0.5'
+                      : segment.key === 'recipe-binding'
+                        ? 'min-w-0 shrink overflow-hidden @max-[36rem]/toolbar:hidden'
                       : segment.key === 'run-mode'
                         ? 'mr-1 shrink-0'
-                        : segment.key === 'agent'
-                          ? 'min-w-[2.75rem] @max-[24rem]/toolbar:min-w-0 @max-[24rem]/toolbar:shrink-0'
-                          : 'min-w-[3.5rem] @max-[24rem]/toolbar:min-w-[2.5rem]'
+                      : segment.key === 'profile' || segment.key === 'agent'
+                        ? 'min-w-0 shrink @max-[24rem]/toolbar:shrink-0'
+                      : 'min-w-0 shrink'
                   }`}
                 >
                   {segment.node}

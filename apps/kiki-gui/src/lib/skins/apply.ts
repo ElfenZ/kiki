@@ -154,10 +154,6 @@ export function variantToCssVariables(
     }
   }
 
-  // Interface headings always follow the chosen interface family, including
-  // custom sans tweaks, rather than a skin's legacy display family.
-  if (out['--font-display'] !== undefined) out['--font-display'] = 'var(--font-sans)';
-
   // `--color-accent-ink` (the accent used as text) is an optional slot. A skin
   // that moves the accent without setting it derives it: the skin's accent
   // pulled a quarter of the way toward its own ink. That darkens it on a light

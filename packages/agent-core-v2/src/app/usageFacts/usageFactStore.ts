@@ -5,6 +5,9 @@ import { Disposable } from '#/_base/di/lifecycle';
 import { ScopeActivation, registerScopedService } from '#/_base/di/scope';
 import { LifecycleScope } from '#/app/scopes';
 import { ILogService } from '#/_base/log/log';
+import { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
+import type { SessionMeta } from '#/session/sessionMetadata/sessionMetadata';
+import type { SessionSummary } from '#/app/sessionIndex/sessionIndex';
 import { normalizeUsageFact, type UsageFact, type UsageFactTotals } from '#/agent/usage/usageFact';
 import { UsageJsonStream, type UsageFactJsonObserver } from '#/agent/usage/usageJson';
 import { IAppendLogStore, type AppendLogCommit } from '#/persistence/interface/appendLogStore';
@@ -33,6 +36,7 @@ export interface UsageFactReadOptions { readonly budget?: UsageFactReadBudget; r
 export interface UsageFactRange { readonly startAt?: number; readonly endAt?: number }
 export interface IUsageFactStore {
   readonly _serviceBrand: undefined;
+  setSessionPrivacy(summary: SessionSummary): Promise<void>;
   journalSize(scope: string, signal?: AbortSignal): Promise<number>;
   checkpoint(scope: string, signal?: AbortSignal): Promise<UsageFactCheckpoint | undefined>;
   read(scope: string, range?: UsageFactRange, signal?: AbortSignal, options?: UsageFactReadOptions): Promise<UsageFactSnapshot>;
@@ -49,11 +53,16 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
   declare readonly _serviceBrand: undefined;
   private readonly operations = new Map<string, Promise<unknown>>();
   private readonly damaged = new Set<string>();
+  private privacyEpoch = 0;
+  private readonly privateSessions = new Map<string, Promise<string | undefined>>();
+  private readonly privacyCache = new Map<string, { fingerprint: string; epoch: number; value: boolean }>();
+  private readonly privacyFlights = new Map<string, { fingerprint: string; epoch: number; result: Promise<boolean | undefined> }>();
   constructor(
     @IAppendLogStore private readonly logs: IAppendLogStore,
     @IFileSystemStorageService private readonly storage: IFileSystemStorageService,
     @IUsageReadModel private readonly model: IUsageReadModel,
     @ILogService private readonly log: ILogService,
+    @IAtomicDocumentStore private readonly documents: IAtomicDocumentStore,
   ) {
     super();
     this._register(logs.registerProjection({
@@ -83,6 +92,72 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
   override async dispose(): Promise<void> {
     await super.dispose();
     while (this.operations.size > 0) await Promise.allSettled(this.operations.values());
+    this.privacyCache.clear();
+    this.privacyFlights.clear();
+    this.privateSessions.clear();
+  }
+  async setSessionPrivacy(summary: SessionSummary): Promise<void> {
+    this.privacyEpoch++;
+    const key = `${summary.workspaceId}/${summary.id}`;
+    const fingerprint = summary.private === true ? this.stateFingerprint(`sessions/${key}`) : undefined;
+    if (fingerprint !== undefined) this.privateSessions.set(key, fingerprint);
+    else this.privateSessions.delete(key);
+    await Promise.all([fingerprint, this.model.setSessionPrivacy(summary.workspaceId, summary.id, summary.private === true)]);
+  }
+  private async stateFingerprint(session: string): Promise<string | undefined> {
+    if (this.storage.stat !== undefined) {
+      const info = await this.storage.stat(session, 'state.json');
+      return info === undefined ? undefined : `${info.size}:${info.revision}:${info.identity ?? ''}`;
+    }
+    const [size, mtime] = await Promise.all([
+      this.storage.size(session, 'state.json'),
+      this.storage.mtime(session, 'state.json'),
+    ]);
+    return size === undefined && mtime === undefined ? undefined : `${size ?? -1}:${mtime ?? -1}`;
+  }
+  private async isPrivate(scope: string): Promise<boolean> {
+    const index = scope.lastIndexOf('/agents/');
+    const session = index >= 0 ? scope.slice(0, index) : scope;
+    const [workspaceId, sessionId] = session.split('/').slice(-2) as [string, string];
+    const key = `${workspaceId}/${sessionId}`;
+    while (true) {
+      const epoch = this.privacyEpoch;
+      const fingerprint = await this.stateFingerprint(session);
+      if (epoch !== this.privacyEpoch) continue;
+      const fence = this.privateSessions.get(key);
+      if (fence !== undefined) {
+        const before = await fence;
+        if (epoch !== this.privacyEpoch) continue;
+        if (fingerprint === before) return true;
+      }
+      if (fingerprint === undefined) {
+        this.privacyCache.delete(session);
+        return false;
+      }
+      const cached = this.privacyCache.get(session);
+      if (cached?.fingerprint === fingerprint && cached.epoch === epoch) return cached.value;
+      let flight = this.privacyFlights.get(session);
+      if (flight?.fingerprint !== fingerprint || flight.epoch !== epoch) {
+        const result = (async () => {
+          const value = (await this.documents.get<SessionMeta>(session, 'state.json'))?.private === true;
+          const after = await this.stateFingerprint(session);
+          if (after !== fingerprint || epoch !== this.privacyEpoch) return undefined;
+          if (!value && fence !== undefined) {
+            await this.model.setSessionPrivacy(workspaceId, sessionId, false);
+            if (epoch !== this.privacyEpoch) return undefined;
+            this.privateSessions.delete(key);
+          }
+          this.privacyCache.set(session, { fingerprint, epoch, value });
+          return value;
+        })().finally(() => {
+          if (this.privacyFlights.get(session)?.result === result) this.privacyFlights.delete(session);
+        });
+        flight = { fingerprint, epoch, result };
+        this.privacyFlights.set(session, flight);
+      }
+      const value = await flight.result;
+      if (value !== undefined && epoch === this.privacyEpoch) return value;
+    }
   }
   private async commitWritten(position: AppendLogCommit, records: readonly UsageFact[], valid: boolean): Promise<void> {
     const mtimeMs = await this.storage.mtime(position.scope, position.key) ?? 0;
@@ -92,6 +167,7 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
     return this.exclusive(scope, () => this.commitBatch(scope, start, checkpoint, records));
   }
   private async commitBatch(scope: string, start: number, checkpoint: UsageFactCheckpoint, records: readonly UsageFact[]): Promise<void> {
+    if (await this.isPrivate(scope)) return;
     const directory = factDirectory(scope);
     const owner = this.logs.acquire(directory, LOG);
     try {
@@ -107,11 +183,13 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
   }
   async journalSize(scope: string, signal?: AbortSignal): Promise<number> {
     signal?.throwIfAborted();
+    if (await this.isPrivate(scope)) return 0;
     return await abortable(this.storage.size(factDirectory(scope), LOG), signal) ?? 0;
   }
   checkpoint(scope: string, signal?: AbortSignal): Promise<UsageFactCheckpoint | undefined> {
     return abortable(this.exclusive(scope, async () => {
       signal?.throwIfAborted();
+      if (await this.isPrivate(scope)) return undefined;
       await abortable(this.logs.flush(factDirectory(scope), LOG), signal);
       const size = await this.storage.size(factDirectory(scope), LOG) ?? 0;
       const head = await this.model.source(scope, signal);
@@ -121,6 +199,7 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
   }
   read(scope: string, range?: UsageFactRange, signal?: AbortSignal, options: UsageFactReadOptions = {}): Promise<UsageFactSnapshot> {
     return abortable(this.exclusive(scope, async () => {
+      if (await this.isPrivate(scope)) return { records: [] };
       if (!await this.prepare(scope, signal, options.budget)) return { records: [], readComplete: false, nextCursor: options.cursor };
       const head = await this.model.source(scope, signal);
       if (head?.checkpoint === undefined) return { records: [] };
@@ -158,6 +237,7 @@ export class UsageFactStore extends Disposable implements IUsageFactStore {
   }
   summary(scope: string, signal?: AbortSignal, options: UsageFactReadOptions = {}): ReturnType<IUsageFactStore['summary']> {
     return abortable(this.exclusive(scope, async () => {
+      if (await this.isPrivate(scope)) return {};
       if (!await this.prepare(scope, signal, options.budget)) return { readComplete: false };
       const result = await this.model.summary(scope, signal);
       return { checkpoint: result.head?.checkpoint, totals: result.totals };

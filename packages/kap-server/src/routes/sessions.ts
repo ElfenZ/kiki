@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { canonicalWorkspaceRoot } from '@kiki/agent-core-v2/_base/utils/paths';
 import { IBotService } from '@kiki/agent-core-v2/app/bot/bot';
 import { IPersonaStore } from '@kiki/agent-core-v2/app/persona/personaStore';
-import type { AgentMeta, SessionMeta } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
+import type { AgentMeta, SessionMeta, SessionPromotedFrom } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import type { NegotiatedExecutorCapabilities } from '@kiki/agent-core-v2/app/agentExecutor/capabilities';
 import { PERSISTED_AGENT_PROFILE_INLINE_BYTE_BUDGET, readPersistedAgentProfileSnapshot } from '@kiki/agent-core-v2/session/agentProfileSnapshot';
 import { ISessionDeliveryService } from '@kiki/agent-core-v2/session/delivery/delivery';
@@ -33,7 +33,6 @@ import {
   ISessionBranchService,
   ISessionBtwService,
   ISessionContext,
-  ISessionHistoryMutationService,
   ISessionIndex,
   ISessionMetadata,
   ISessionLegacyService,
@@ -53,6 +52,7 @@ import {
   getLiveSessionById,
   programForSession,
   setSessionArchivedBatch,
+  updateColdSessionProfile,
   archiveSessionFamily,
   isError2,
   Error2,
@@ -66,7 +66,7 @@ import {
   type Workspace,
 } from '@kiki/agent-core-v2';
 import { SessionMetaUpdated } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetaEvents';
-import { PROMOTED_FROM_KEY, promotedFromOf, type SessionPromotedFrom } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
+import { PROMOTED_FROM_KEY, promotedFromOf } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import { workspaceRootKey } from '@kiki/agent-core-v2/_base/utils/workdir-slug';
 import { toErrorMessage } from '@kiki/agent-core-v2/_base/errors/errorMessage';
 import { deleteArchivedSessionRequestSchema, deleteArchivedSessionsResponseSchema, worktreeRemovalOutcomeSchema, sessionCreationStatusSchema } from '@kiki/protocol';
@@ -125,8 +125,6 @@ import { usageRuntime } from '../usage/usageRuntime';
 import type { LeaseRegistry } from '../services/leaseRegistry';
 import { loadMessageHistoryEntries } from '../services/messages/messageHistory';
 import {
-  assertCursor,
-  assertSessionIdle,
   resolveForkMessageBoundary,
 } from '../services/messages/messageActions';
 import { ensureMainAgent } from '../transport/mainAgent';
@@ -175,6 +173,16 @@ const DEFAULT_SESSION_LIST_PAGE_SIZE = 50;
 
 const SESSION_PIN_METADATA_KEY = 'kiki.pinned';
 
+function sessionMatchesPrivacy(
+  isPrivate: boolean | undefined,
+  query: { readonly include_private?: boolean; readonly private_only?: boolean; readonly persona?: string },
+): boolean {
+  const includePrivate = query.private_only === true
+    || query.include_private === true
+    || (query.include_private === undefined && query.persona !== undefined);
+  return (includePrivate || isPrivate !== true) && (query.private_only !== true || isPrivate === true);
+}
+
 const sessionsListQueryCoercion = z
   .object({
     before_id: z.string().min(1).optional(),
@@ -183,8 +191,10 @@ const sessionsListQueryCoercion = z
     busy: booleanQueryParam,
     include_archive: booleanQueryParam,
     include_ephemeral: booleanQueryParam,
+    include_private: booleanQueryParam,
     exclude_empty: booleanQueryParam,
     archived_only: booleanQueryParam,
+    private_only: booleanQueryParam,
     pinned: booleanQueryParam,
     q: z.string().max(500).optional(),
     workspace_id: workspaceIdSchema.optional(),
@@ -204,6 +214,14 @@ const sessionsListQueryCoercion = z
         code: 'custom',
         message: 'archived_only and include_archive are mutually exclusive',
         path: ['archived_only'],
+        params: { code: ErrorCode.VALIDATION_FAILED },
+      });
+    }
+    if (value.private_only === true && value.include_private === false) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'private_only and include_private are mutually exclusive',
+        path: ['private_only'],
         params: { code: ErrorCode.VALIDATION_FAILED },
       });
     }
@@ -365,27 +383,30 @@ export function registerSessionsRoutes(
   core.accessor.get(ISessionManager).onDidArchiveSession?.(({ sessionId }) => {
     releaseSessionOverlays(sessionId);
   });
-  const ephemeralSessions = async (query: { workspace_id?: string; persona?: string; before_id?: string; page_size?: number }, budget = 62 * 1024) => {
-    const eligible = core.accessor.get(ISessionManager).listEphemeral().filter((handle) => {
+  const ephemeralSessions = async (query: { workspace_id?: string; persona?: string; before_id?: string; page_size?: number; include_private?: boolean; private_only?: boolean }, budget = 62 * 1024) => {
+    const eligible: { readonly handle: ISessionScopeHandle; readonly meta: SessionMeta }[] = [];
+    for (const handle of core.accessor.get(ISessionManager).listEphemeral()) {
       const persona = handle.accessor.get(IAgentLifecycleService).get('main')?.accessor.get(IAgentProfileService).data().personaId;
-      return (query.workspace_id === undefined || handle.accessor.get(ISessionContext).workspaceId === query.workspace_id)
-        && (query.persona === undefined || persona === query.persona);
-    });
-    const anchor = query.before_id === undefined ? -1 : eligible.findIndex((handle) => handle.id === query.before_id);
-    const handles = query.before_id !== undefined && anchor < 0 ? [] : eligible.slice(anchor + 1);
+      const meta = await handle.accessor.get(ISessionMetadata).read();
+      if ((query.workspace_id !== undefined && handle.accessor.get(ISessionContext).workspaceId !== query.workspace_id)
+        || (query.persona !== undefined && persona !== query.persona)
+        || !sessionMatchesPrivacy(meta.private, query)) continue;
+      eligible.push({ handle, meta });
+    }
+    const anchor = query.before_id === undefined ? -1 : eligible.findIndex(({ handle }) => handle.id === query.before_id);
+    const sessions = query.before_id !== undefined && anchor < 0 ? [] : eligible.slice(anchor + 1);
     const items: Session[] = [];
     let bytes = 2;
-    for (const handle of handles) {
+    for (const { handle, meta } of sessions) {
       if (items.length >= (query.page_size ?? DEFAULT_SESSION_LIST_PAGE_SIZE)) break;
       const ctx = handle.accessor.get(ISessionContext);
-      const meta = await handle.accessor.get(ISessionMetadata).read();
       const session = boundedListPreview(toWireSession({ ...meta, workspaceId: ctx.workspaceId }, ctx.cwd, resolveSessionFacts(core, handle.id), (await broadcaster?.getCursor(handle.id))?.seq, true));
       const size = jsonBytes(session) + 1;
       if (bytes + size > budget) break;
       items.push(session);
       bytes += size;
     }
-    const more = items.length < handles.length;
+    const more = items.length < sessions.length;
     return { items, has_more: more, next_cursor: more ? items.at(-1)?.id : undefined };
   };
   const createRoute = defineRoute(
@@ -461,8 +482,10 @@ export function registerSessionsRoutes(
             }
             externalConnectionId = externalMark.connectionId;
           }
-          const persona = body.persona === undefined ? undefined : await core.accessor.get(IPersonaStore).get(body.persona);
-          if (body.persona !== undefined && (await core.accessor.get(IPersonaStore).getState(body.persona)).archived) {
+          const personaStore = core.accessor.get(IPersonaStore);
+          const persona = body.persona === undefined ? undefined : await personaStore.get(body.persona);
+          const personaState = body.persona === undefined ? undefined : await personaStore.getState(body.persona);
+          if (personaState?.archived === true) {
             throw new Error2(ErrorCodes.REQUEST_INVALID, 'Restore the archived persona before starting a conversation.');
           }
           if (workDir === undefined && persona !== undefined) {
@@ -514,6 +537,7 @@ export function registerSessionsRoutes(
             workDir,
             sessionId: createdSessionId,
             ephemeral: body.ephemeral,
+            private: body.private ?? (personaState?.hidden === true ? true : undefined),
             delivery: body.delivery ?? persona?.definition.delivery,
             worktree: worktree === undefined ? undefined : {
               worktreeId: worktree.id, branch: worktree.branch,
@@ -774,6 +798,7 @@ export function registerSessionsRoutes(
               exhausted = true;
               break;
             }
+            if (!sessionMatchesPrivacy(summary.private, raw)) continue;
             const cwd = summary.cwd ?? roots.get(summary.workspaceId) ?? (archivedOnly ? '' : undefined);
             if (cwd === undefined) continue;
             if (needle && ![summary.title ?? '', cwd, summary.workspaceId].some((value) => value.toLocaleLowerCase().includes(needle))) continue;
@@ -794,7 +819,12 @@ export function registerSessionsRoutes(
       const pageSize = raw.page_size ?? DEFAULT_SESSION_LIST_PAGE_SIZE;
       const { visible, hasMore } = await collect(pageSize);
       const projected = await Promise.all(visible.map(async ({ summary, cwd, facts }) => boundedListPreview(await project(summary, cwd, facts))));
-      const ephemeral = raw.include_ephemeral === true ? await ephemeralSessions({ workspace_id: raw.workspace_id, persona: raw.persona }, 24 * 1024) : undefined;
+      const ephemeral = raw.include_ephemeral === true ? await ephemeralSessions({
+        workspace_id: raw.workspace_id,
+        persona: raw.persona,
+        include_private: raw.include_private,
+        private_only: raw.private_only,
+      }, 24 * 1024) : undefined;
       const items: Session[] = [];
       let bytes = 2048 + jsonBytes(ephemeral);
       for (const session of projected) {
@@ -821,7 +851,23 @@ export function registerSessionsRoutes(
     {
       method: 'GET',
       path: '/sessions/ephemeral',
-      querystring: z.object({ before_id: z.string().min(1).optional(), page_size: z.coerce.number().int().min(1).max(100).optional(), workspace_id: workspaceIdSchema.optional(), persona: z.string().min(1).optional() }),
+      querystring: z.object({
+        before_id: z.string().min(1).optional(),
+        page_size: z.coerce.number().int().min(1).max(100).optional(),
+        workspace_id: workspaceIdSchema.optional(),
+        persona: z.string().min(1).optional(),
+        include_private: booleanQueryParam,
+        private_only: booleanQueryParam,
+      }).superRefine((value, ctx) => {
+        if (value.private_only === true && value.include_private === false) {
+          ctx.addIssue({
+            code: 'custom',
+            message: 'private_only and include_private are mutually exclusive',
+            path: ['private_only'],
+            params: { code: ErrorCode.VALIDATION_FAILED },
+          });
+        }
+      }),
       success: { data: pageResponseSchema(sessionSchema).extend({ next_cursor: z.string().optional() }) },
       description: 'List live temporary sessions',
       tags: ['sessions'],
@@ -989,23 +1035,67 @@ export function registerSessionsRoutes(
       try {
         const { session_id } = req.params;
         const { agent_config, delivery, ...profileBody } = req.body;
+        const publishMetaUpdated = (fields: { readonly title?: string; readonly private?: boolean }) => {
+          const hasCustomTitle = typeof req.body.title === 'string' && req.body.title.trim().length > 0;
+          if (!hasCustomTitle && req.body.private === undefined) return;
+          core.accessor.get(IEventService).publish(
+            new SessionMetaUpdated({
+              payload: {
+                agentId: 'main',
+                sessionId: session_id,
+                title: hasCustomTitle ? fields.title : undefined,
+                patch: {
+                  title: hasCustomTitle ? fields.title : undefined,
+                  isCustomTitle: hasCustomTitle ? true : undefined,
+                  private: req.body.private === undefined ? undefined : fields.private,
+                },
+              },
+            }),
+          );
+        };
+        if (agent_config === undefined && delivery === undefined) {
+          const manager = core.accessor.get(ISessionManager);
+          const result = await manager.withLifecycleSerialization(session_id, async () => {
+            const live = manager.get(session_id);
+            if (live !== undefined) {
+              const fields = await updateSessionProfile(live, profileBody);
+              return { kind: 'live' as const, fields, ephemeral: manager.isEphemeral(fields.id) };
+            }
+            if (manager.isEphemeral(session_id)) return { kind: 'not_found' as const };
+            return updateColdSessionProfile(core.accessor, session_id, profileBody);
+          });
+          if (result.kind === 'not_found') {
+            throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${session_id} does not exist`);
+          }
+          if (result.kind === 'live') {
+            publishMetaUpdated(result.fields);
+            const cursor = await broadcaster?.getCursor(result.fields.id);
+            const session = toWireSession(result.fields, result.fields.root, resolveSessionFacts(core, result.fields.id), cursor?.seq, result.ephemeral);
+            reply.send(okEnvelope(session, req.id));
+            return;
+          }
+          const cwd = result.cwd ?? (await core.accessor.get(IWorkspaceService).get(result.workspaceId))?.root;
+          if (cwd === undefined) {
+            throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${session_id} has no recoverable cwd`);
+          }
+          publishMetaUpdated(result.meta);
+          const cursor = await broadcaster?.getCursor(session_id);
+          const facts = await resolveSessionBindingFacts(
+            core,
+            session_id,
+            result.workspaceId,
+            result.meta.usage,
+            result.meta.agents?.[MAIN_AGENT_ID],
+          );
+          reply.send(okEnvelope(toWireSession({ ...result.meta, workspaceId: result.workspaceId }, cwd, facts, cursor?.seq), req.id));
+          return;
+        }
         await withSessionOperation(core, session_id, async (handle) => {
           if (handle === undefined) throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${session_id} does not exist`);
           if (delivery !== undefined) await handle.accessor.get(ISessionDeliveryService).set(delivery);
           const fields = await updateSessionProfile(handle, profileBody);
           if (agent_config !== undefined) await applySessionAgentConfig(handle, agent_config);
-          if (typeof req.body.title === 'string' && req.body.title.trim().length > 0) {
-            core.accessor.get(IEventService).publish(
-              new SessionMetaUpdated({
-                payload: {
-                  agentId: 'main',
-                  sessionId: session_id,
-                  title: fields.title,
-                  patch: { title: fields.title, isCustomTitle: true },
-                },
-              }),
-            );
-          }
+          publishMetaUpdated(fields);
           const cursor = await broadcaster?.getCursor(fields.id);
           const session = toWireSession(fields, fields.root, resolveSessionFacts(core, fields.id), cursor?.seq, core.accessor.get(ISessionManager).isEphemeral(fields.id));
           reply.send(okEnvelope(session, req.id));
@@ -1213,32 +1303,16 @@ export function registerSessionsRoutes(
               carry,
             });
           } else {
-            if (broadcaster === undefined || body.expected_cursor === undefined) {
-              throw new Error2(ErrorCodes.REQUEST_INVALID, 'Targeted fork is unavailable');
-            }
-            const expectedCursor = body.expected_cursor;
-            const throughMessageId = body.through_message_id;
-            handle = await withSessionOperation(core, parsed.id, async (source) => {
-              if (source === undefined) throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${parsed.id} does not exist`);
-              const gate = source.accessor.get(ISessionHistoryMutationService);
-              const lease = await gate.acquire();
-              try {
-                await assertCursor(broadcaster, parsed.id, expectedCursor);
-                assertSessionIdle(source);
-                const entries = await loadMessageHistoryEntries(core, parsed.id);
-                const boundary = resolveForkMessageBoundary(entries, throughMessageId);
-                return await core.accessor.get(ISessionManager).fork({
-                  sourceSessionId: parsed.id,
-                  title: body.title,
-                  metadata: body.metadata,
-                  seed: body.seed,
-                  carry,
-                  turnIndex: boundary.turnIndex,
-                  throughUserMessage: boundary.throughUserMessage,
-                });
-              } finally {
-                lease.dispose();
-              }
+            const entries = await loadMessageHistoryEntries(core, parsed.id);
+            const boundary = resolveForkMessageBoundary(entries, body.through_message_id);
+            handle = await core.accessor.get(ISessionManager).fork({
+              sourceSessionId: parsed.id,
+              title: body.title,
+              metadata: body.metadata,
+              seed: body.seed,
+              carry,
+              turnIndex: boundary.turnIndex,
+              throughUserMessage: boundary.throughUserMessage,
             });
           }
           const meta = await handle.accessor.get(ISessionMetadata).read();
@@ -1790,6 +1864,7 @@ export interface SessionWireFields {
   readonly ownUpdatedAt?: number;
   readonly activityUpdatedAt?: number;
   readonly archived: boolean;
+  readonly private?: boolean;
   readonly archivedAt?: number;
   readonly executionPhase?: 'running' | 'pausing' | 'paused' | 'resuming' | 'failed';
   readonly worktree?: { readonly worktreeId: string; readonly branch: string; readonly sourceRoot: string; readonly baseRef: string };
@@ -1841,6 +1916,7 @@ export function toWireSession(
       facts.lastTurnReason ?? (facts.live === false ? fields.lastTurnReason : undefined),
     execution_phase: fields.executionPhase,
     archived: fields.archived,
+    private: fields.private,
     ephemeral: ephemeral || undefined,
     last_prompt: fields.lastPrompt,
     metadata: buildWireMetadata(fields.custom, cwd),
@@ -1851,8 +1927,8 @@ export function toWireSession(
       base_ref: fields.worktree.baseRef,
     },
     agent_config: facts.agentConfig ?? { model: '' },
-    usage: facts.usage ?? emptySessionUsage(),
-    usage_error: facts.usageError,
+    usage: fields.private === true ? emptySessionUsage() : facts.usage ?? emptySessionUsage(),
+    usage_error: fields.private === true ? undefined : facts.usageError,
     permission_rules: [],
     message_count: 0,
     last_seq: lastSeq ?? 0,

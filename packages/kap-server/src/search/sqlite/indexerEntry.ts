@@ -71,8 +71,10 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
   }
   let index: SqliteSearchIndex | undefined;
   let pending = new Map<string, { session: SqliteSessionInput; revision: number }>();
+  const targeted = new Map<string, { readonly revision: number; readonly session?: SqliteSessionInput }>();
+  const latestTargeted = new Map<string, { readonly revision: number; readonly session?: SqliteSessionInput }>();
   let staging: { revision: number; sessions: Map<string, SqliteSessionInput> } | undefined;
-  let inventory: { revision: number; ids: ReadonlySet<string> } | undefined;
+  let inventory: { revision: number; ids: Set<string> } | undefined;
   let activeRevision = 0;
   let completedRevision = 0;
   let syncing = false;
@@ -108,12 +110,51 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
     }
     nearSoft = memory.rss > (softMb - 32) * MiB;
   };
+  const setInventory = (revision: number, sessions: Map<string, SqliteSessionInput>, reconcile: boolean): void => {
+    activeRevision = revision;
+    const ids = new Set(sessions.keys());
+    pending = new Map([...sessions].map(([id, session]) => [id, { session, revision }]));
+    for (const [id, work] of latestTargeted) {
+      if (work.revision <= revision) {
+        latestTargeted.delete(id);
+        if ((targeted.get(id)?.revision ?? Infinity) <= revision) targeted.delete(id);
+      } else {
+        pending.delete(id);
+        if (work.session === undefined) ids.delete(id);
+        else ids.add(id);
+      }
+    }
+    inventory = reconcile ? { revision, ids } : undefined;
+  };
+  const enqueueTargeted = (id: string, work: { readonly revision: number; readonly session?: SqliteSessionInput }): void => {
+    if (work.revision <= activeRevision || work.revision < (latestTargeted.get(id)?.revision ?? 0)) return;
+    latestTargeted.set(id, work);
+    targeted.set(id, work);
+    if ((pending.get(id)?.revision ?? Infinity) <= work.revision) pending.delete(id);
+    if (inventory !== undefined) {
+      if (work.session === undefined) inventory.ids.delete(id);
+      else inventory.ids.add(id);
+    }
+  };
   const drain = async (): Promise<void> => {
     if (syncing || stopped || !index) return;
     syncing = true;
     lastDrainError = undefined;
     try {
-      while ((pending.size || inventory) && !stopped) {
+      while ((targeted.size || pending.size || inventory) && !stopped) {
+        if (targeted.size) {
+          const entry = targeted.entries().next().value as [string, { readonly revision: number; readonly session?: SqliteSessionInput }] | undefined;
+          if (entry === undefined) break;
+          const [id, work] = entry;
+          if (work.session === undefined) {
+            if (!await index.retireSession(id)) break;
+          } else if (!await index.syncSession(work.session, false)) break;
+          if (targeted.get(id) === work) targeted.delete(id);
+          const missing = !index.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id);
+          status();
+          report({ type: 'session_synced', sessionId: id, revision: work.revision, missing });
+          continue;
+        }
         if (inventory) {
           const current = inventory;
           if (!await index.reconcileSessions(current.ids)) break;
@@ -130,15 +171,15 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
           break;
         }
         const started = Date.now();
-        await index.syncSession(work.session);
+        if (!await index.syncSession(work.session, false)) break;
         if (pending.get(id) === work) pending.delete(id);
         lastBatchMs = Date.now() - started;
         const missing = !index.db.prepare('SELECT 1 FROM sessions WHERE id=?').get(id);
         report({ type: 'synced', sessionId: id, revision: work.revision, missing });
         status();
-        if (pending.size) await new Promise<void>((resolve) => setImmediate(resolve));
+        if (pending.size || targeted.size) await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      if (!pending.size && !inventory && activeRevision > completedRevision) {
+      if (!targeted.size && !pending.size && !inventory && activeRevision > completedRevision) {
         completedRevision = activeRevision;
         report({ type: 'inventory_synced', revision: completedRevision });
       }
@@ -255,7 +296,7 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
       process.exit(87);
     }
     status();
-    if ((pending.size || inventory) && !syncing && !rebuilding) void drain();
+    if ((targeted.size || pending.size || inventory) && !syncing && !rebuilding) void drain();
   }, 1000);
   process.on('disconnect', () => process.exit(0));
   await new Promise<void>((resolve) => {
@@ -266,14 +307,19 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
       } else if (message.type === 'reader_released') {
         releaseReader?.();
       } else if (message.type === 'sync') {
+        if (message.revision < activeRevision) return;
         if (message.first) staging = { revision: message.revision, sessions: new Map() };
         if (staging?.revision !== message.revision || message.sessions.length > 1000) return;
         for (const session of message.sessions) staging.sessions.set(session.id, session);
         if (!message.last) return;
-        activeRevision = message.revision;
-        inventory = { revision: activeRevision, ids: new Set(staging.sessions.keys()) };
-        pending = new Map([...staging.sessions].map(([id, session]) => [id, { session, revision: activeRevision }]));
+        setInventory(message.revision, staging.sessions, true);
         staging = undefined;
+        if (!rebuilding) void drain();
+      } else if (message.type === 'sync_session') {
+        enqueueTargeted(message.session.id, { revision: message.revision, session: message.session });
+        if (!rebuilding) void drain();
+      } else if (message.type === 'retire_session') {
+        enqueueTargeted(message.sessionId, { revision: message.revision });
         if (!rebuilding) void drain();
       } else if (message.type === 'reindex') {
         if (rebuilding) {
@@ -284,16 +330,12 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
             while (syncing) await new Promise((done) => setTimeout(done, 25));
             if (!index || stopped) throw new Error('indexer stopped during reindex');
             await index.reindex();
-            if (activeRevision <= message.revision) {
-              activeRevision = message.revision;
-              inventory = undefined;
-              pending = new Map(message.sessions.map((session) => [session.id, { session, revision: message.revision }]));
-            }
-            while ((pending.size || inventory) && !stopped) {
+            if (activeRevision <= message.revision) setInventory(message.revision, new Map(message.sessions.map((session) => [session.id, session])), false);
+            while ((targeted.size || pending.size || inventory) && !stopped) {
               await drain();
               if (lastDrainError || index.syncStatus.state === 'wal_stuck')
                 throw new Error(lastDrainError ?? 'reindex paused at WAL checkpoint');
-              if (pending.size) await new Promise((done) => setTimeout(done, 100));
+              if (pending.size || targeted.size) await new Promise((done) => setTimeout(done, 100));
             }
             if (stopped) throw new Error('indexer stopped during reindex');
             completedRevision = activeRevision;
@@ -303,7 +345,7 @@ export async function runSqliteIndexerCommand(path: string): Promise<void> {
               documents: result.documents ?? 0 });
           })().catch((error: unknown) => report({ type: 'reindexed', id: message.id, sessions: 0,
             documents: 0, error: error instanceof Error ? error.message : String(error) }))
-            .finally(() => { rebuilding = false; if (pending.size && !syncing) void drain(); });
+            .finally(() => { rebuilding = false; if ((targeted.size || pending.size) && !syncing) void drain(); });
         }
       } else if (message.type === 'close') {
         stopped = true;

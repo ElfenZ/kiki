@@ -9,8 +9,7 @@
  * words) instead of a grid whose last columns would be cut off.
  */
 
-import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { RequestGovernanceSnapshot } from '@kiki/protocol';
 import type { I18nKey } from '@kiki/session-core/i18n';
@@ -28,23 +27,30 @@ import {
 } from '../lib/liveAgentGovernance';
 import { useRequestGovernance } from '../lib/useRequestGovernance';
 import { useSessionNames } from '../lib/threadTitles';
+import { DisclosureChevron } from './icons';
+import { ConcurrencyRulesEditor } from './usage/ConcurrencyRulesEditor';
 import { ExecutionSessionList, PauseAllExecutions, sessionLabelOf, sessionLabelText } from './usage/ExecutionControls';
 import { AxisGroup, UsageSectionHeading } from './usage/usageShared';
 
 export const CONCURRENCY_RULES_SETTINGS_HREF = '/settings/ai?tab=defaults#st-card-concurrency';
 
 /**
- * The sidebar's Usage badge. Running requests need nothing from the reader
- * (the conversation rows already show what is running), so the badge speaks
- * only when something waits: "1 queued" in quiet ink. A stale read keeps the
- * last queued count with a hollow mark rather than claiming it is current.
+ * The sidebar's Activity badge: live active and queued model request counts in
+ * quiet tabular figures (`3`, `3 · +1`, `+1` in the expanded sidebar; `3`,
+ * `3+1`, `+1` in the collapsed rail) while work is running or waiting, and
+ * silent when idle. A stale read keeps the last non-idle counts with a hollow
+ * mark (`◦`) rather than claiming they are current.
  */
 export function RequestGovernanceBadge({ compact = false }: { compact?: boolean }) {
   const { snapshot, stale } = useRequestGovernance();
   const { t } = useI18n();
-  if (snapshot === undefined || snapshot.queued === 0) return null;
-  const queuedText = t('nav.usage.queued', { count: snapshot.queued });
-  const title = `${queuedText}${stale ? ` · ${t('usage.governance.stale', { time: snapshot.asOf })}` : ''}`;
+  if (snapshot === undefined || (snapshot.active === 0 && snapshot.queued === 0)) return null;
+  const title = `${t('usage.governance.badge', { active: snapshot.active, queued: snapshot.queued })}${stale ? ` · ${t('usage.governance.stale', { time: snapshot.asOf })}` : ''}`;
+  const label = snapshot.active > 0 && snapshot.queued > 0
+    ? (compact ? `${snapshot.active}+${snapshot.queued}` : `${snapshot.active} · +${snapshot.queued}`)
+    : snapshot.active > 0
+      ? String(snapshot.active)
+      : `+${snapshot.queued}`;
   return (
     <span
       data-request-governance-badge
@@ -52,18 +58,28 @@ export function RequestGovernanceBadge({ compact = false }: { compact?: boolean 
       title={title}
       aria-label={title}
       className={compact
-        ? 'absolute -right-2 -bottom-1 rounded bg-paper px-0.5 font-mono text-[9px] leading-3 text-ink-faint tabular-nums'
-        : 'ml-auto shrink-0 text-[11px] text-ink-faint tabular-nums'}
+        ? 'absolute -right-2 -bottom-1 whitespace-nowrap rounded bg-paper px-0.5 font-mono text-[9px] leading-3 text-ink-faint tabular-nums'
+        : 'ml-auto shrink-0 font-mono text-[11px] text-ink-faint tabular-nums'}
     >
-      {compact ? snapshot.queued : queuedText}
+      {label}
       {!compact && stale ? ' ◦' : ''}
     </span>
   );
 }
 
-export function RequestGovernanceView({ view: _view }: { view?: 'realtime' | 'limits' } = {}) {
+export function RequestGovernanceView({ view = 'realtime' }: { view?: 'realtime' | 'limits' } = {}) {
   const { snapshot, stale, loading } = useRequestGovernance();
   const { t, tp, time } = useI18n();
+  const limitsRef = useRef<HTMLDivElement>(null);
+  const ready = snapshot !== undefined;
+  const [userOpen, setUserOpen] = useState<boolean | null>(view === 'limits' ? true : null);
+  const rulesOpen = userOpen ?? (view === 'limits' || (snapshot?.rules.length ?? 0) > 0);
+  useEffect(() => {
+    if (view !== 'limits' || !ready) return;
+    setUserOpen(true);
+    limitsRef.current?.scrollIntoView?.({ block: 'start' });
+    limitsRef.current?.focus({ preventScroll: true });
+  }, [view, ready]);
   if (snapshot === undefined) {
     return (
       <p role="status" className="py-12 text-center text-[13px] text-ink-faint">
@@ -80,17 +96,33 @@ export function RequestGovernanceView({ view: _view }: { view?: 'realtime' | 'li
         </p>
       ) : null}
       <RealtimePanel snapshot={snapshot} />
-      <div id="usage-limits" role="region" aria-label={t('usage.governance.limitsTitle')} className="scroll-mt-4">
+      <div
+        ref={limitsRef}
+        id="usage-limits"
+        role="region"
+        aria-label={t('usage.governance.limitsTitle')}
+        tabIndex={-1}
+        className="scroll-mt-4 outline-none"
+      >
         <p data-governance-rules-summary className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-hairline pt-3 text-[12.5px] text-ink-soft">
           <span>{enabledRules > 0 ? tp('usage.live.rules', enabledRules) : t('usage.governance.emptyTitle')}</span>
-          <Link
-            to={CONCURRENCY_RULES_SETTINGS_HREF}
+          <button
+            type="button"
             data-governance-manage
+            aria-expanded={rulesOpen}
+            aria-controls="usage-limits-editor"
+            onClick={() => { setUserOpen(!rulesOpen); }}
             className="inline-flex min-h-8 items-center gap-1 rounded-sm font-medium text-ink underline-offset-2 transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected-ink pointer-coarse:min-h-11"
           >
             {t('usage.live.manageRules')}
-          </Link>
+            <DisclosureChevron open={rulesOpen} className="text-ink-faint" />
+          </button>
         </p>
+        {rulesOpen ? (
+          <div id="usage-limits-editor" className="pt-4">
+            <ConcurrencyRulesEditor rules={snapshot.rules} />
+          </div>
+        ) : null}
       </div>
     </div>
   );

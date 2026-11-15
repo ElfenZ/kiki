@@ -6,7 +6,6 @@ import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { CONCURRENCY_RULES_SETTINGS_HREF, RequestGovernanceBadge, RequestGovernanceView } from './RequestGovernanceView';
-import { ConcurrencyCard } from './settings/ModelsSection';
 import { clearToasts, getToasts } from '../lib/toasts';
 import type { RequestGovernanceSnapshot } from '@kiki/protocol';
 
@@ -70,7 +69,7 @@ function LocationProbe() {
   return <span hidden data-location={location.pathname} data-full-location={`${location.pathname}${location.search}${location.hash}`} />;
 }
 
-function mount(view: 'realtime' | 'limits', withBadge = false, seed?: (queryClient: QueryClient) => void) {
+function mount(view: 'realtime' | 'limits', withBadge: boolean | 'both' = false, seed?: (queryClient: QueryClient) => void) {
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seed?.(queryClient);
@@ -80,10 +79,11 @@ function mount(view: 'realtime' | 'limits', withBadge = false, seed?: (queryClie
   const render = () => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={[view === 'limits' ? CONCURRENCY_RULES_SETTINGS_HREF : '/usage?panel=realtime']}>
+        <MemoryRouter initialEntries={[`/usage?panel=${view}`]}>
           <I18nProvider>
-            {withBadge ? <RequestGovernanceBadge /> : null}
-            {view === 'limits' ? <ConcurrencyCard /> : <RequestGovernanceView />}
+            {withBadge ? <div data-full-badge><RequestGovernanceBadge /></div> : null}
+            {withBadge === 'both' ? <div data-compact-badge><RequestGovernanceBadge compact /></div> : null}
+            <RequestGovernanceView view={view} />
             <LocationProbe />
           </I18nProvider>
         </MemoryRouter>
@@ -101,11 +101,13 @@ async function settle(render: () => void, ms = 10) {
 }
 
 describe('live request governance', () => {
-  it('reports the rules in one line under the live summary and links Manage rules to Settings › Models › Defaults', async () => {
+  it('shows existing concurrency rules directly inline under the live summary and edits them without leaving /usage', async () => {
+    expect(CONCURRENCY_RULES_SETTINGS_HREF).toBe('/settings/ai?tab=defaults#st-card-concurrency');
     vi.useFakeTimers();
     localStorage.setItem('kiki.locale', 'en');
     connection.wsStatus = 'open';
     connection.client.getRequestGovernance.mockResolvedValue({ ...snapshot, rules: [RULE, { ...RULE, id: 'paused-cap', enabled: false }] });
+    connection.client.setRequestGovernanceRules.mockResolvedValue({});
     const { container, render } = mount('realtime');
     await settle(render);
     const live = container.querySelector<HTMLElement>('[data-governance-live]')!;
@@ -114,11 +116,40 @@ describe('live request governance', () => {
     expect(container.querySelector('[data-governance-active]')?.textContent).toBe('3');
     expect(live.querySelector('[data-governance-dimensions]')?.textContent).toContain('provider-example');
     expect(summary.textContent).toContain('Limited by 1 concurrency rule');
-    expect(container.querySelector('[data-governance-rules]')).toBeNull();
-    const manage = container.querySelector<HTMLAnchorElement>('[data-governance-manage]')!;
-    expect(manage.getAttribute('href')).toBe(CONCURRENCY_RULES_SETTINGS_HREF);
+    const manage = container.querySelector<HTMLButtonElement>('[data-governance-manage]')!;
+    expect(manage.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-governance-rules]')?.textContent).toContain('Concurrency limits');
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-governance-rule="provider-cap"] button')!.click(); });
+    expect(container.querySelector('[data-governance-editor]')).not.toBeNull();
+    await act(async () => {
+      container.querySelector('[data-governance-rule="provider-cap"]')!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    });
+    expect(connection.client.setRequestGovernanceRules).toHaveBeenCalledWith([
+      expect.objectContaining({ id: 'provider-cap', enabled: false }),
+      expect.objectContaining({ id: 'paused-cap', enabled: false }),
+    ]);
+    expect(container.querySelector('[data-full-location]')?.getAttribute('data-full-location')).toBe('/usage?panel=realtime');
     await act(async () => { manage.click(); });
-    expect(container.querySelector('[data-full-location]')?.getAttribute('data-full-location')).toBe(CONCURRENCY_RULES_SETTINGS_HREF);
+    expect(manage.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-governance-rules]')).toBeNull();
+  });
+
+  it('keeps the inline editor folded when no rules exist and expands it inline on Manage rules click', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('kiki.locale', 'en');
+    connection.wsStatus = 'open';
+    connection.client.getRequestGovernance.mockResolvedValue({ ...snapshot, rules: [] });
+    connection.client.setRequestGovernanceRules.mockResolvedValue({});
+    const { container, render } = mount('realtime');
+    await settle(render);
+    const manage = container.querySelector<HTMLButtonElement>('[data-governance-manage]')!;
+    expect(manage.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-governance-rules]')).toBeNull();
+    await act(async () => { manage.click(); });
+    expect(manage.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-governance-empty]')?.textContent).toContain('No limit rules yet');
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-governance-add]')!.click(); });
+    expect(container.querySelector('[data-governance-editor]')).not.toBeNull();
   });
 
   it('shows one dimension at a time instead of stacking the cuts into one table', async () => {
@@ -190,7 +221,12 @@ describe('live request governance', () => {
     await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
     expect(container.querySelector('[data-governance-active]')?.textContent).toBe('3');
     expect(container.querySelector('[data-governance-queued]')?.textContent).toBe('2');
-    expect(container.querySelector('[data-request-governance-badge]')?.textContent).toBe(locale === 'zh' ? '2 排队 ◦' : '2 queued ◦');
+    expect(container.querySelector('[data-request-governance-badge]')?.textContent).toBe('3 · +2 ◦');
+    expect(container.querySelector('[data-request-governance-badge]')?.getAttribute('aria-label')).toContain(
+      locale === 'zh'
+        ? '当前模型请求 3，等待 2 · 数据可能已过期'
+        : 'Model requests 3, waiting 2 · This view may be out of date',
+    );
     const staleLines = container.querySelectorAll('[data-governance-stale]');
     expect(staleLines).toHaveLength(1);
     expect(staleLines[0]?.textContent).toContain(locale === 'zh'
@@ -216,14 +252,19 @@ describe('live request governance', () => {
     expect(container.querySelector('[data-governance-dimensions]')?.textContent).toContain('Subagents');
   });
 
-  it('shows RequestGovernanceBadge only while something is queued', async () => {
+  it('shows RequestGovernanceBadge when active or queued and hides it when unavailable or idle', async () => {
     vi.useFakeTimers();
+    localStorage.setItem('kiki.locale', 'en');
     connection.wsStatus = 'open';
     connection.client.getRequestGovernance.mockRejectedValueOnce(new Error('unavailable'));
-    const { container, render } = mount('realtime', true);
+    const { container, render } = mount('realtime', 'both');
+    const fullBadge = () => container.querySelector('[data-full-badge] [data-request-governance-badge]');
+    const compactBadge = () => container.querySelector('[data-compact-badge] [data-request-governance-badge]');
     await settle(render);
-    expect(container.querySelector('[data-request-governance-badge]')).toBeNull();
+    expect(fullBadge()).toBeNull();
+    expect(compactBadge()).toBeNull();
 
+    // Idle 0/0 stays silent, even if a subsequent poll fails and marks it stale.
     connection.client.getRequestGovernance.mockResolvedValueOnce({
       ...snapshot,
       active: 0,
@@ -231,24 +272,47 @@ describe('live request governance', () => {
       dimensions: [],
     });
     await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
-    expect(container.querySelector('[data-request-governance-badge]')).toBeNull();
+    expect(fullBadge()).toBeNull();
+    expect(compactBadge()).toBeNull();
 
-    // Running alone needs nothing from the reader: no badge.
+    connection.client.getRequestGovernance.mockRejectedValueOnce(new Error('dropped'));
+    await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
+    expect(fullBadge()).toBeNull();
+    expect(compactBadge()).toBeNull();
+
+    // Active > 0 with queued === 0 renders the live active count.
     connection.client.getRequestGovernance.mockResolvedValueOnce({
       ...snapshot,
       active: 2,
       queued: 0,
     });
     await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
-    expect(container.querySelector('[data-request-governance-badge]')).toBeNull();
+    expect(fullBadge()?.textContent).toBe('2');
+    expect(compactBadge()?.textContent).toBe('2');
+    expect(fullBadge()?.getAttribute('aria-label')).toBe('Model requests 2, waiting 0');
 
+    // Active > 0 with queued > 0 renders active · +queued in full and active+queued in compact rail.
     connection.client.getRequestGovernance.mockResolvedValueOnce({
       ...snapshot,
       active: 2,
       queued: 1,
     });
     await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
-    expect(container.querySelector('[data-request-governance-badge]')?.textContent).toMatch(/^1 (queued|排队)$/);
+    expect(fullBadge()?.textContent).toBe('2 · +1');
+    expect(compactBadge()?.textContent).toBe('2+1');
+    expect(fullBadge()?.getAttribute('aria-label')).toBe('Model requests 2, waiting 1');
+    expect(compactBadge()?.getAttribute('aria-label')).toBe('Model requests 2, waiting 1');
+
+    // Active === 0 with queued > 0 renders +queued in both full and compact.
+    connection.client.getRequestGovernance.mockResolvedValueOnce({
+      ...snapshot,
+      active: 0,
+      queued: 1,
+    });
+    await act(async () => { render(); await vi.advanceTimersByTimeAsync(1100); });
+    expect(fullBadge()?.textContent).toBe('+1');
+    expect(compactBadge()?.textContent).toBe('+1');
+    expect(fullBadge()?.getAttribute('aria-label')).toBe('Model requests 0, waiting 1');
   });
 });
 

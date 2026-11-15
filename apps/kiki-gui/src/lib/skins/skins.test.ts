@@ -203,6 +203,19 @@ describe('built-in skins', () => {
 });
 
 describe('variantToCssVariables', () => {
+  it('uses the interface-font fallback unless the skin explicitly chooses a display family', () => {
+    const defaults = variantToCssVariables({ fonts: { sans: 'Arial, sans-serif' } });
+    expect(defaults['--font-display']).toBeUndefined();
+    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../index.css'), 'utf8');
+    expect(css).toContain('--font-display: var(--font-sans);');
+    const explicit = variantToCssVariables({ fonts: { display: 'Georgia, serif' } }, { fontSans: 'Arial, sans-serif' });
+    expect(explicit['--font-display']).toBe('Georgia, serif');
+    expect(explicit['--font-sans']).toBe('Arial, sans-serif');
+    applySkinVariables(document.documentElement, explicit);
+    expect(document.documentElement.style.getPropertyValue('--font-display')).toBe('Georgia, serif');
+    applySkinVariables(document.documentElement, defaults);
+    expect(document.documentElement.style.getPropertyValue('--font-display')).toBe('');
+  });
   it('maps a color token onto every variable it drives', () => {
     const vars = variantToCssVariables({ colors: { paper: '#fafafa' } });
     expect(vars['--color-paper']).toBe('#fafafa');

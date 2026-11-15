@@ -17,6 +17,7 @@ import type {
   PromptSubmitResult,
   QuestionResponse,
   Session,
+  SessionSeedMode,
   SessionSnapshotResponse,
 } from '@kiki/protocol';
 import {
@@ -82,7 +83,7 @@ import { isModelSwitchQueueId } from './modelSwitchQueue';
 import { questionAnswerTexts } from './transcript/questionAnswers';
 import { completeTranscriptTurnStructure, interactionToBlock } from './transcript/project';
 import { readMarkWins, refreshTurn, resolveItemCopies, resolveTurnCopies, turnGapOf, windowItemKey, type ReadMark } from './transcript/window';
-import { isSteerSettled, newSteerPromptId, withPendingSteers, type PendingSteer } from './transcript/steer';
+import { isSteerDeliveredBeforeCutTail, isSteerSettled, newSteerPromptId, withPendingSteers, type PendingSteer } from './transcript/steer';
 import type { QueuedPromptMeta } from './transcript/types';
 import type { AgentForest } from './agentTree';
 import { messageContentSchema } from '@kiki/protocol';
@@ -503,6 +504,8 @@ export class SessionController {
   private frameHandle: unknown = null;
   private hiddenFrameTimer: ReturnType<typeof setTimeout> | null = null;
   private resyncInFlight = false;
+  private resyncInFlightRewrite = false;
+  private resyncDeferredBySuspend: { rewrite: boolean } | undefined;
   private resyncGeneration = 0;
   private readonly resyncIdleWaiters = new Set<() => void>();
   private rosterRefreshInFlight = false;
@@ -1044,6 +1047,10 @@ export class SessionController {
    */
   suspend(): void {
     if (this.closed || this.isSuspended) return;
+    const rewrite = this.resyncDeferredBySuspend?.rewrite === true || this.resyncInFlightRewrite || this.rewriteHold !== undefined || this.rewriteResyncQueued;
+    if (this.resyncDeferredBySuspend !== undefined || this.resyncInFlight || this.shell.resyncing || this.resyncTimer !== null || this.hardResyncQueued || this.rewriteResyncQueued || this.rewriteHold !== undefined) {
+      this.resyncDeferredBySuspend = { rewrite };
+    }
     this.isSuspended = true;
     this.finishBootstrapOpening();
     this.pauseDurableSteerReads();
@@ -1053,6 +1060,9 @@ export class SessionController {
     this.clearResyncTimer();
     this.clearRosterLeaseTimer();
     this.clearRewriteHold();
+    this.hardResyncQueued = false;
+    this.rewriteResyncQueued = false;
+    this.setShell(setResyncing(this.shell, false));
     this.cancelVisibleFrameFlush();
     this.clearHiddenFrameTimer();
     // Batches that have not been applied yet are dropped together with their
@@ -1082,9 +1092,22 @@ export class SessionController {
     if (this.closed || !this.isSuspended) return Promise.resolve();
     this.isSuspended = false;
     this.scheduleDurableSteerRead();
+    const deferredResync = this.resyncDeferredBySuspend;
+    if (deferredResync !== undefined) {
+      this.transcriptGrades = this.requestedTranscriptGrades();
+      if (this.resyncInFlight) {
+        return this.waitForResyncIdle().then((status) => {
+          if (status === 'cancelled' || this.closed || this.isSuspended) return;
+          this.resyncDeferredBySuspend = undefined;
+          return this.resync({ rewrite: deferredResync.rewrite });
+        });
+      }
+      this.resyncDeferredBySuspend = undefined;
+      return this.resync({ rewrite: deferredResync.rewrite });
+    }
     if (!this.shell.loaded) return this.open();
-    if (this.shell.resyncFailed) return this.resync();
     this.transcriptGrades = this.requestedTranscriptGrades();
+    if (this.shell.resyncFailed) return this.resync();
     this.attachView(this.shell.cursor);
     void this.pumpContentReads();
     return this.refreshShell();
@@ -1099,7 +1122,7 @@ export class SessionController {
         void this.resync();
         return;
       }
-      this.setSessionView(this.applyTranscriptShellSnapshot(snapshot), false);
+      this.setSessionView(setResyncing(this.applyTranscriptShellSnapshot(snapshot), this.resyncInFlight), false);
       this.publishForest();
       this.publish(MAIN_AGENT_ID);
     } catch (error) {
@@ -1771,6 +1794,7 @@ export class SessionController {
       return;
     }
     this.resyncInFlight = true;
+    this.resyncInFlightRewrite = rewrite;
     this.resyncGeneration += 1;
     for (const { agentId } of this.storeTimelines) this.bumpHistoryGeneration(agentId);
     if (rewrite) this.rewriteResyncQueued = false;
@@ -1824,7 +1848,8 @@ export class SessionController {
       if (rewriteHoldToken !== undefined) this.armRewriteSubscription(rewriteHoldToken);
     } catch (error) {
       if (rewriteHoldToken !== undefined) this.clearRewriteHold(rewriteHoldToken);
-      if (!this.closed && !this.isSuspended && (attachment === this.viewAttachment || this.shell.resyncError?.retryable !== false)) {
+      if (!this.closed && !this.isSuspended && !(attachment !== this.viewAttachment && isAbortError(error)) &&
+          (attachment === this.viewAttachment || this.shell.resyncError?.retryable !== false)) {
         const attempt = this.shell.resyncAttempt + 1;
         const code = error instanceof ApiError || error instanceof RPCError ? error.code : undefined;
         const retryable = code === undefined || code === -1 || code === API_CODES.TIMEOUT ||
@@ -1848,8 +1873,9 @@ export class SessionController {
       }
     } finally {
       this.resyncInFlight = false;
+      this.resyncInFlightRewrite = false;
       let rerunQueued = false;
-      if (!this.closed) {
+      if (!this.closed && !this.isSuspended) {
         if (this.hardResyncQueued) {
           rerunQueued = true;
           this.hardResyncQueued = false;
@@ -1860,8 +1886,17 @@ export class SessionController {
           this.rewriteResyncQueued = false;
           queueMicrotask(() => void this.resync({ rewrite: true }));
         }
+      } else if (this.isSuspended) {
+        this.resyncDeferredBySuspend = {
+          rewrite: this.resyncDeferredBySuspend?.rewrite === true || rewrite || this.rewriteResyncQueued,
+        };
+        this.hardResyncQueued = false;
+        this.rewriteResyncQueued = false;
       }
-      if (!rerunQueued) this.resolveResyncIdleWaiters();
+      if (!rerunQueued) {
+        if (!this.closed) this.setShell(setResyncing(this.shell, false));
+        this.resolveResyncIdleWaiters();
+      }
     }
   }
 
@@ -3047,7 +3082,10 @@ export class SessionController {
           entity !== undefined && timeline?.stale.has(target.source.id) === true) continue;
         const ref = partial ? undefined : entity?.contentRefs?.find((candidate) => {
           if (!target.roots.includes(String(candidate.path[0])) || this.isContentRange(target.agentId, candidate) ||
-            target.paths !== undefined && !target.paths.some(path => path.every((part, index) => candidate.path[index] === part)) ||
+            target.paths !== undefined && !target.paths.some(path =>
+              path.length === 1 && target.source.kind === 'turn' && path[0] === 'steps'
+                ? candidate.path.length === 1 && candidate.path[0] === 'steps'
+                : path.every((part, index) => candidate.path[index] === part)) ||
             !target.includeOlder && candidate.direction === 'backward') return false;
           return candidate.path[0] !== 'steps' || candidate.path.length === 1 || candidate.path.length === 3 && candidate.path[2] === 'frames';
         });
@@ -3483,6 +3521,11 @@ export class SessionController {
 
   private todoPageWins(agentId: string, current: TranscriptTodo | undefined, todo: TranscriptTodo, read: TranscriptRead | undefined): boolean {
     if (current === undefined) return true;
+    if (todo.todoId === 'todo' && read?.stale === undefined &&
+        current.notes === undefined && current.notesMeta === undefined && current.notesStatus === undefined &&
+        (todo.notes !== undefined || todo.notesMeta !== undefined || todo.notesStatus !== undefined)) {
+      return true;
+    }
     if (todo.todoId !== 'todo' || read?.readiness !== 'ready' || read.stale !== undefined ||
         todo.notesStatus !== undefined || todo.contentRefs?.some((ref) => ref.path[0] !== 'items') === true ||
         todo.notesMeta === undefined || todo.notesMeta.rev <= (current.notesMeta?.rev ?? -1)) return false;
@@ -3554,6 +3597,8 @@ export class SessionController {
         if (applied.accepted.some((op) => op.op === 'todo.upsert' && op.todo.todoId === 'todo')) {
           if (page.read === undefined) this.timeline(agentId).todoRead = undefined;
           else this.timeline(agentId).todoRead = page.read;
+        } else if (page.kind === 'todo' && !page.has_more && page.items.length === 0 && store.getTodo('todo') === undefined && page.read !== undefined) {
+          this.timeline(agentId).todoRead = page.read;
         }
         this.entityPageCursors.set(requestKey, page.has_more ? page.next_cursor ?? null : null);
         const snapshot = store.snapshot();
@@ -4558,14 +4603,15 @@ export class SessionController {
   }
 
   /**
-   * Fork the session at a message (`POST …:fork` with the truncation pair).
-   * Returns the new session record; the caller navigates. Open-tail semantics:
-   * no prompt runs in the fork until the user sends one.
+   * Fork the session at a message (`POST …:fork` with `through_message_id` and
+   * optional `seed`). Returns the new session record; the caller navigates.
+   * Open-tail semantics: no prompt runs in the fork until the user sends one.
    */
-  async forkFromMessage(messageId: string): Promise<Session> {
+  async forkFromMessage(messageId: string, seed?: SessionSeedMode): Promise<Session> {
     const fork = await this.client.forkSession(this.sessionId, {
       through_message_id: messageId,
       expected_cursor: this.expectedCursor(),
+      seed,
     });
     return fork;
   }
@@ -5090,7 +5136,13 @@ export class SessionController {
     const store = this.timelines.get(agentId)?.store;
     const live = current.filter(steer => {
       const prompt = store?.getPrompt(steer.promptId);
-      return prompt?.status !== 'blocked' && !(prompt?.status === 'aborted' && prompt.abortedBeforeStart) && !isSteerSettled(next.blocks, steer);
+      if (isSteerSettled(next.blocks, steer)) return false;
+      if (prompt !== undefined) {
+        if (prompt.status === 'blocked' || prompt.status === 'failed' || prompt.status === 'aborted') return false;
+        if (!next.busy && prompt.status !== 'queued') return false;
+        if (prompt.steeredAt !== undefined && store !== undefined && isSteerDeliveredBeforeCutTail(store.getItems(), prompt.steeredAt)) return false;
+      }
+      return true;
     });
     if (live.length === current.length) return;
     timeline.steers = live;

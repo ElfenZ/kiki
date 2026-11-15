@@ -99,8 +99,8 @@
   --color-primary-foreground: #FFFFFF;
   --color-sidebar: #fbfaf6;
 
-  /* Interface headings share the interface family; size, weight and spacing
-   * supply the display treatment rather than a second typeface. */
+  /* Interface headings share the interface family by default; a skin may
+   * override --font-display with its explicit heading family. */
   --font-display: var(--font-sans);
   --font-sans: 'Instrument Sans Variable', 'Instrument Sans', ui-sans-serif, system-ui, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;

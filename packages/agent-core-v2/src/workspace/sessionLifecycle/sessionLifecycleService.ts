@@ -22,7 +22,7 @@ import { IAgentExecutionService } from '#/agent/execution/execution';
 import { IAgentPromptService } from '#/agent/prompt/prompt';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentTaskService } from '#/agent/task/task';
-import { TERMINAL_STATUSES } from '#/agent/task/types';
+import { TERMINAL_STATUSES, type AgentTaskStatus } from '#/agent/task/types';
 import { pruneResumeRecords, type DispatchResumeRecord } from '#/session/dispatch/resume';
 import { LifecycleScope } from '#/app/scopes';
 import { IBootstrapService } from '#/app/bootstrap/bootstrap';
@@ -39,7 +39,7 @@ import {
   type SessionUsageSummary,
 } from '#/app/sessionIndex/sessionIndex';
 import { IRetainedUsageService } from '#/app/retainedUsage/retainedUsage';
-import { ITelemetryService } from '#/app/telemetry/telemetry';
+import { ITelemetryService, privateSessionTelemetry } from '#/app/telemetry/telemetry';
 import { ErrorCodes, Error2, isError2 } from '#/errors';
 import { IHostFileSystem, type HostDirEntry } from '#/os/interface/hostFileSystem';
 import { SESSION_LOCK_SCOPE, sessionLockKey } from '#/persistence/backends/node-fs/fileLock';
@@ -57,7 +57,7 @@ import { ensureMainAgent } from '#/session/agentLifecycle/mainAgent';
 import { IAgentProfileService } from '#/agent/profile/profile';
 import { ISessionDeliveryService, resolveCreateDeliveryMode } from '#/session/delivery/delivery';
 import { IAgentUsageService } from '#/agent/usage/usage';
-import { isSubagentMeta, labelsFromAgentMeta, subagentProfileName, subagentWorkspaceRoots } from '#/session/agentLifecycle/subagentMetadata';
+import { isSubagentMeta, labelsFromAgentMeta, subagentParentAgentId, subagentProfileName, subagentWorkspaceRoots } from '#/session/agentLifecycle/subagentMetadata';
 import { ISessionActivityView } from '#/session/sessionActivity/sessionActivity';
 import { ISessionSubagentService } from '#/session/subagent/subagent';
 import { ISessionExecutionControl } from '#/session/executionControl/executionControl';
@@ -72,6 +72,7 @@ import { DEFAULT_AGENT_PROFILE_NAME, type AgentProfile } from '#/app/agentProfil
 import { isFileId } from '#/app/file/fileService';
 import { SESSION_MEDIA_DIR } from '#/agent/media/mediaRef';
 import {
+  type AgentMeta,
   externalClientMetaOf,
   ISessionMetadata,
   PROMOTED_FROM_KEY,
@@ -137,9 +138,16 @@ import {
   sliceSubagentRecordsAtTime,
 } from './internal/forkTurnSlice';
 import {
+  collectPromotedDescendantIds,
+  filterPromotedDescendantRecords,
   filterPromotedRecords,
+  normalizePromotedDescendantMeta,
   retargetPromotedRecords,
+  settlePromotedWireRecords,
   sliceSettledAgentRecords,
+  type PromotedAgentOutcome,
+  type PromotedDescendantSource,
+  type PromotedTaskDocument,
   type PromotionSource,
 } from './internal/promoteAgent';
 import {
@@ -194,7 +202,12 @@ function isPersistenceFailure(error: unknown): boolean {
   return typeof code === 'string' && (code.startsWith('storage.') || code.startsWith('persistence.'));
 }
 
-function aggregateSessionUsage(handle: ISessionScopeHandle): SessionUsageSummary | undefined {
+function aggregateSessionUsage(
+  handle: ISessionScopeHandle,
+  coldDescendantRecords: readonly (readonly WireRecord[])[] = [],
+  coldDescendantMetas: readonly AgentMeta[] = [],
+): SessionUsageSummary | undefined {
+  if (handle.accessor.get(ISessionContext).isPrivate?.() === true) return undefined;
   let total: TokenUsage | undefined;
   const byModel: Record<string, TokenUsage> = {};
   for (const agent of handle.accessor.get(IAgentLifecycleService).list()) {
@@ -206,6 +219,30 @@ function aggregateSessionUsage(handle: ISessionScopeHandle): SessionUsageSummary
         total = total === undefined ? { ...agentTotal } : addUsage(total, agentTotal);
       }
     } catch {}
+  }
+  for (let index = 0; index < coldDescendantRecords.length; index += 1) {
+    const records = coldDescendantRecords[index]!;
+    let foundWireUsage = false;
+    for (const record of records) {
+      if (record.type !== 'usage.record') continue;
+      const model = typeof record['model'] === 'string' ? record['model'] : undefined;
+      const usage = record['usage'] as TokenUsage | undefined;
+      if (model === undefined || usage === undefined || typeof usage.inputOther !== 'number') continue;
+      foundWireUsage = true;
+      byModel[model] = byModel[model] === undefined ? { ...usage } : addUsage(byModel[model]!, usage);
+      total = total === undefined ? { ...usage } : addUsage(total, usage);
+    }
+    if (!foundWireUsage) {
+      const meta = coldDescendantMetas[index];
+      if (meta?.usage !== undefined) {
+        total = total === undefined ? { ...meta.usage } : addUsage(total, meta.usage);
+        if (meta.model !== undefined && meta.model.length > 0) {
+          byModel[meta.model] = byModel[meta.model] === undefined
+            ? { ...meta.usage }
+            : addUsage(byModel[meta.model]!, meta.usage);
+        }
+      }
+    }
   }
   if (total === undefined) return undefined;
   return {
@@ -450,12 +487,15 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     await phase('materialize_config', () => Promise.all([this.config.ready, this.models.ready, this.providers.ready]));
     await phase('materialize_directories', () => this.workspaceDirs.ready);
     await phase('materialize_additional_directories', () => this.workspaceDirs.mergeAdditionalDirs(opts.workDir, opts.additionalDirs ?? []));
+    let metadata: ISessionMetadata | undefined;
+    const isPrivate = () => metadata === undefined ? opts.private === true : metadata.snapshot().private === true;
     const ctx: ISessionContext = {
       _serviceBrand: undefined,
       sessionId: opts.sessionId,
       workspaceId,
       sessionDir,
       ephemeral: this.ephemeralSessions.has(opts.sessionId),
+      isPrivate,
       metaScope,
       cwd: opts.workDir,
       scope: (subKey?: string): string =>
@@ -485,7 +525,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         {
           seeds: [
             ...sessionContextSeed(ctx),
-            [ITelemetryService, this.telemetry.withContext({ sessionId: opts.sessionId })],
+            [ITelemetryService, privateSessionTelemetry(this.telemetry.withContext({ sessionId: opts.sessionId }), isPrivate)],
             ...sessionAgentProfileCatalogSeed({
               _serviceBrand: undefined,
               workspaceKey: workspaceId,
@@ -572,7 +612,12 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       throw error;
     }
     try {
-      await phase('materialize_metadata', () => handle.accessor.get(ISessionMetadata).ready);
+      const sessionMetadata = handle.accessor.get(ISessionMetadata);
+      await phase('materialize_metadata', () => sessionMetadata.ready);
+      metadata = sessionMetadata;
+      if (opts.private !== undefined && metadata.snapshot().private !== opts.private) {
+        await metadata.update({ private: opts.private }, { touchUpdatedAt: false });
+      }
       await phase('materialize_tool_policy', () => handle.accessor.get(ISessionToolPolicy).ready);
       await Promise.all([
         phase('materialize_workspace_profiles', () => this.workspaceAgentProfileLoader.ready),
@@ -1076,6 +1121,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       updatedAt: Math.max(meta.updatedAt, meta.activityUpdatedAt ?? 0),
       ownUpdatedAt: meta.updatedAt,
       archived: meta.archived,
+      private: meta.private,
       archivedAt: meta.archivedAt,
       custom: meta.custom,
       lastTurnReason: meta.lastTurnReason,
@@ -1167,6 +1213,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     fallback: SessionUsageSummary | undefined,
   ): Promise<void> {
     const metadata = handle.accessor.get(ISessionMetadata);
+    if (metadata.snapshot().private === true) return;
     const current = metadata.usage();
     const usage = current?.wireComplete === true ? current : fallback ?? current;
     if (usage === undefined) return;
@@ -1272,18 +1319,8 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     ) {
       throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sourceId} does not exist`);
     }
-    if (sourceHandle !== undefined) {
-      for (const agent of sourceHandle.accessor.get(IAgentLifecycleService).list()) {
-        if (opts.externalMaterialOnly === true && agent.id !== MAIN_AGENT_ID) continue;
-        if (agent.accessor.get(IAgentActivityView).state().turn !== undefined) {
-          throw new Error2(
-            ErrorCodes.SESSION_FORK_ACTIVE_TURN,
-            `Session "${sourceId}" cannot be forked while a turn is running`,
-            { details: { sessionId: sourceId } },
-          );
-        }
-      }
-    }
+    const repairSource = sourceHandle === undefined;
+    let anyActiveTurn = hasActiveTurnOnSession(sourceHandle, opts.externalMaterialOnly === true);
     assertForkTurnIndex(opts.turnIndex);
 
     let targetId: string | undefined;
@@ -1291,6 +1328,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     let targetSessionDir: string | undefined;
     try {
       if (sourceHandle !== undefined) await sourceHandle.accessor.get(ISessionMetadata).drain();
+      if (hasActiveTurnOnSession(sourceHandle, opts.externalMaterialOnly === true)) anyActiveTurn = true;
       const sourceMeta =
         sourceHandle !== undefined
           ? await sourceHandle.accessor.get(ISessionMetadata).read()
@@ -1316,15 +1354,14 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       targetId = opts.newSessionId ?? createSessionId();
       await this.assertNewSession(targetId);
 
-      const turnSlice =
-        opts.turnIndex === undefined
-          ? undefined
-          : sliceMainRecordsAtTurn(
-              await this.readSourceWireRecords(sourceHandle, sourceId, MAIN_AGENT_ID),
-              sourceId,
-              opts.turnIndex,
-              opts.throughUserMessage,
-            );
+      if (opts.turnIndex !== undefined) {
+        sliceMainRecordsAtTurn(
+          await this.readSourceWireRecords(sourceHandle, sourceId, MAIN_AGENT_ID, repairSource),
+          sourceId,
+          opts.turnIndex,
+          opts.throughUserMessage,
+        );
+      }
 
       await this.acquireSessionLock(targetId);
       try {
@@ -1333,9 +1370,10 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         await this.releaseSessionLock(targetId);
         throw error;
       }
+      const sourceSessionDir = sessionDirOf(this.bootstrap.homeDir, this.handlerScope, sourceId);
       targetSessionDir = sessionDirOf(this.bootstrap.homeDir, this.handlerScope, targetId);
       await this.copySessionFiles(
-        sessionDirOf(this.bootstrap.homeDir, this.handlerScope, sourceId),
+        sourceSessionDir,
         targetSessionDir,
       );
       if (opts.externalMaterialOnly === true) {
@@ -1345,47 +1383,217 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       target = await this.materializeSession({
         sessionId: targetId,
         workDir: this.workspaceContext.cwd,
+        private: opts.private ?? sourceMeta?.private,
       });
       const targetCtx = target.accessor.get(ISessionContext);
       const targetMeta = target.accessor.get(ISessionMetadata);
 
-      const sourceAgents = sourceMeta?.agents ?? {};
+      const latestSourceMeta = sourceHandle !== undefined
+        ? await sourceHandle.accessor.get(ISessionMetadata).read()
+        : sourceMeta;
+      if (hasActiveTurnOnSession(sourceHandle, opts.externalMaterialOnly === true)) anyActiveTurn = true;
+      const sourceAgents = latestSourceMeta?.agents ?? sourceMeta?.agents ?? {};
       const agentIds = opts.externalMaterialOnly === true
         ? [MAIN_AGENT_ID]
         : Object.keys(sourceAgents);
       const retainedAgentIds: string[] = [];
+      let settledMainLastTurnReason = latestSourceMeta?.lastTurnReason ?? sourceMeta?.lastTurnReason;
+      const isAcpExecutor = (id: string) =>
+        this.instantiation.invokeFunction((accessor) => accessor.get(IAgentExecutorRegistry).get(id)?.protocol === 'acp-v1');
+
+      const mainSourceRecords = await this.readSourceWireRecords(sourceHandle, sourceId, MAIN_AGENT_ID, repairSource);
+      const turnSlice =
+        opts.turnIndex === undefined
+          ? undefined
+          : sliceMainRecordsAtTurn(
+              mainSourceRecords,
+              sourceId,
+              opts.turnIndex,
+              opts.throughUserMessage,
+            );
+
+      const rawRecordsByAgent = new Map<string, readonly WireRecord[]>();
       for (const agentId of agentIds) {
-        let slicedRecords: readonly WireRecord[] | undefined;
         if (turnSlice !== undefined) {
           if (agentId === MAIN_AGENT_ID) {
-            slicedRecords = turnSlice.records;
+            rawRecordsByAgent.set(agentId, turnSlice.records);
+            retainedAgentIds.push(agentId);
           } else {
             const subagentRecords = sliceSubagentRecordsAtTime(
-              await this.readSourceWireRecords(sourceHandle, sourceId, agentId),
+              await this.readSourceWireRecords(sourceHandle, sourceId, agentId, repairSource),
               turnSlice.cutoffTime,
             );
             if (subagentRecords.length === 0) continue;
-            slicedRecords = subagentRecords;
+            rawRecordsByAgent.set(agentId, subagentRecords);
+            retainedAgentIds.push(agentId);
           }
+        } else {
+          rawRecordsByAgent.set(
+            agentId,
+            agentId === MAIN_AGENT_ID
+              ? mainSourceRecords
+              : await this.readSourceWireRecords(sourceHandle, sourceId, agentId, repairSource),
+          );
+          retainedAgentIds.push(agentId);
         }
-        await this.copyAgentWire({
-          sourceHandle,
-          sourceSessionId: sourceId,
-          agentId,
-          targetSessionId: targetCtx.sessionId,
-          records: externalAcpForkRecords(
-            (opts.externalMaterialOnly === true && agentId === MAIN_AGENT_ID
-              ? externalMaterialForkRecords(slicedRecords ?? await this.readSourceWireRecords(sourceHandle, sourceId, agentId))
-              : slicedRecords ?? await this.readSourceWireRecords(sourceHandle, sourceId, agentId)),
-            (id) => this.instantiation.invokeFunction((accessor) => accessor.get(IAgentExecutorRegistry).get(id)?.protocol === 'acp-v1'),
-            agentId === MAIN_AGENT_ID && opts.throughUserMessage === true,
-          ),
-        });
-        retainedAgentIds.push(agentId);
       }
 
-      if (turnSlice !== undefined) {
+      if (hasActiveTurnOnSession(sourceHandle, opts.externalMaterialOnly === true)) anyActiveTurn = true;
+
+      const descendantIdSet = new Set(retainedAgentIds.filter((id) => id !== MAIN_AGENT_ID));
+      const taskDocsByAgent = new Map<string, ReadonlyMap<string, PromotedTaskDocument>>();
+      if (turnSlice === undefined && opts.externalMaterialOnly !== true && (anyActiveTurn || sourceHandle !== undefined)) {
+        for (const agentId of retainedAgentIds) {
+          const docs = await this.readPromotedTaskDocuments(join(sourceSessionDir, 'agents', agentId), agentId, descendantIdSet);
+          taskDocsByAgent.set(agentId, docs);
+          if (!anyActiveTurn && hasUnsettledTaskDocuments(docs)) {
+            anyActiveTurn = true;
+          }
+        }
+        if (hasActiveTurnOnSession(sourceHandle, false)) {
+          anyActiveTurn = true;
+        }
+      }
+      if (!anyActiveTurn && hasUnsettledForkRecords(rawRecordsByAgent, opts.throughUserMessage === true)) {
+        anyActiveTurn = true;
+      }
+
+      if (!anyActiveTurn) {
+        for (const agentId of retainedAgentIds) {
+          const agentRecords = rawRecordsByAgent.get(agentId) ?? [];
+          await this.copyAgentWire({
+            sourceHandle,
+            sourceSessionId: sourceId,
+            agentId,
+            targetSessionId: targetCtx.sessionId,
+            records: detachForkExecutorSessionRefs(
+              opts.externalMaterialOnly === true && agentId === MAIN_AGENT_ID
+                ? externalMaterialForkRecords(agentRecords)
+                : agentRecords,
+              isAcpExecutor,
+              agentId === MAIN_AGENT_ID && opts.throughUserMessage === true,
+            ),
+          });
+        }
+
+        if (turnSlice !== undefined) {
+          await this.pruneTruncatedForkFiles(targetSessionDir, agentIds, retainedAgentIds);
+        }
+      } else {
         await this.pruneTruncatedForkFiles(targetSessionDir, agentIds, retainedAgentIds);
+
+        const agentOutcomes = new Map<string, PromotedAgentOutcome>();
+        let mainSettleTime = Date.now();
+        const orderedAgentIds = [
+          ...retainedAgentIds.filter((id) => id === MAIN_AGENT_ID),
+          ...retainedAgentIds.filter((id) => id !== MAIN_AGENT_ID),
+        ];
+        const pendingDescendants: {
+          readonly descendant: PromotedDescendantSource;
+          readonly settleTime: number;
+        }[] = [];
+
+        for (const agentId of orderedAgentIds) {
+          const rawRecords = rawRecordsByAgent.get(agentId) ?? [];
+          const sourceAgentDir = join(sourceSessionDir, 'agents', agentId);
+          const targetAgentDir = join(targetSessionDir, 'agents', agentId);
+          const cachedTaskDocs = taskDocsByAgent.get(agentId);
+          if (agentId === MAIN_AGENT_ID) {
+            const prepared = opts.externalMaterialOnly === true
+              ? externalMaterialForkRecords(rawRecords)
+              : rawRecords;
+            let baseRecords: readonly WireRecord[];
+            if (opts.throughUserMessage === true) {
+              settledMainLastTurnReason = sliceSettledAgentRecords(prepared.slice(0, -1)).lastTurnReason;
+              baseRecords = filterSettledForkRecords(prepared);
+            } else {
+              const sliced = sliceSettledAgentRecords(prepared);
+              settledMainLastTurnReason = sliced.lastTurnReason;
+              baseRecords = filterSettledForkRecords(sliced.records);
+            }
+            const taskDocuments = turnSlice === undefined && opts.externalMaterialOnly !== true
+              ? (cachedTaskDocs ?? await this.readPromotedTaskDocuments(sourceAgentDir, MAIN_AGENT_ID, descendantIdSet))
+              : undefined;
+            const settled = settlePromotedWireRecords(baseRecords, {
+              sourceRootAgentId: MAIN_AGENT_ID,
+              targetAgentId: MAIN_AGENT_ID,
+              taskDocuments,
+            });
+            mainSettleTime = settled.settleTime;
+            if (turnSlice === undefined && opts.externalMaterialOnly !== true) {
+              await this.copyPromotedTaskOutputs(sourceAgentDir, targetAgentDir, settled.tasks);
+            }
+            for (const [subagentId, outcome] of settled.agentOutcomes) {
+              if ((agentOutcomes.get(subagentId)?.completedAt ?? 0) <= outcome.completedAt) {
+                agentOutcomes.set(subagentId, outcome);
+              }
+            }
+            await this.copyAgentWire({
+              sourceHandle,
+              sourceSessionId: sourceId,
+              agentId: MAIN_AGENT_ID,
+              targetSessionId: targetCtx.sessionId,
+              records: settled.records,
+            });
+          } else {
+            const sourceAgent: AgentMeta = sourceAgents[agentId] ?? { type: 'sub' };
+            const sliced = sliceSettledAgentRecords(rawRecords);
+            const isUnsealedBranch = sourceAgent.labels?.['branch'] === 'true' &&
+              (sourceAgent.labels['branchSealed'] !== 'true' || sliced.wasOpen === true);
+            const taskDocuments = turnSlice === undefined
+              ? (cachedTaskDocs ?? await this.readPromotedTaskDocuments(sourceAgentDir, agentId, descendantIdSet))
+              : undefined;
+            const settled = settlePromotedWireRecords(filterSettledForkRecords(sliced.records), {
+              sourceRootAgentId: MAIN_AGENT_ID,
+              targetAgentId: agentId,
+              isDescendant: true,
+              isUnsealedBranch,
+              fallbackTime: Math.max(mainSettleTime, sourceAgent.createdAt ?? 0, sourceAgent.completedAt ?? 0),
+              taskDocuments,
+            });
+            if (turnSlice === undefined) {
+              await this.copyPromotedTaskOutputs(sourceAgentDir, targetAgentDir, settled.tasks);
+            }
+            for (const [subagentId, outcome] of settled.agentOutcomes) {
+              if ((agentOutcomes.get(subagentId)?.completedAt ?? 0) <= outcome.completedAt) {
+                agentOutcomes.set(subagentId, outcome);
+              }
+            }
+            await this.copyAgentWire({
+              sourceHandle,
+              sourceSessionId: sourceId,
+              agentId,
+              targetSessionId: targetCtx.sessionId,
+              records: settled.records,
+            });
+            const parentAgentId = subagentParentAgentId(sourceAgent) ??
+              (sourceAgent.labels?.['branch'] === 'true' ? (sourceAgent.forkedFrom ?? MAIN_AGENT_ID) : MAIN_AGENT_ID);
+            pendingDescendants.push({
+              descendant: {
+                agentId,
+                parentAgentId,
+                agentMeta: sourceAgent,
+                records: sliced.records,
+                lastTurnReason: sliced.lastTurnReason,
+                wasOpen: sliced.wasOpen,
+              },
+              settleTime: settled.settleTime,
+            });
+          }
+        }
+
+        for (const { descendant, settleTime } of pendingDescendants) {
+          const outcome = agentOutcomes.get(descendant.agentId);
+          const normalized = normalizePromotedDescendantMeta(descendant, {
+            sourceRootAgentId: MAIN_AGENT_ID,
+            targetAgentHome: join(targetSessionDir, 'agents', descendant.agentId),
+            settleTime,
+            outcome: outcome?.taskId === descendant.agentMeta.taskId || descendant.agentMeta.taskId === undefined
+              ? outcome
+              : undefined,
+          });
+          await targetMeta.registerAgent(descendant.agentId, normalized);
+        }
       }
 
       const title = opts.title ?? `Fork: ${sourceMeta?.title || sourceId}`;
@@ -1458,7 +1666,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         archived: false,
         updatedAt: toEpochMs(sourceMeta?.updatedAt) || Date.now(),
         lastPrompt: turnSlice === undefined ? sourceMeta?.lastPrompt : turnSlice.lastPrompt,
-        lastTurnReason: sourceMeta?.lastTurnReason,
+        lastTurnReason: anyActiveTurn ? settledMainLastTurnReason : sourceMeta?.lastTurnReason,
         usage: aggregateSessionUsage(target),
         custom: forkedCustom,
       });
@@ -1489,6 +1697,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     return this.fork({
       sourceSessionId: opts.sourceSessionId,
       newSessionId: opts.newSessionId,
+      private: opts.private,
       title,
       metadata,
     });
@@ -1534,6 +1743,21 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     }
     const sourceContext = sourceHandle?.accessor.get(ISessionContext);
     const settled = sliceSettledAgentRecords(await this.readSourceWireRecords(sourceHandle, sourceId, opts.agentId, false));
+    const descendantNodes = collectPromotedDescendantIds(sourceMeta?.agents, opts.agentId);
+    const descendants: PromotedDescendantSource[] = [];
+    for (const node of descendantNodes) {
+      const descendantSettled = sliceSettledAgentRecords(
+        await this.readSourceWireRecords(sourceHandle, sourceId, node.agentId, false),
+      );
+      descendants.push({
+        agentId: node.agentId,
+        parentAgentId: node.parentAgentId,
+        agentMeta: node.agentMeta,
+        records: descendantSettled.records,
+        lastTurnReason: descendantSettled.lastTurnReason,
+        wasOpen: descendantSettled.wasOpen,
+      });
+    }
     const sessionCwd = sourceContext?.cwd ?? indexSummary?.cwd ?? sourceMeta?.cwd ?? this.workspaceContext.cwd;
     const sourceSessionDir = sourceContext?.sessionDir ?? sessionDirOf(this.bootstrap.homeDir, this.handlerScope, sourceId);
     const ephemeralSessionDir = join(
@@ -1550,10 +1774,12 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     const ownRoots = roots !== undefined && await this.directoryExists(roots.workDir) ? roots : undefined;
     return {
       sourceSessionId: sourceId,
+      private: sourceMeta?.private,
       agentId: opts.agentId,
       agentMeta,
       records: settled.records,
       lastTurnReason: settled.lastTurnReason,
+      descendants,
       sourceSessionScope: sourceContext?.scope() ?? sessionScopeOf(this.handlerScope, sourceId),
       sourceSessionDir,
       sourceMediaDirs,
@@ -1566,8 +1792,8 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
 
   /**
    * Target half of a subagent promotion: writes the retargeted journal as the new session's `main`,
-   * copies the agent's blobs, spilled tool results and referenced session media, then binds a main
-   * agent with no delegator so it runs with the full main-agent tool set and reports to no one.
+   * copies the agent's and its descendants' blobs, spilled tool results, tasks and referenced session
+   * media, then binds a main agent with no delegator while registering settled descendant subagents.
    */
   async materializePromotion(source: PromotionSource, opts: PromoteAgentOptions): Promise<ISessionScopeHandle> {
     const targetId = opts.newSessionId ?? createSessionId();
@@ -1583,49 +1809,126 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     const targetSessionDir = sessionDirOf(this.bootstrap.homeDir, this.handlerScope, targetId);
     let target: ISessionScopeHandle | undefined;
     try {
+      const descendants = source.descendants ?? [];
+      const descendantIdSet = new Set(descendants.map((item) => item.agentId));
       const sourceAgentDir = join(source.sourceSessionDir, 'agents', source.agentId);
+      const sourceMainHome = source.agentMeta.homedir ?? sourceAgentDir;
       const targetAgentDir = join(targetSessionDir, 'agents', MAIN_AGENT_ID);
-      for (const name of ['blobs', 'tool-results']) {
-        let children: readonly HostDirEntry[];
-        try {
-          children = await this.hostFs.readdir(join(sourceAgentDir, name));
-        } catch (error) {
-          if (isMissingFileError(error)) continue;
-          throw error;
-        }
-        await this.hostFs.mkdir(join(targetAgentDir, name), { recursive: true });
-        await this.copySessionDirEntries(join(sourceAgentDir, name), join(targetAgentDir, name), children, `agents/${MAIN_AGENT_ID}/${name}`);
-      }
-      await this.copyPromotedTaskOutputs(sourceAgentDir, targetAgentDir);
-      const retargeted = retargetPromotedRecords(
-        filterPromotedRecords(source.records),
+      const targetMediaDir = join(targetSessionDir, SESSION_MEDIA_DIR);
+      const descendantPathMappings = descendants.map((item) => [
+        item.agentMeta.homedir ?? join(source.sourceSessionDir, 'agents', item.agentId),
+        join(targetSessionDir, 'agents', item.agentId),
+      ] as const);
+
+      await this.copyPromotedAgentDirs(sourceAgentDir, targetAgentDir, MAIN_AGENT_ID);
+      const settledMain = settlePromotedWireRecords(filterPromotedRecords(source.records), {
+        sourceRootAgentId: source.agentId,
+        targetAgentId: MAIN_AGENT_ID,
+        taskDocuments: await this.readPromotedTaskDocuments(sourceAgentDir, source.agentId, descendantIdSet),
+      });
+      await this.copyPromotedTaskOutputs(sourceAgentDir, targetAgentDir, settledMain.tasks);
+      const agentOutcomes = new Map(settledMain.agentOutcomes);
+      const retargetedMain = retargetPromotedRecords(
+        settledMain.records,
         source.agentId,
-        source.agentMeta.homedir ?? sourceAgentDir,
+        sourceMainHome,
         targetAgentDir,
         source.sourceMediaDirs,
-        join(targetSessionDir, SESSION_MEDIA_DIR),
+        targetMediaDir,
+        { extraPathMappings: descendantPathMappings },
       );
-      for (const blob of retargeted.foreignBlobs) {
-        const data = await this.storage.read(`${source.sourceSessionScope}/agents/${blob.agentId}/blobs`, blob.hash);
-        if (data === undefined) {
-          throw new Error2(ErrorCodes.FS_PATH_NOT_FOUND, `Shared blob "${blob.hash}" from agent "${blob.agentId}" is missing; the source thread was not changed.`, {
-            details: { sessionId: source.sourceSessionId, agentId: blob.agentId, hash: blob.hash },
-          });
-        }
-        await this.storage.write(`${targetScope}/agents/${MAIN_AGENT_ID}/blobs`, blob.hash, data, { atomic: true });
-      }
-      await this.copyPromotedMedia(source.sourceSessionScope, targetScope, retargeted.fileIds);
+      await this.copyPromotedForeignBlobs(
+        source.sourceSessionId,
+        source.sourceSessionScope,
+        targetScope,
+        MAIN_AGENT_ID,
+        retargetedMain.foreignBlobs,
+      );
+      const allFileIds = new Set<string>(retargetedMain.fileIds);
       await this.copyAgentWire({
         sourceHandle: undefined,
         sourceSessionId: source.sourceSessionId,
         agentId: MAIN_AGENT_ID,
         targetSessionId: targetId,
-        records: [...retargeted.records],
+        records: [...retargetedMain.records],
       });
+
+      const normalizedDescendants: { readonly agentId: string; readonly meta: AgentMeta; readonly records: readonly WireRecord[] }[] = [];
+      for (const descendant of descendants) {
+        const sourceDescDir = join(source.sourceSessionDir, 'agents', descendant.agentId);
+        const sourceDescHome = descendant.agentMeta.homedir ?? sourceDescDir;
+        const targetDescDir = join(targetSessionDir, 'agents', descendant.agentId);
+        await this.copyPromotedAgentDirs(sourceDescDir, targetDescDir, descendant.agentId);
+        const isUnsealedBranch = descendant.agentMeta.labels?.['branch'] === 'true' &&
+          (descendant.agentMeta.labels['branchSealed'] !== 'true' || descendant.wasOpen === true);
+        const fallbackTime = Math.max(
+          settledMain.settleTime,
+          descendant.agentMeta.createdAt ?? 0,
+          descendant.agentMeta.completedAt ?? 0,
+        );
+        const settledDesc = settlePromotedWireRecords(filterPromotedDescendantRecords(descendant.records), {
+          sourceRootAgentId: source.agentId,
+          targetAgentId: descendant.agentId,
+          isDescendant: true,
+          isUnsealedBranch,
+          fallbackTime,
+          taskDocuments: await this.readPromotedTaskDocuments(sourceDescDir, descendant.agentId, descendantIdSet),
+        });
+        await this.copyPromotedTaskOutputs(sourceDescDir, targetDescDir, settledDesc.tasks);
+        for (const [agentId, outcome] of settledDesc.agentOutcomes) {
+          if ((agentOutcomes.get(agentId)?.completedAt ?? 0) <= outcome.completedAt) agentOutcomes.set(agentId, outcome);
+        }
+        const extraPathMappings: (readonly [string, string])[] = [
+          [sourceMainHome, targetAgentDir],
+          ...descendantPathMappings.filter(([from]) => from !== sourceDescHome),
+        ];
+        const retargetedDesc = retargetPromotedRecords(
+          settledDesc.records,
+          source.agentId,
+          sourceDescHome,
+          targetDescDir,
+          source.sourceMediaDirs,
+          targetMediaDir,
+          {
+            targetOwnerAgentId: descendant.agentId,
+            preservedAgentIds: descendantIdSet,
+            extraPathMappings,
+          },
+        );
+        await this.copyPromotedForeignBlobs(
+          source.sourceSessionId,
+          source.sourceSessionScope,
+          targetScope,
+          descendant.agentId,
+          retargetedDesc.foreignBlobs,
+        );
+        for (const fileId of retargetedDesc.fileIds) allFileIds.add(fileId);
+        await this.copyAgentWire({
+          sourceHandle: undefined,
+          sourceSessionId: source.sourceSessionId,
+          agentId: descendant.agentId,
+          targetSessionId: targetId,
+          records: [...retargetedDesc.records],
+        });
+        normalizedDescendants.push({
+          agentId: descendant.agentId,
+          meta: normalizePromotedDescendantMeta(descendant, {
+            sourceRootAgentId: source.agentId,
+            targetAgentHome: targetDescDir,
+            settleTime: settledDesc.settleTime,
+            outcome: agentOutcomes.get(descendant.agentId)?.taskId === descendant.agentMeta.taskId || descendant.agentMeta.taskId === undefined
+              ? agentOutcomes.get(descendant.agentId) : undefined,
+          }),
+          records: retargetedDesc.records,
+        });
+      }
+
+      await this.copyPromotedMedia(source.sourceSessionScope, targetScope, allFileIds);
 
       target = await this.materializeSession({
         sessionId: targetId,
         workDir: source.workDir,
+        private: opts.private ?? source.private,
         additionalDirs: source.additionalDirs,
       });
       const catalog = target.accessor.get(ISessionAgentProfileCatalog);
@@ -1641,6 +1944,10 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         copiedIdentity: true,
         binding: { profile: profile.name, model, thinking, strictThinking: opts.thinking !== undefined },
       });
+      const targetMeta = target.accessor.get(ISessionMetadata);
+      if (normalizedDescendants.length > 0) {
+        await Promise.all(normalizedDescendants.map((item) => targetMeta.registerAgent(item.agentId, item.meta)));
+      }
 
       const agentName = source.agentMeta.userLabel ?? source.agentMeta.displayName ?? sourceProfileName ?? source.agentId;
       const promotedFrom: SessionPromotedFrom = {
@@ -1651,14 +1958,18 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         promotedAt: Date.now(),
       };
       const inherited = withoutGoal(opts.metadata);
-      await target.accessor.get(ISessionMetadata).update({
+      await targetMeta.update({
         title: opts.title ?? agentName,
         titleKind: opts.title !== undefined ? 'custom' : 'generated',
         forkedFrom: source.sourceSessionId,
         promotedFrom,
         archived: false,
         lastTurnReason: source.lastTurnReason,
-        usage: aggregateSessionUsage(target),
+        usage: aggregateSessionUsage(
+          target,
+          normalizedDescendants.map((item) => item.records),
+          normalizedDescendants.map((item) => item.meta),
+        ),
         custom: { ...inherited, [PROMOTED_FROM_KEY]: promotedFrom },
       });
       await this.appendSessionIndexEntry(targetId, source.workDir);
@@ -1710,27 +2021,113 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     }
   }
 
-  private async copyPromotedTaskOutputs(sourceAgentDir: string, targetAgentDir: string): Promise<void> {
+  private async copyPromotedAgentDirs(sourceAgentDir: string, targetAgentDir: string, targetAgentId: string): Promise<void> {
+    for (const name of ['blobs', 'tool-results']) {
+      let children: readonly HostDirEntry[];
+      try {
+        children = await this.hostFs.readdir(join(sourceAgentDir, name));
+      } catch (error) {
+        if (isMissingFileError(error)) continue;
+        throw error;
+      }
+      await this.hostFs.mkdir(join(targetAgentDir, name), { recursive: true });
+      await this.copySessionDirEntries(
+        join(sourceAgentDir, name),
+        join(targetAgentDir, name),
+        children,
+        `agents/${targetAgentId}/${name}`,
+      );
+    }
+  }
+
+  private async copyPromotedForeignBlobs(
+    sourceSessionId: string,
+    sourceSessionScope: string,
+    targetScope: string,
+    targetAgentId: string,
+    foreignBlobs: readonly { readonly agentId: string; readonly hash: string }[],
+  ): Promise<void> {
+    for (const blob of foreignBlobs) {
+      const data = await this.storage.read(`${sourceSessionScope}/agents/${blob.agentId}/blobs`, blob.hash);
+      if (data === undefined) {
+        throw new Error2(
+          ErrorCodes.FS_PATH_NOT_FOUND,
+          `Shared blob "${blob.hash}" from agent "${blob.agentId}" is missing; the source thread was not changed.`,
+          { details: { sessionId: sourceSessionId, agentId: blob.agentId, hash: blob.hash } },
+        );
+      }
+      await this.storage.write(`${targetScope}/agents/${targetAgentId}/blobs`, blob.hash, data, { atomic: true });
+    }
+  }
+
+  private async readPromotedTaskDocuments(
+    sourceAgentDir: string,
+    ownerAgentId: string,
+    descendantIds: ReadonlySet<string>,
+  ): Promise<ReadonlyMap<string, PromotedTaskDocument>> {
+    const documents = new Map<string, PromotedTaskDocument>();
     const sourceTasks = join(sourceAgentDir, 'tasks');
     let tasks: readonly HostDirEntry[];
     try {
       tasks = await this.hostFs.readdir(sourceTasks);
     } catch (error) {
-      if (isMissingFileError(error)) return;
+      if (isMissingFileError(error)) return documents;
       throw error;
     }
     for (const task of tasks) {
-      if (!task.isDirectory) continue;
-      let output: Uint8Array;
+      if (!task.isFile || !task.name.endsWith('.json') || task.name.includes('.tmp')) continue;
+      const taskId = task.name.slice(0, -'.json'.length);
+      let rawBytes: Uint8Array;
       try {
-        output = await this.hostFs.readBytes(join(sourceTasks, task.name, 'output.log'));
+        rawBytes = await this.hostFs.readBytes(join(sourceTasks, task.name));
       } catch (error) {
         if (isMissingFileError(error)) continue;
         throw error;
       }
-      const targetTask = join(targetAgentDir, 'tasks', task.name);
-      await this.hostFs.mkdir(targetTask, { recursive: true });
-      await this.hostFs.writeBytes(join(targetTask, 'output.log'), output);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(new TextDecoder().decode(rawBytes));
+      } catch {
+        continue;
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const info = parsed as Record<string, unknown>;
+      if (info['taskId'] !== taskId || (info['ownerAgentId'] !== undefined && info['ownerAgentId'] !== ownerAgentId)) continue;
+      if (info['kind'] === 'agent' && typeof info['agentId'] === 'string' && !descendantIds.has(info['agentId'])) continue;
+      let output: Uint8Array | undefined;
+      try {
+        output = await this.hostFs.readBytes(join(sourceTasks, taskId, 'output.log'));
+      } catch (error) {
+        if (!isMissingFileError(error)) throw error;
+      }
+      documents.set(taskId, { info, output });
+    }
+    return documents;
+  }
+
+  private async copyPromotedTaskOutputs(
+    sourceAgentDir: string,
+    targetAgentDir: string,
+    tasks: ReadonlyMap<string, PromotedTaskDocument>,
+  ): Promise<void> {
+    if (tasks.size === 0) return;
+    const targetTasksDir = join(targetAgentDir, 'tasks');
+    await this.hostFs.mkdir(targetTasksDir, { recursive: true });
+    for (const [taskId, task] of tasks) {
+      await this.hostFs.writeBytes(join(targetTasksDir, `${taskId}.json`), new TextEncoder().encode(JSON.stringify(task.info)));
+      let output = task.output;
+      if (output === undefined) {
+        try {
+          output = await this.hostFs.readBytes(join(sourceAgentDir, 'tasks', taskId, 'output.log'));
+        } catch (error) {
+          if (!isMissingFileError(error)) throw error;
+        }
+      }
+      if (output !== undefined) {
+        const targetTask = join(targetTasksDir, taskId);
+        await this.hostFs.mkdir(targetTask, { recursive: true });
+        await this.hostFs.writeBytes(join(targetTask, 'output.log'), output);
+      }
     }
   }
 
@@ -1831,8 +2228,15 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     retainedAgentIds: readonly string[],
   ): Promise<void> {
     const retained = new Set(retainedAgentIds);
+    const knownAgentDirs = new Set(agentIds);
+    try {
+      const copiedEntries = await this.hostFs.readdir(join(targetSessionDir, 'agents'));
+      for (const entry of copiedEntries) knownAgentDirs.add(entry.name);
+    } catch (error) {
+      if (!isMissingFileError(error)) throw error;
+    }
     const removals: Promise<void>[] = [];
-    for (const agentId of agentIds) {
+    for (const agentId of knownAgentDirs) {
       if (retained.has(agentId)) continue;
       removals.push(this.hostFs.remove(join(targetSessionDir, 'agents', agentId)));
     }
@@ -1941,4 +2345,148 @@ function withoutGoal(value: Record<string, unknown> | undefined): Record<string,
   if (value === undefined) return {};
   const { goal: _drop, ...rest } = value as { goal?: unknown; [key: string]: unknown };
   return rest;
+}
+
+function hasActiveTurnOnSession(
+  sourceHandle: ISessionScopeHandle | undefined,
+  externalMaterialOnly: boolean,
+): boolean {
+  if (sourceHandle === undefined) return false;
+  for (const agent of sourceHandle.accessor.get(IAgentLifecycleService).list()) {
+    if (externalMaterialOnly && agent.id !== MAIN_AGENT_ID) continue;
+    if (agent.accessor.get(IAgentActivityView).state().turn !== undefined) return true;
+  }
+  return false;
+}
+
+function hasUnsettledTaskDocuments(docs: ReadonlyMap<string, PromotedTaskDocument>): boolean {
+  for (const doc of docs.values()) {
+    const status = doc.info['status'];
+    if (typeof status === 'string' && !TERMINAL_STATUSES.has(status as AgentTaskStatus)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnsettledForkRecords(
+  recordsByAgent: ReadonlyMap<string, readonly WireRecord[]>,
+  throughUserMessage: boolean,
+): boolean {
+  for (const [agentId, records] of recordsByAgent) {
+    const openTaskIds = new Set<string>();
+    const openSubagents = new Set<string>();
+    const openInteractions = new Set<string>();
+    const openPrompts = new Set<string>();
+    const openModelSwitches = new Set<string>();
+    let lastTurnEnded = -1;
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index]!;
+      if (record.type === 'turn.ended') lastTurnEnded = index;
+      if (record.type === 'task.started') {
+        const info = record['info'];
+        const taskId = info !== null && typeof info === 'object' ? (info as Record<string, unknown>)['taskId'] : undefined;
+        if (typeof taskId === 'string') openTaskIds.add(taskId);
+      } else if (record.type === 'task.terminated') {
+        const info = record['info'];
+        const taskId = info !== null && typeof info === 'object'
+          ? (info as Record<string, unknown>)['taskId']
+          : record['taskId'];
+        if (typeof taskId === 'string') openTaskIds.delete(taskId);
+      } else if (record.type === 'subagent.spawned' || record.type === 'subagent.started' || record.type === 'subagent.suspended') {
+        const key = typeof record['taskId'] === 'string' ? record['taskId'] : record['subagentId'];
+        if (typeof key === 'string') openSubagents.add(key);
+      } else if (record.type === 'subagent.completed' || record.type === 'subagent.failed') {
+        const taskId = record['taskId'];
+        const subagentId = record['subagentId'];
+        if (typeof taskId === 'string') openSubagents.delete(taskId);
+        if (typeof subagentId === 'string') openSubagents.delete(subagentId);
+      } else if (record.type === 'interaction.request') {
+        const id = record['id'];
+        if (typeof id === 'string') openInteractions.add(id);
+      } else if (record.type === 'interaction.resolved') {
+        const id = record['id'];
+        if (typeof id === 'string') openInteractions.delete(id);
+      } else if (record.type.startsWith('permission.approval.')) {
+        return true;
+      } else if (record.type === 'prompt.enqueued' || record.type === 'prompt.submitted') {
+        const id = typeof record['id'] === 'string' ? record['id'] : record['promptId'];
+        if (typeof id === 'string') openPrompts.add(id);
+        else return true;
+      } else if (record.type === 'prompt.completed' || record.type === 'prompt.aborted' || record.type === 'prompt.outcome_committed') {
+        const id = typeof record['id'] === 'string' ? record['id'] : record['promptId'];
+        if (typeof id === 'string') openPrompts.delete(id);
+      } else if (record.type === 'prompt.model_switch_queued') {
+        const id = record['id'];
+        if (typeof id === 'string') openModelSwitches.add(id);
+        else return true;
+      } else if (record.type === 'prompt.model_switch_status') {
+        const id = record['id'];
+        const status = record['status'];
+        if (typeof id === 'string' && (status === 'completed' || status === 'cancelled' || status === 'failed')) {
+          openModelSwitches.delete(id);
+        }
+      }
+    }
+    if (
+      openTaskIds.size > 0 ||
+      openSubagents.size > 0 ||
+      openInteractions.size > 0 ||
+      openPrompts.size > 0 ||
+      openModelSwitches.size > 0
+    ) {
+      return true;
+    }
+    const inspectEnd = agentId === MAIN_AGENT_ID && throughUserMessage ? records.length - 1 : records.length;
+    let openAfterEnded = false;
+    for (let index = Math.max(0, lastTurnEnded + 1); index < inspectEnd; index += 1) {
+      const record = records[index]!;
+      if (
+        record.type === 'branch.base' ||
+        record.type === 'context.clear' ||
+        (record.type === 'agent.branch_sealed' && record['sealed'] === true)
+      ) {
+        openAfterEnded = false;
+        continue;
+      }
+      if (
+        record.type === 'turn.prompt' ||
+        record.type === 'turn.steer' ||
+        record.type === 'turn.started' ||
+        record.type === 'turn.step.retrying' ||
+        record.type === 'turn.step.interrupted' ||
+        record.type === 'context.append_loop_event' ||
+        record.type.startsWith('prompt.')
+      ) {
+        openAfterEnded = true;
+      }
+    }
+    if (openAfterEnded) return true;
+  }
+  return false;
+}
+
+function detachForkExecutorSessionRefs(
+  records: readonly WireRecord[],
+  isAcp: (executorId: string) => boolean,
+  throughUserMessage: boolean,
+): readonly WireRecord[] {
+  const acpPrepared = externalAcpForkRecords(records, isAcp, throughUserMessage);
+  return acpPrepared.map((record) => {
+    if (record.type !== 'executor.session.updated') return record;
+    if (typeof record['executorId'] === 'string' && isAcp(record['executorId'])) return record;
+    return {
+      ...record,
+      sessionRef: { executorId: record['executorId'], version: 1, ref: { copiedIdentity: true } },
+      profileDeliveredSessionId: undefined,
+      lastCumulativeUsage: undefined,
+    };
+  });
+}
+
+function filterSettledForkRecords(records: readonly WireRecord[]): readonly WireRecord[] {
+  return records.flatMap((record) => {
+    if (record.type === 'cron.fired') return [record];
+    return filterPromotedDescendantRecords([record]);
+  });
 }

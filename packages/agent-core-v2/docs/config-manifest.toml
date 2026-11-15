@@ -534,7 +534,7 @@ workspaces = {  }
 # [memory.advisor]
   # mode: "off" | "rank" | "select" (default: "rank")
   # selector: object
-    # protocol: "chat_json" | "system_one" | "pair_score"
+    # protocol: "chat_json" | "system_one" | "pair_score" | "openai_decisions"
     # model: string
     # endpoint: string
   # source: object | object
@@ -679,6 +679,7 @@ merge_all_available_skills = true
       # lineage: object
         # format: "codex" | "claude_code" | "grok_build" | "opencode" | "kimi_code" | "none"
         # session_scope: "shared_session" | "agent_session" | "none"
+        # branch_session_scope: "follow_session_scope" | "shared_session" | "agent_session"
         # thread_identity: "agent" | "none"
         # parent_thread: "immediate_agent" | "none"
         # subagent_marker: "enabled" | "none"
@@ -848,6 +849,16 @@ enter_approval_timeout_ms = 60000
   # enabled: boolean
   # base_url: string
   # decision_endpoint: string
+  # decision: object
+    # system_one: object
+      # model: string
+      # endpoint: string
+    # pair_score: object
+      # model: string
+      # endpoint: string
+    # openai_decisions: object
+      # model: string
+      # endpoint: string
   # custom_headers: record<string, string>
   # default_model: string
   # defaults: object
@@ -863,6 +874,7 @@ enter_approval_timeout_ms = 60000
       # lineage: object
         # format: "codex" | "claude_code" | "grok_build" | "opencode" | "kimi_code" | "none"
         # session_scope: "shared_session" | "agent_session" | "none"
+        # branch_session_scope: "follow_session_scope" | "shared_session" | "agent_session"
         # thread_identity: "agent" | "none"
         # parent_thread: "immediate_agent" | "none"
         # subagent_marker: "enabled" | "none"
@@ -959,6 +971,7 @@ rules = []
   # lineage: object
     # format: "codex" | "claude_code" | "grok_build" | "opencode" | "kimi_code" | "none"
     # session_scope: "shared_session" | "agent_session" | "none"
+    # branch_session_scope: "follow_session_scope" | "shared_session" | "agent_session"
     # thread_identity: "agent" | "none"
     # parent_thread: "immediate_agent" | "none"
     # subagent_marker: "enabled" | "none"

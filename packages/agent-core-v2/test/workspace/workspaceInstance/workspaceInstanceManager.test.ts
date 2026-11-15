@@ -141,6 +141,7 @@ function manager(
     _serviceBrand: undefined,
     list: async () => values,
     get: vi.fn(async (id: string) => byId.get(id)),
+    findRegisteredById: async (id: string) => byId.get(id),
     findRegisteredByRoot: async (root: string) => values.find((entry) => entry.root === root),
     createOrTouch: vi.fn(async (root: string) => {
       const value = values.find((entry) => entry.root === root);
@@ -166,6 +167,7 @@ function manager(
     indexMirror: undefined,
     retainedUsage: {
       _serviceBrand: undefined,
+      privateSessions: async () => [],
       recordOperation: async () => {},
       readOperationSummary: async () => ({ complete: true }),
       retainDeletedSession: async () => { throw new Error('retained usage is not used'); },

@@ -126,6 +126,11 @@ describe('sessionSchema', () => {
     const parsed = sessionSchema.parse(fullSession);
     expect(parsed.last_prompt).toBeUndefined();
   });
+
+  it('accepts the optional private flag', () => {
+    expect(sessionSchema.parse({ ...fullSession, private: true }).private).toBe(true);
+    expect(sessionSchema.parse(fullSession).private).toBeUndefined();
+  });
 });
 
 describe('sessionCreateSchema', () => {
@@ -176,6 +181,10 @@ describe('sessionCreateSchema', () => {
       model: 'moonshot-v1-128k',
       profile: 'reviewer',
     });
+  });
+
+  it('accepts the optional private flag', () => {
+    expect(sessionCreateSchema.parse({ private: true }).private).toBe(true);
   });
 
   it('accepts an entirely empty body (route layer rejects when neither workspace_id nor metadata.cwd is present)', () => {
@@ -298,6 +307,10 @@ describe('sessionUpdateSchema', () => {
   it('parses an empty update (no-op)', () => {
     expect(sessionUpdateSchema.parse({})).toEqual({});
   });
+
+  it('accepts the optional private flag', () => {
+    expect(sessionUpdateSchema.parse({ private: true })).toEqual({ private: true });
+  });
 });
 
 describe('sessionForkSchema', () => {
@@ -306,13 +319,16 @@ describe('sessionForkSchema', () => {
     expect(sessionForkSchema.parse({ title: 'copy' })).toEqual({ title: 'copy' });
   });
 
-  it('requires through_message_id and expected_cursor as a pair', () => {
+  it('accepts through_message_id with or without expected_cursor', () => {
     const pair = {
       through_message_id: 'msg_1',
       expected_cursor: { seq: 4, epoch: 'ep_test' },
     };
     expect(sessionForkSchema.parse(pair)).toEqual(pair);
-    expect(sessionForkSchema.safeParse({ through_message_id: 'msg_1' }).success).toBe(false);
-    expect(sessionForkSchema.safeParse({ expected_cursor: pair.expected_cursor }).success).toBe(false);
+    expect(sessionForkSchema.parse({ through_message_id: 'msg_1' })).toEqual({ through_message_id: 'msg_1' });
+    expect(sessionForkSchema.parse({ through_message_id: 'msg_1', seed: 'fresh' })).toEqual({
+      through_message_id: 'msg_1',
+      seed: 'fresh',
+    });
   });
 });

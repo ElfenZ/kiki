@@ -40,6 +40,7 @@ import { drainSessionMetadataWrites, SessionMetadata, trackSessionMetadataWork }
 import { ISessionStateService } from '#/session/state/sessionState';
 import { SessionStateService } from '#/session/state/sessionStateService';
 import { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
+import { IUsageFactStore } from '#/app/usageFacts/usageFactStore';
 import { ISessionIndex, ISessionIndexMirror } from '#/app/sessionIndex/sessionIndex';
 import { ILogService } from '#/_base/log/log';
 import { stubLog } from '../../_base/log/stubs';
@@ -126,6 +127,10 @@ function fixture(terminalService?: ISessionTerminalService, agentAccessor?: Serv
     },
   };
   const sessionAccessor = accessor([
+    [ISessionContext, makeSessionContext({
+      sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/session-1',
+      sessionScope: 'sessions/workspace-1/session-1', cwd: '/workspace',
+    })],
     [
       ISessionActivityView,
       { state: () => activity },
@@ -139,7 +144,14 @@ function fixture(terminalService?: ISessionTerminalService, agentAccessor?: Serv
       },
     }],
     [ISessionTerminalService, terminalService ?? { countLiveTerminals: () => terminals.live }],
-    [ISessionMetadata, { drain: () => metadata.gate, read: async () => ({ agents: {} }), usage: () => undefined, update: async () => {}, setArchived: async () => {} }],
+    [ISessionMetadata, {
+      drain: () => metadata.gate,
+      read: async () => ({ agents: {} }),
+      snapshot: () => ({ id: 'session-1', createdAt: 0, updatedAt: 0, archived: false }),
+      usage: () => undefined,
+      update: async () => {},
+      setArchived: async () => {},
+    }],
   ]);
   const handle = {
     id: 'session-1',
@@ -389,6 +401,11 @@ describe('SessionLifecycleService factory ownership', () => {
         get: async () => undefined, set: async () => { throw failure; }, update: async () => undefined,
         delete: async () => {}, list: async () => [], watch: () => Event.None as Event<void>, acquire: () => ({ dispose: () => {} }),
       });
+      collection.set(ISessionContext, makeSessionContext({
+        sessionId: 'failed-initial-write', workspaceId: 'workspace-1', sessionDir: '/home/failed-initial-write',
+        sessionScope: 'sessions/workspace-1/failed-initial-write', cwd: '/workspace',
+      }));
+      collection.set(IUsageFactStore, { _serviceBrand: undefined, setSessionPrivacy: async () => {} } as unknown as IUsageFactStore);
       for (const entry of getScopedServiceDescriptors('session')) {
         if (collection.get(entry.id) !== undefined) continue;
         collection.set(entry.id, { ready: Promise.resolve(), list: () => [],
@@ -449,11 +466,19 @@ describe('SessionLifecycleService factory ownership', () => {
       const childSpy = vi.spyOn(parent, 'createChild').mockImplementation((collection, store) => {
         for (const entry of getScopedServiceDescriptors('session')) {
           if (collection.get(entry.id) !== undefined) continue;
+          if (entry.id === ISessionContext) {
+            collection.set(entry.id, makeSessionContext({
+              sessionId: 'factory-session', workspaceId: 'workspace-1', sessionDir: '/home/factory-session',
+              sessionScope: 'sessions/workspace-1/factory-session', cwd: '/workspace',
+            }));
+            continue;
+          }
           collection.set(entry.id, {
             get ready() {
               return entry.id === ISessionMetadata && (phase === 'materialization-error' || phase === 'rollback')
                 ? Promise.reject(failure) : Promise.resolve();
             },
+            snapshot: () => ({ id: 'factory-session', createdAt: 0, updatedAt: 0, archived: false }),
             usage: () => undefined,
             drain: async () => {},
             update: async () => {},
@@ -1516,6 +1541,490 @@ describe('SessionLifecycleService fork cron ownership', () => {
   });
 });
 
+describe('SessionLifecycleService active-turn fork', () => {
+  it('forks a session with active main and subagent turns at settled boundaries without repairing live journals', async () => {
+    const fx = fixture();
+    const mainRecords = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 1 },
+      { type: 'profile.bind', profile: 'agent', time: 2 },
+      { type: 'tools.set_active_tools', tools: ['Read'], time: 3 },
+      { type: 'turn.prompt', turnId: 1, origin: { kind: 'user' }, time: 4 },
+      {
+        type: 'context.append_message',
+        time: 5,
+        message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'First turn' }], toolCalls: [], origin: { kind: 'user' } },
+      },
+      {
+        type: 'context.append_message',
+        time: 6,
+        message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'First reply' }], toolCalls: [] },
+      },
+      { type: 'turn.ended', turnId: 1, reason: 'completed', time: 7 },
+      { type: 'prompt.submitted', id: 'p2', time: 8 },
+      { type: 'turn.prompt', turnId: 2, origin: { kind: 'user' }, time: 9 },
+      {
+        type: 'context.append_message',
+        time: 10,
+        message: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Active turn' }], toolCalls: [], origin: { kind: 'user' } },
+      },
+      { type: 'task.started', info: { taskId: 'task-sub', kind: 'agent', agentId: 'child-1', status: 'running' }, time: 11 },
+      { type: 'subagent.spawned', subagentId: 'child-1', taskId: 'task-sub', parentAgentId: 'main', time: 12 },
+      { type: 'context.append_loop_event', event: { type: 'step.begin', turnId: 2, stepIndex: 0 }, time: 13 },
+    ];
+    const childRecords = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 11 },
+      { type: 'profile.bind', profile: 'worker', time: 12 },
+      { type: 'turn.prompt', turnId: 1, origin: { kind: 'user' }, time: 13 },
+      { type: 'context.append_loop_event', event: { type: 'step.begin', turnId: 1, stepIndex: 0 }, time: 14 },
+    ];
+    const rewrite = vi.fn();
+    const registerAgent = vi.fn(async () => {});
+    const update = vi.fn(async () => {});
+    const createAgent = vi.fn(async () => {});
+    const remove = vi.fn(async () => {});
+    const target = {
+      id: 'active-fork',
+      dispose: vi.fn(),
+      accessor: accessor([
+        [ISessionContext, { sessionId: 'active-fork' }],
+        [ISessionMetadata, { drain: async () => {}, registerAgent, update }],
+        [IAgentLifecycleService, { list: () => [], create: createAgent }],
+      ]),
+    } as unknown as ISessionScopeHandle;
+    const liveMain = {
+      id: 'main',
+      accessor: accessor([
+        [IAgentActivityView, { state: () => ({ turn: { id: 2 } }) }],
+        [IEventDispatcher, { flush: async () => {} }],
+      ]),
+    } as unknown as IAgentScopeHandle;
+    const liveChild = {
+      id: 'child-1',
+      accessor: accessor([
+        [IAgentActivityView, { state: () => ({ turn: { id: 1 } }) }],
+        [IEventDispatcher, { flush: async () => {} }],
+      ]),
+    } as unknown as IAgentScopeHandle;
+    const source = {
+      ...fx.handle,
+      accessor: accessor([
+        [ISessionMetadata, {
+          drain: async () => {},
+          read: async () => ({
+            title: 'Running source',
+            lastPrompt: 'Active turn',
+            lastTurnReason: 'completed',
+            agents: {
+              main: { type: 'main' },
+              'child-1': {
+                type: 'sub',
+                parentAgentId: 'main',
+                delegator: { kind: 'agent', agentId: 'main' },
+                taskId: 'task-sub',
+                labels: { parentAgentId: 'main', profileName: 'worker' },
+              },
+            },
+          }),
+        }],
+        [IAgentLifecycleService, {
+          list: () => [liveMain, liveChild],
+          get: (id: string) => (id === 'main' ? liveMain : id === 'child-1' ? liveChild : undefined),
+        }],
+        [ISessionContext, makeSessionContext({
+          sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/workspace-1/session-1',
+          sessionScope: 'workspace-1/session-1', cwd: '/workspace',
+        })],
+      ]),
+    };
+    const internals = fx.service as unknown as {
+      sessions: Map<string, ISessionScopeHandle>;
+      materializeSession(opts: { sessionId: string; workDir: string }): Promise<ISessionScopeHandle>;
+      announceCreated(event: unknown): Promise<void>;
+    };
+    internals.sessions.set('session-1', source);
+    const materialize = vi.spyOn(internals, 'materializeSession').mockResolvedValue(target);
+    const announce = vi.spyOn(internals, 'announceCreated').mockResolvedValue();
+    Object.assign(fx.service, {
+      hostFs: {
+        readdir: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        readBytes: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        writeBytes: async () => {},
+        mkdir: async () => {},
+        remove,
+        stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      },
+      appendLogStore: {
+        append: vi.fn(),
+        flush: async () => {},
+        read: async function* (scope: string, _key: string, opts?: { onTruncate?: (info: { byteOffset: number; droppedBytes: number }) => void }) {
+          opts?.onTruncate?.({ byteOffset: 64, droppedBytes: 12 });
+          if (scope.endsWith('/agents/main')) yield* mainRecords;
+          else yield* childRecords;
+        },
+        rewrite,
+      },
+    });
+    try {
+      const forked = await fx.service.fork({
+        sourceSessionId: 'session-1',
+        newSessionId: target.id,
+      });
+      expect(forked).toBe(target);
+      expect(rewrite).toHaveBeenCalledTimes(2);
+      expect(rewrite.mock.calls.every(([scope]) => String(scope).includes(target.id))).toBe(true);
+      const forkedMain = rewrite.mock.calls.find(([scope]) => String(scope).endsWith('/agents/main'))![2] as Array<Record<string, unknown>>;
+      expect(forkedMain.some((record) => record['type'] === 'profile.bind')).toBe(true);
+      expect(forkedMain.some((record) => record['type'] === 'tools.set_active_tools')).toBe(true);
+      expect(forkedMain.some((record) => String(record['type']).startsWith('prompt.'))).toBe(false);
+      expect(forkedMain.some((record) => record['type'] === 'context.append_loop_event')).toBe(false);
+      expect(forkedMain.some((record) => record['type'] === 'turn.ended' && record['turnId'] === 2 && record['reason'] === 'cancelled')).toBe(true);
+      expect(forkedMain.some((record) => record['type'] === 'task.terminated')).toBe(true);
+      expect(forkedMain.some((record) => record['type'] === 'subagent.failed' && record['subagentId'] === 'child-1')).toBe(true);
+      expect(forkedMain.at(-1)?.['type']).toBe('forked');
+      expect(registerAgent).toHaveBeenCalledWith('child-1', expect.objectContaining({
+        status: 'cancelled',
+        parentAgentId: 'main',
+      }));
+      expect(update).toHaveBeenCalledWith(expect.objectContaining({
+        forkedFrom: 'session-1',
+        lastTurnReason: 'cancelled',
+      }));
+      expect(remove).toHaveBeenCalled();
+    } finally {
+      materialize.mockRestore();
+      announce.mockRestore();
+      await fx.service.dispose();
+    }
+  });
+
+  it('preserves open-tail user boundary when forking throughUserMessage while a later turn is active', async () => {
+    const fx = fixture();
+    const mainRecords = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 1 },
+      { type: 'turn.prompt', turnId: 1, origin: { kind: 'user' }, time: 2 },
+      {
+        type: 'context.append_message',
+        time: 3,
+        message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'Turn one user' }], toolCalls: [], origin: { kind: 'user' } },
+      },
+      {
+        type: 'context.append_message',
+        time: 4,
+        message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'Turn one reply' }], toolCalls: [] },
+      },
+      { type: 'turn.ended', turnId: 1, reason: 'completed', time: 5 },
+      { type: 'turn.prompt', turnId: 2, origin: { kind: 'user' }, time: 6 },
+      {
+        type: 'context.append_message',
+        time: 7,
+        message: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Turn two running' }], toolCalls: [], origin: { kind: 'user' } },
+      },
+    ];
+    const rewrite = vi.fn();
+    const update = vi.fn(async () => {});
+    const target = {
+      id: 'open-tail-fork',
+      dispose: vi.fn(),
+      accessor: accessor([
+        [ISessionContext, { sessionId: 'open-tail-fork' }],
+        [ISessionMetadata, { drain: async () => {}, registerAgent: async () => {}, update }],
+        [IAgentLifecycleService, { list: () => [], create: async () => {} }],
+      ]),
+    } as unknown as ISessionScopeHandle;
+    const liveMain = {
+      id: 'main',
+      accessor: accessor([
+        [IAgentActivityView, { state: () => ({ turn: { id: 2 } }) }],
+        [IEventDispatcher, { flush: async () => {} }],
+      ]),
+    } as unknown as IAgentScopeHandle;
+    const source = {
+      ...fx.handle,
+      accessor: accessor([
+        [ISessionMetadata, {
+          drain: async () => {},
+          read: async () => ({ title: 'Source', agents: { main: { type: 'main' } } }),
+        }],
+        [IAgentLifecycleService, { list: () => [liveMain], get: () => liveMain }],
+        [ISessionContext, makeSessionContext({
+          sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/workspace-1/session-1',
+          sessionScope: 'workspace-1/session-1', cwd: '/workspace',
+        })],
+      ]),
+    };
+    const internals = fx.service as unknown as {
+      sessions: Map<string, ISessionScopeHandle>;
+      materializeSession(opts: { sessionId: string; workDir: string }): Promise<ISessionScopeHandle>;
+      announceCreated(event: unknown): Promise<void>;
+    };
+    internals.sessions.set('session-1', source);
+    const materialize = vi.spyOn(internals, 'materializeSession').mockResolvedValue(target);
+    const announce = vi.spyOn(internals, 'announceCreated').mockResolvedValue();
+    Object.assign(fx.service, {
+      appendLogStore: { append: vi.fn(), flush: async () => {}, read: async function* () { yield* mainRecords; }, rewrite },
+    });
+    try {
+      await fx.service.fork({
+        sourceSessionId: 'session-1',
+        newSessionId: target.id,
+        turnIndex: 0,
+        throughUserMessage: true,
+      });
+      const copied = rewrite.mock.calls[0]![2] as Array<Record<string, unknown>>;
+      expect(copied.some((record) => record['type'] === 'turn.ended')).toBe(false);
+      expect(copied.some((record) => record['type'] === 'context.append_message' && (record['message'] as { id?: string })?.id === 'u1')).toBe(true);
+      expect(copied.some((record) => record['type'] === 'context.append_message' && (record['message'] as { id?: string })?.id === 'a1')).toBe(false);
+    } finally {
+      materialize.mockRestore();
+      announce.mockRestore();
+      await fx.service.dispose();
+    }
+  });
+
+  it('normalizes and isolates a live session that transitions from idle to running mid-fork during metadata.drain()', async () => {
+    const fx = fixture();
+    const mainRecords: Array<Record<string, unknown>> = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 1 },
+      { type: 'profile.bind', profile: 'agent', time: 2 },
+      {
+        type: 'executor.session.updated',
+        executorId: 'codex',
+        descriptorRevision: 'r1',
+        sessionEpoch: 1,
+        sessionRef: { executorId: 'codex', version: 1, ref: { threadId: 'live-thread-9' } },
+        time: 3,
+      },
+      {
+        type: 'cron.fired',
+        origin: { kind: 'cron_job', jobId: 'job-1', cron: '0 9 * * *', recurring: true, coalescedCount: 1, stale: false },
+        prompt: 'Scheduled check',
+        time: 4,
+      },
+      { type: 'turn.prompt', turnId: 1, origin: { kind: 'user' }, time: 5 },
+      {
+        type: 'context.append_message',
+        time: 6,
+        message: { id: 'u1', role: 'user', content: [{ type: 'text', text: 'First turn' }], toolCalls: [], origin: { kind: 'user' } },
+      },
+      {
+        type: 'context.append_message',
+        time: 7,
+        message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'First reply' }], toolCalls: [] },
+      },
+      { type: 'turn.ended', turnId: 1, reason: 'completed', time: 8 },
+    ];
+    let currentTurn: { id: number } | undefined;
+    const rewrite = vi.fn();
+    const update = vi.fn(async () => {});
+    const remove = vi.fn(async () => {});
+    const target = {
+      id: 'mid-fork',
+      dispose: vi.fn(),
+      accessor: accessor([
+        [ISessionContext, { sessionId: 'mid-fork' }],
+        [ISessionMetadata, { drain: async () => {}, registerAgent: async () => {}, update }],
+        [IAgentLifecycleService, { list: () => [], create: async () => {} }],
+      ]),
+    } as unknown as ISessionScopeHandle;
+    const liveMain = {
+      id: 'main',
+      accessor: accessor([
+        [IAgentActivityView, { state: () => ({ turn: currentTurn }) }],
+        [IEventDispatcher, { flush: async () => {} }],
+      ]),
+    } as unknown as IAgentScopeHandle;
+    const source = {
+      ...fx.handle,
+      accessor: accessor([
+        [ISessionMetadata, {
+          drain: async () => {
+            currentTurn = { id: 2 };
+            mainRecords.push(
+              { type: 'prompt.submitted', id: 'p-mid', time: 9 },
+              { type: 'turn.prompt', turnId: 2, origin: { kind: 'user' }, time: 10 },
+              {
+                type: 'context.append_message',
+                time: 11,
+                message: { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Mid-fork turn' }], toolCalls: [], origin: { kind: 'user' } },
+              },
+              { type: 'task.started', info: { taskId: 'bash-mid-1', kind: 'process', status: 'running', startedAt: 12 }, time: 12 },
+              { type: 'context.append_loop_event', event: { type: 'step.begin', turnId: 2, stepIndex: 0 }, time: 13 },
+            );
+          },
+          read: async () => ({
+            title: 'Idle at entry',
+            lastPrompt: 'Mid-fork turn',
+            lastTurnReason: 'completed',
+            agents: { main: { type: 'main' } },
+          }),
+        }],
+        [IAgentLifecycleService, { list: () => [liveMain], get: () => liveMain }],
+        [ISessionContext, makeSessionContext({
+          sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/workspace-1/session-1',
+          sessionScope: 'workspace-1/session-1', cwd: '/workspace',
+        })],
+      ]),
+    };
+    const internals = fx.service as unknown as {
+      sessions: Map<string, ISessionScopeHandle>;
+      materializeSession(opts: { sessionId: string; workDir: string }): Promise<ISessionScopeHandle>;
+      announceCreated(event: unknown): Promise<void>;
+    };
+    internals.sessions.set('session-1', source);
+    const materialize = vi.spyOn(internals, 'materializeSession').mockResolvedValue(target);
+    const announce = vi.spyOn(internals, 'announceCreated').mockResolvedValue();
+    Object.assign(fx.service, {
+      hostFs: {
+        readdir: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        mkdir: async () => {},
+        readBytes: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        writeBytes: async () => {},
+        remove,
+        stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      },
+      appendLogStore: {
+        append: vi.fn(),
+        flush: async () => {},
+        read: async function* (
+          _scope: string,
+          _key: string,
+          options?: { onTruncate?: (info: { lineNumber: number; reason: 'corrupted' | 'truncated' }) => void },
+        ) {
+          options?.onTruncate?.({ lineNumber: mainRecords.length, reason: 'truncated' });
+          yield* mainRecords;
+        },
+        rewrite,
+      },
+    });
+    try {
+      await fx.service.fork({ sourceSessionId: 'session-1', newSessionId: target.id });
+      expect(rewrite).toHaveBeenCalledTimes(1);
+      expect(rewrite.mock.calls[0]![0]).toBe('workspace-1/mid-fork/agents/main');
+      const copied = rewrite.mock.calls[0]![2] as Array<Record<string, unknown>>;
+      expect(copied.some((record) => record['type'] === 'cron.fired')).toBe(true);
+      expect(copied.some((record) => record['type'] === 'prompt.submitted')).toBe(false);
+      expect(copied.some((record) => record['type'] === 'context.append_loop_event')).toBe(false);
+      expect(copied.some((record) =>
+        record['type'] === 'context.append_message' && (record['message'] as { id?: string })?.id === 'a1',
+      )).toBe(true);
+      expect(copied.some((record) =>
+        record['type'] === 'turn.ended' && record['turnId'] === 2 && record['reason'] === 'cancelled',
+      )).toBe(true);
+      expect(copied.some((record) => {
+        if (record['type'] !== 'task.terminated') return false;
+        const info = record['info'] as Record<string, unknown> | undefined;
+        return info?.['taskId'] === 'bash-mid-1' && info['status'] === 'killed';
+      })).toBe(true);
+      expect(copied.find((record) => record['type'] === 'executor.session.updated')).toMatchObject({
+        sessionRef: { executorId: 'codex', version: 1, ref: { copiedIdentity: true } },
+      });
+      expect(JSON.stringify(copied)).not.toContain('live-thread-9');
+      expect(remove).toHaveBeenCalledWith('/home/workspace-1/mid-fork/agents/main/tasks');
+      expect(update).toHaveBeenCalledWith(expect.objectContaining({ lastTurnReason: 'cancelled' }));
+    } finally {
+      materialize.mockRestore();
+      announce.mockRestore();
+      await fx.service.dispose();
+    }
+  });
+
+  it('detaches non-ACP executor session identity even when a live source starts a turn during readPromotedTaskDocuments', async () => {
+    const fx = fixture();
+    const settledRecords: Array<Record<string, unknown>> = [
+      { type: 'metadata', protocol_version: '1.5', created_at: 1 },
+      {
+        type: 'executor.session.updated',
+        time: 2,
+        executorId: 'codex',
+        sessionRef: { executorId: 'codex', version: 1, ref: { threadId: 'live-thread-9' } },
+      },
+      { type: 'turn.started', turnId: 1, time: 3 },
+      { type: 'turn.ended', turnId: 1, reason: 'completed', time: 4 },
+    ];
+    let currentTurn: { id: number } | undefined;
+    const rewrite = vi.fn();
+    const update = vi.fn(async () => {});
+    const remove = vi.fn(async () => {});
+    const target = {
+      id: 'late-fork',
+      dispose: vi.fn(),
+      accessor: accessor([
+        [ISessionContext, { sessionId: 'late-fork' }],
+        [ISessionMetadata, { drain: async () => {}, registerAgent: async () => {}, update }],
+        [IAgentLifecycleService, { list: () => [], create: async () => {} }],
+      ]),
+    } as unknown as ISessionScopeHandle;
+    const liveMain = {
+      id: 'main',
+      accessor: accessor([
+        [IAgentActivityView, { state: () => ({ turn: currentTurn }) }],
+        [IEventDispatcher, { flush: async () => {} }],
+      ]),
+    } as unknown as IAgentScopeHandle;
+    const source = {
+      ...fx.handle,
+      accessor: accessor([
+        [ISessionMetadata, {
+          drain: async () => {},
+          read: async () => ({
+            title: 'Live Late Turn',
+            lastTurnReason: 'completed',
+            agents: { main: { type: 'main', executor: 'codex' } },
+          }),
+        }],
+        [IAgentLifecycleService, { list: () => [liveMain], get: () => liveMain }],
+        [ISessionContext, makeSessionContext({
+          sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/workspace-1/session-1',
+          sessionScope: 'workspace-1/session-1', cwd: '/workspace',
+        })],
+      ]),
+    };
+    const internals = fx.service as unknown as {
+      sessions: Map<string, ISessionScopeHandle>;
+      materializeSession(opts: { sessionId: string; workDir: string }): Promise<ISessionScopeHandle>;
+      announceCreated(event: unknown): Promise<void>;
+    };
+    internals.sessions.set('session-1', source);
+    const materialize = vi.spyOn(internals, 'materializeSession').mockResolvedValue(target);
+    const announce = vi.spyOn(internals, 'announceCreated').mockResolvedValue();
+    Object.assign(fx.service, {
+      hostFs: {
+        readdir: async (dir: string) => {
+          if (dir.endsWith('/agents/main/tasks')) {
+            currentTurn = { id: 2 };
+          }
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        },
+        mkdir: async () => {},
+        readBytes: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+        writeBytes: async () => {},
+        remove,
+        stat: async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }); },
+      },
+      appendLogStore: {
+        append: vi.fn(),
+        flush: async () => {},
+        read: async function* () {
+          yield* settledRecords;
+        },
+        rewrite,
+      },
+    });
+    try {
+      await fx.service.fork({ sourceSessionId: 'session-1', newSessionId: target.id });
+      const copied = rewrite.mock.calls[0]![2] as Array<Record<string, unknown>>;
+      expect(copied.find((record) => record['type'] === 'executor.session.updated')).toMatchObject({
+        sessionRef: { executorId: 'codex', version: 1, ref: { copiedIdentity: true } },
+      });
+      expect(JSON.stringify(copied)).not.toContain('live-thread-9');
+    } finally {
+      materialize.mockRestore();
+      announce.mockRestore();
+      await fx.service.dispose();
+    }
+  });
+});
+
 describe('SessionLifecycleService subagent promotion', () => {
   const hash = 'c'.repeat(64);
   const parentHash = 'd'.repeat(64);
@@ -1534,7 +2043,7 @@ describe('SessionLifecycleService subagent promotion', () => {
 
   function promotionFixture(meta: Record<string, AgentMeta>, sessionScope = 'workspace-1/session-1') {
     const fx = fixture();
-    const sourceRecords = [
+    const sourceRecords: Array<Record<string, unknown>> = [
       { type: 'metadata', protocol_version: '1.5', created_at: 1 },
       { type: 'profile.bind', profile: 'coder', time: 2 },
       { type: 'executor.session.updated', sessionRef: { ref: { sessionId: 'remote-1' } }, time: 3 },
@@ -1562,6 +2071,7 @@ describe('SessionLifecycleService subagent promotion', () => {
     });
     const rewrite = vi.fn();
     const createAgent = vi.fn(async () => {});
+    const registerAgent = vi.fn(async () => {});
     const update = vi.fn(async () => {});
     const writes: Array<{ scope: string; key: string }> = [];
     const target = {
@@ -1569,7 +2079,7 @@ describe('SessionLifecycleService subagent promotion', () => {
       dispose: vi.fn(),
       accessor: accessor([
         [ISessionContext, { sessionId: 'promoted' }],
-        [ISessionMetadata, { drain: async () => {}, update }],
+        [ISessionMetadata, { drain: async () => {}, registerAgent, update }],
         [IAgentLifecycleService, { list: () => [], create: createAgent }],
         [ISessionAgentProfileCatalog, {
           ready: Promise.resolve(),
@@ -1616,7 +2126,7 @@ describe('SessionLifecycleService subagent promotion', () => {
       },
       models: { ready: Promise.resolve(), resolveId: (id: string) => id },
     });
-    return { fx, sourceRecords, snapshot, read, readScopes, rewrite, createAgent, update, writes, materialize, announce };
+    return { fx, sourceRecords, snapshot, read, readScopes, rewrite, createAgent, registerAgent, update, writes, materialize, announce };
   }
 
   it('copies a subagent into a new main-agent thread without touching the source', async () => {
@@ -1638,7 +2148,13 @@ describe('SessionLifecycleService subagent promotion', () => {
       expect(text).toContain(`blobref:main:${parentHash}`);
       expect(text).not.toContain('blobref:agent-3');
       expect(text).not.toContain('remote-1');
-      expect(copied.map((record) => record['type'])).not.toContain('subagent.spawned');
+      expect(copied.map((record) => record['type'])).toContain('subagent.spawned');
+      expect(copied).toContainEqual({
+        type: 'subagent.failed',
+        subagentId: 'agent-9',
+        error: 'terminated',
+        time: 8,
+      });
       expect(copied.map((record) => record['type'])).not.toContain('profile.bind');
       expect(copied.filter((record) => record['type'] === 'tools.update_store').map((record) => record['key'])).toEqual(['todo', 'todo_notes']);
       expect(copied.at(-1)?.['type']).toBe('forked');
@@ -1657,6 +2173,242 @@ describe('SessionLifecycleService subagent promotion', () => {
         promotedFrom: expect.objectContaining({ sessionId: 'session-1', agentId: 'agent-3', agentName: 'Researcher', profile: 'coder' }),
       }));
       expect(p.announce).toHaveBeenCalledOnce();
+    } finally {
+      p.materialize.mockRestore();
+      p.announce.mockRestore();
+      await p.fx.service.dispose();
+    }
+  });
+
+  it('copies child, grandchild, and branch subtrees with reparented metadata and settled in-flight state', async () => {
+    const childHash = 'e'.repeat(64);
+    const grandchildHash = 'f'.repeat(64);
+    const p = promotionFixture({
+      main: { type: 'main' },
+      'agent-3': agentMeta,
+      'agent-sibling': {
+        type: 'sub',
+        delegator: { kind: 'agent', agentId: 'main' },
+        labels: { parentAgentId: 'main', profileName: 'worker' },
+        status: 'completed',
+      },
+      'agent-child': {
+        type: 'sub',
+        homedir: '/home/workspace-1/session-1/agents/agent-child',
+        delegator: { kind: 'agent', agentId: 'agent-3' },
+        userLabel: 'Worker child',
+        model: 'model-b',
+        status: 'completed',
+        completedAt: 12,
+        resultSummary: 'Child finished.',
+        labels: { parentAgentId: 'agent-3', profileName: 'worker' },
+      },
+      'agent-grandchild': {
+        type: 'sub',
+        homedir: '/home/workspace-1/session-1/agents/agent-grandchild',
+        delegator: { kind: 'agent', agentId: 'agent-child' },
+        userLabel: 'Explore grandchild',
+        model: 'model-c',
+        status: 'completed',
+        completedAt: 11,
+        resultSummary: 'Found files.',
+        labels: { parentAgentId: 'agent-child', profileName: 'explore', requestIdentityRootAgent: 'agent-3' },
+      },
+      'agent-branch': {
+        type: 'sub',
+        homedir: '/home/workspace-1/session-1/agents/agent-branch',
+        delegator: { kind: 'agent', agentId: 'agent-3' },
+        forkedFrom: 'agent-3',
+        labels: { parentAgentId: 'agent-3', branch: 'true', branchSeed: 'verbatim', branchSealed: 'true' },
+        status: 'completed',
+        completedAt: 13,
+      },
+      'agent-running': {
+        type: 'sub',
+        homedir: '/home/workspace-1/session-1/agents/agent-running',
+        delegator: { kind: 'agent', agentId: 'agent-3' },
+        labels: { parentAgentId: 'agent-3', profileName: 'worker' },
+      },
+    });
+    const wiresByScope: Record<string, Array<Record<string, unknown>>> = {
+      'workspace-1/session-1/agents/agent-3': [
+        { type: 'metadata', protocol_version: '1.5', created_at: 1 },
+        {
+          type: 'subagent.spawned',
+          subagentId: 'agent-child',
+          taskId: 'subagent-child-11111111',
+          parentAgentId: 'agent-3',
+          callerAgentId: 'agent-3',
+          parentToolCallId: 'tc-1',
+          runInBackground: false,
+          time: 9,
+        },
+        {
+          type: 'subagent.completed',
+          subagentId: 'agent-child',
+          taskId: 'subagent-child-11111111',
+          resultSummary: 'Child finished.',
+          time: 12,
+        },
+        {
+          type: 'subagent.spawned',
+          subagentId: 'agent-running',
+          taskId: 'subagent-open-22222222',
+          parentAgentId: 'agent-3',
+          callerAgentId: 'agent-3',
+          parentToolCallId: 'tc-2',
+          runInBackground: true,
+          time: 14,
+        },
+        { type: 'turn.ended', turnId: 0, reason: 'completed', time: 15 },
+      ],
+      'workspace-1/session-1/agents/agent-child': [
+        { type: 'metadata', protocol_version: '1.5', created_at: 9 },
+        { type: 'profile.bind', profile: 'worker', time: 9 },
+        {
+          type: 'context.append_message',
+          time: 10,
+          message: {
+            id: 'c1',
+            role: 'user',
+            content: [
+              { type: 'image_url', imageUrl: { url: `blobref:agent-3:${hash}` } },
+              { type: 'image_url', imageUrl: { url: `blobref:agent-child:${childHash}` } },
+              { type: 'image_url', imageUrl: { url: `blobref:main:${parentHash}` } },
+            ],
+            toolCalls: [],
+          },
+        },
+        {
+          type: 'usage.record',
+          model: 'model-b',
+          agentId: 'agent-child',
+          parentAgentId: 'agent-3',
+          usage: { inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 },
+          time: 11,
+        },
+        { type: 'turn.ended', turnId: 0, reason: 'completed', time: 12 },
+      ],
+      'workspace-1/session-1/agents/agent-grandchild': [
+        { type: 'metadata', protocol_version: '1.5', created_at: 10 },
+        {
+          type: 'context.append_message',
+          time: 10,
+          message: {
+            id: 'gc1',
+            role: 'user',
+            content: [{ type: 'image_url', imageUrl: { url: `blobref:agent-grandchild:${grandchildHash}` } }],
+            toolCalls: [],
+          },
+        },
+        { type: 'turn.ended', turnId: 0, reason: 'completed', time: 11 },
+      ],
+      'workspace-1/session-1/agents/agent-branch': [
+        { type: 'metadata', protocol_version: '1.5', created_at: 12 },
+        { type: 'branch.base', version: 1, parentAgentId: 'agent-3', seed: 'verbatim', inheritedCount: 1, time: 12 },
+        { type: 'agent.branch_sealed', sealed: true, time: 13 },
+      ],
+      'workspace-1/session-1/agents/agent-running': [
+        { type: 'metadata', protocol_version: '1.5', created_at: 14 },
+        { type: 'turn.prompt', turnId: 0, input: [{ type: 'text', text: 'still running' }], origin: { kind: 'user' }, time: 14 },
+        {
+          type: 'context.append_loop_event',
+          time: 15,
+          event: { type: 'step.begin', uuid: 's-open', turnId: '0', step: 1 },
+        },
+      ],
+    };
+    p.read.mockImplementation(async function* (scope: string) {
+      p.readScopes.push(scope);
+      yield* (wiresByScope[scope] ?? []);
+    });
+    try {
+      const source = await p.fx.service.readPromotionSource({ sourceSessionId: 'session-1', agentId: 'agent-3' });
+      expect(source.descendants?.map((item) => ({ id: item.agentId, parent: item.parentAgentId }))).toEqual([
+        { id: 'agent-child', parent: 'main' },
+        { id: 'agent-branch', parent: 'main' },
+        { id: 'agent-running', parent: 'main' },
+        { id: 'agent-grandchild', parent: 'agent-child' },
+      ]);
+      await p.fx.service.materializePromotion(source, {
+        sourceSessionId: 'session-1',
+        agentId: 'agent-3',
+        newSessionId: 'promoted',
+      });
+      const writtenByScope = new Map(
+        p.rewrite.mock.calls.map(([scope, , records]) => [scope as string, records as Array<Record<string, unknown>>]),
+      );
+      expect([...writtenByScope.keys()]).toEqual([
+        'workspace-1/promoted/agents/main',
+        'workspace-1/promoted/agents/agent-child',
+        'workspace-1/promoted/agents/agent-branch',
+        'workspace-1/promoted/agents/agent-running',
+        'workspace-1/promoted/agents/agent-grandchild',
+      ]);
+      const mainWritten = writtenByScope.get('workspace-1/promoted/agents/main')!;
+      expect(mainWritten).toContainEqual(expect.objectContaining({
+        type: 'subagent.spawned',
+        subagentId: 'agent-child',
+        parentAgentId: 'main',
+        callerAgentId: 'main',
+      }));
+      expect(mainWritten).toContainEqual({
+        type: 'subagent.failed',
+        subagentId: 'agent-running',
+        taskId: 'subagent-open-22222222',
+        error: 'terminated',
+        time: 15,
+      });
+
+      const childWrittenText = JSON.stringify(writtenByScope.get('workspace-1/promoted/agents/agent-child'));
+      expect(childWrittenText).toContain(`blobref:main:${hash}`);
+      expect(childWrittenText).toContain(`blobref:agent-child:${childHash}`);
+      expect(childWrittenText).toContain(`blobref:agent-child:${parentHash}`);
+      expect(p.writes).toContainEqual({ scope: 'workspace-1/promoted/agents/agent-child/blobs', key: parentHash });
+
+      const runningWritten = writtenByScope.get('workspace-1/promoted/agents/agent-running')!;
+      expect(runningWritten).toContainEqual(expect.objectContaining({
+        type: 'turn.ended',
+        turnId: 0,
+        reason: 'cancelled',
+      }));
+
+      const registered = new Map(
+        p.registerAgent.mock.calls.map((call) => {
+          const [id, meta] = call as unknown as [string, AgentMeta];
+          return [id, meta] as const;
+        }),
+      );
+      expect(registered.get('agent-child')).toMatchObject({
+        parentAgentId: 'main',
+        delegator: { kind: 'agent', agentId: 'main' },
+        status: 'completed',
+        resultSummary: 'Child finished.',
+      });
+      expect(registered.get('agent-grandchild')).toMatchObject({
+        parentAgentId: 'agent-child',
+        delegator: { kind: 'agent', agentId: 'agent-child' },
+        status: 'completed',
+        labels: expect.objectContaining({ parentAgentId: 'agent-child', requestIdentityRootAgent: 'main' }),
+      });
+      expect(registered.get('agent-branch')).toMatchObject({
+        parentAgentId: 'main',
+        forkedFrom: 'main',
+        status: 'completed',
+        labels: expect.objectContaining({ branch: 'true', branchSealed: 'true', parentAgentId: 'main' }),
+      });
+      expect(registered.get('agent-running')).toMatchObject({
+        parentAgentId: 'main',
+        delegator: { kind: 'agent', agentId: 'main' },
+        status: 'cancelled',
+      });
+      expect(p.update).toHaveBeenCalledWith(expect.objectContaining({
+        usage: {
+          total: { inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 },
+          byModel: { 'model-b': { inputOther: 10, output: 5, inputCacheRead: 0, inputCacheCreation: 0 } },
+          wireComplete: true,
+        },
+      }));
     } finally {
       p.materialize.mockRestore();
       p.announce.mockRestore();
@@ -1745,6 +2497,10 @@ describe('SessionLifecycleService archive transcript certification', () => {
       id: 'session-1',
       dispose: vi.fn(async () => { order.push('dispose'); }),
       accessor: accessor([
+        [ISessionContext, makeSessionContext({
+          sessionId: 'session-1', workspaceId: 'workspace-1', sessionDir: '/home/session-1',
+          sessionScope: 'sessions/workspace-1/session-1', cwd: '/workspace',
+        })],
         [ISessionActivityView, { state: () => ({ busy: false, mainTurnActive: false, pendingInteraction: 'none' }) }],
         [IAgentLifecycleService, {
           countPendingBackgroundTasks: () => 0,
@@ -1757,6 +2513,7 @@ describe('SessionLifecycleService archive transcript certification', () => {
         [ISessionTerminalService, { countLiveTerminals: () => 0 }],
         [ISessionMetadata, {
           drain: async () => { order.push('metadata'); },
+          snapshot: () => ({ id: 'session-1', createdAt: 0, updatedAt: 0, archived: false }),
           usage: () => undefined,
           update: async () => {},
           setArchived: async (value: boolean) => { archived.value = value; order.push('meta'); },

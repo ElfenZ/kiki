@@ -45,6 +45,8 @@ import type { ExecutableToolResult, ToolUpdate } from '#/tool/toolContract';
 import type { ISessionMediaStore } from '#/agent/media/sessionMediaStore';
 
 import { PluginHost } from './host';
+import type { PluginPanelStream } from './panelStream';
+export type { PluginPanelStream } from './panelStream';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
 import { IPluginUsageService } from '#/app/pluginUsage/pluginUsage';
 import { observePluginActivity } from './pluginActivity';
@@ -132,6 +134,7 @@ export interface IPluginHostService {
   execute(pluginId: string, tool: string, args: unknown, signal: AbortSignal, onProgress?: (update: ToolUpdate) => void, scope?: PluginExecutionScope, expectedDefinition?: PluginTool): Promise<ExecutableToolResult>;
   installPrerequisite(pluginId: string, prerequisiteId: string, consent: boolean): Promise<string>;
   requestPanel(pluginId: string, panelId: string, action: string, args: unknown): Promise<unknown>;
+  openPanelStream(pluginId: string, panelId: string, stream: string, args: unknown, context: { sessionId?: string; workspaceId?: string; signal?: AbortSignal }): Promise<PluginPanelStream>;
   requestSource(pluginId: string, sourceId: string, action: 'discover' | 'probe' | 'parse', args: unknown, signal: AbortSignal): Promise<unknown>;
   running(pluginId: string): boolean;
   navigation(): { readonly id: number; readonly pluginId: string; readonly sessionId: string; readonly at: number } | undefined;
@@ -297,8 +300,12 @@ export class PluginHostService extends Service implements IPluginHostService {
         const affected = this.affectedPlugins(event.affected);
         if (affected !== undefined) for (const id of affected) this.gates.set(id, event.finished);
         this.withdrawExtensionPorts(affected);
-        const ids = affected ?? [...new Set([...this.hosts.keys(), ...this.active.keys(), ...this.slotRegistrations.keys()])];
-        await Promise.allSettled(ids.map(id => this.withdrawSlot(id)));
+        const ids = affected ?? [...new Set([...this.hosts.keys(), ...this.active.keys(), ...this.slotRegistrations.keys(), ...this.extensionGenerations.keys()])];
+        await Promise.all(ids.map(async (id) => {
+          await this.withdrawSlot(id);
+          await this.isolates?.current?.terminatePlugin(id, 'Plugin changing');
+        }));
+        await Promise.allSettled(this.extensionDiscoveries);
         await Promise.all(ids.map((id) => Promise.allSettled(this.active.get(id) ?? new Set<Promise<unknown>>())));
         const preserved = affected === undefined
           ? new Set([...this.hosts].filter(([, host]) => host.running && host.hasActiveLeases).map(([id]) => id))
@@ -316,7 +323,9 @@ export class PluginHostService extends Service implements IPluginHostService {
           this.hostSignatures.delete(id);
           await host?.stopAndWait();
         }));
-      })());
+      })().catch((error: unknown) => {
+        event.reportFailure?.(error);
+      }));
     }));
     this._register(this.plugins.onDidReload((event) => {
       event.waitUntil((async () => {
@@ -484,8 +493,11 @@ export class PluginHostService extends Service implements IPluginHostService {
       this.extensionRegistrations.set(id, store);
 
       if (hasE12Slot) {
+        const controller = new AbortController();
+        store.add(toDisposable(() => controller.abort()));
         const discovery = this.discoverDynamicE12Contributions({
           info,
+          signal: controller.signal,
           generation,
           registry,
           store,
@@ -504,6 +516,7 @@ export class PluginHostService extends Service implements IPluginHostService {
 
   private async discoverDynamicE12Contributions(input: {
     readonly info: PluginInfo;
+    readonly signal: AbortSignal;
     readonly generation: number;
     readonly registry: IPluginExtensionPortRegistry;
     readonly store: DisposableStore;
@@ -520,9 +533,11 @@ export class PluginHostService extends Service implements IPluginHostService {
         pluginId: info.id,
         slot: 'E12:server-gui-slots',
         payload: { kind: 'describe', action: 'describe' },
+        signal: input.signal,
         timeoutMs: 5_000,
       });
     } catch (error) {
+      if (input.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       if (!message.includes('Plugin did not register the requested slot')) {
         this.logger?.current?.warn('plugin E12 slot discovery failed', {
@@ -690,12 +705,13 @@ export class PluginHostService extends Service implements IPluginHostService {
     context: {
       readonly sessionId: string;
       readonly agentId: string;
+      readonly workspaceId?: string;
       readonly profileName?: string;
       readonly modelAlias?: string;
       readonly workspaceRoot?: string;
     },
   ): Promise<string | undefined> {
-    const workspaceId = await this.resolvePluginSessionWorkspaceId(context.sessionId);
+    const workspaceId = context.workspaceId ?? await this.resolvePluginSessionWorkspaceId(context.sessionId);
     if (this.usage !== undefined) {
       const allowed = await this.usage.allows(workspaceId, pluginId, context.sessionId);
       if (!allowed) return undefined;
@@ -770,8 +786,8 @@ export class PluginHostService extends Service implements IPluginHostService {
     if (this.closing) return;
     const installed = await this.plugins.listPlugins();
     if (this.closing || this.flags?.enabled(pluginAppLifecycleFlag.id) !== true) return;
-    const matched = installed.filter((plugin) => plugin.enabled && plugin.state === 'ok' &&
-      (affected === undefined || affected.includes(plugin.id)));
+    const matched = installed.filter((plugin) => plugin.enabled && (plugin.globalEnabled || this.hosts.has(plugin.id)) &&
+      plugin.state === 'ok' && (affected === undefined || affected.includes(plugin.id)));
     const prepared = (await Promise.all(matched.map(async (plugin) => {
       if (this.closing) return undefined;
       const info = await this.plugins.getPluginInfo({ id: plugin.id });
@@ -1098,6 +1114,16 @@ export class PluginHostService extends Service implements IPluginHostService {
     });
   }
 
+  openPanelStream(pluginId: string, panelId: string, stream: string, args: unknown, context: { sessionId?: string; workspaceId?: string; signal?: AbortSignal }): Promise<PluginPanelStream> {
+    return this.runRequest(pluginId, (info, settings) => {
+      if (!info.enabled || info.state !== 'ok' || info.manifest?.kiki?.entry === undefined ||
+        !info.manifest.kiki.panels?.some((panel) => panel.id === panelId)) {
+        throw new Error2(PluginErrors.codes.PLUGIN_LOAD_FAILED, `Plugin ${pluginId} panel ${panelId} has no enabled backend`);
+      }
+      return this.getHost(info).openPanelStream(panelId, stream, args, settings, context);
+    }, context.signal);
+  }
+
   requestPanel(pluginId: string, panelId: string, action: string, args: unknown): Promise<unknown> {
     return this.runRequest(pluginId, (info, settings) => {
       if (!info.enabled || info.state !== 'ok' || info.manifest?.kiki?.entry === undefined ||
@@ -1172,8 +1198,12 @@ export class PluginHostService extends Service implements IPluginHostService {
           if (this.flags?.enabled(pluginAppLifecycleFlag.id) !== true) throw new Error('App plugin lifecycle is not enabled in this Kiki build');
           const host = this.getHost(info);
           if (this.activated.get(host) !== JSON.stringify(settings) || !host.running) {
-            await host.activate(settings, this.bootstrap.osHomeDir, path.join(this.bootstrap.homeDir, 'plugins', 'data', info.id));
-            this.activated.set(host, JSON.stringify(settings));
+            const activation = host.activate(settings, this.bootstrap.osHomeDir, path.join(this.bootstrap.homeDir, 'plugins', 'data', info.id))
+              .then(() => {
+                if (this.hosts.get(info.id) === host) this.activated.set(host, JSON.stringify(settings));
+              });
+            if (signal === undefined) await activation;
+            else await abortable(activation, signal);
           }
         }
         return action(info, settings);
@@ -1209,6 +1239,19 @@ export class PluginHostService extends Service implements IPluginHostService {
   }
 
   invokeSlot<TPayload, TResult>(invocation: Omit<IsolatedPluginInvocation<TPayload>, 'generation'>): Promise<IsolatedPluginResult<TResult>> {
+    const timeoutMs = invocation.timeoutMs;
+    const validTimeout = timeoutMs !== undefined && Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 2147483647;
+    const deadline = validTimeout ? Date.now() + timeoutMs : undefined;
+    const timeoutController = validTimeout ? new AbortController() : undefined;
+    const timer = validTimeout
+      ? setTimeout(() => timeoutController!.abort(new Error('Plugin slot invocation timed out; its side effects were not replayed')), timeoutMs)
+      : undefined;
+    timer?.unref();
+    const requestSignal = timeoutController === undefined
+      ? invocation.signal
+      : invocation.signal === undefined
+        ? timeoutController.signal
+        : AbortSignal.any([invocation.signal, timeoutController.signal]);
     return this.runRequest(invocation.pluginId, async (info, settings) => {
       const plugin = info.manifest?.kiki;
       if (!info.enabled || info.state !== 'ok' || !plugin?.entry || !plugin.slots?.includes(invocation.slot as ExtensionSlotId)) {
@@ -1238,13 +1281,16 @@ export class PluginHostService extends Service implements IPluginHostService {
         if (gate?.revoked || this.closing || this.slotRegistrations.get(info.id) !== record) throw new Error('Plugin invocation was withdrawn');
       };
       assertAdmitted();
-      const request = { ...invocation, pluginId: info.id, generation };
+      const remainingTimeoutMs = deadline === undefined ? invocation.timeoutMs : Math.max(1, deadline - Date.now());
+      const request = { ...invocation, pluginId: info.id, generation, timeoutMs: remainingTimeoutMs };
       const result = pool
         ? await pool.invoke<TPayload, TResult>(request)
         : await this.getHost(info).invokeSlot<TPayload, TResult>(request, settings);
       assertAdmitted();
       return result;
-    }, invocation.signal);
+    }, requestSignal).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
   }
 
   private async withdrawSlot(pluginId: string): Promise<void> {

@@ -85,6 +85,10 @@ export function createTypographyWalker({ page, shot, selectSession, webUrl, fixt
         const headingFont = getComputedStyle(heading).fontFamily;
         root.style.setProperty('--font-sans', "'Microsoft YaHei', sans-serif");
         const customHeading = getComputedStyle(heading).fontFamily;
+        const explicitDisplay = root.style.getPropertyValue('--font-display');
+        root.style.setProperty('--font-display', 'Georgia, serif');
+        const explicitHeading = getComputedStyle(heading).fontFamily;
+        if (explicitDisplay) root.style.setProperty('--font-display', explicitDisplay); else root.style.removeProperty('--font-display');
         if (original) root.style.setProperty('--font-sans', original); else root.style.removeProperty('--font-sans');
         const gs = getComputedStyle(group); const is = getComputedStyle(item);
         const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
@@ -98,7 +102,7 @@ export function createTypographyWalker({ page, shot, selectSession, webUrl, fixt
         const probe = document.createElement('span'); probe.style.color = 'var(--color-ink-soft)'; group.appendChild(probe);
         const softColor = getComputedStyle(probe).color; probe.remove();
         return {
-          group: parseFloat(gs.fontSize), item: parseFloat(is.fontSize), bodyFont, headingFont, customHeading,
+          group: parseFloat(gs.fontSize), item: parseFloat(is.fontSize), bodyFont, headingFont, customHeading, explicitDisplay, explicitHeading,
           groupColor: gs.color, itemColor: is.color, softColor,
           contrast: (Math.max(gl, il) + 0.05) / (Math.min(gl, il) + 0.05),
           groupWeight: Number(gs.fontWeight), itemWeight: Number(is.fontWeight),
@@ -107,7 +111,8 @@ export function createTypographyWalker({ page, shot, selectSession, webUrl, fixt
         };
       }, zoom);
       console.log(`[typography] zoom=${zoom} settings=${JSON.stringify(values)}`);
-      if (values.bodyFont !== values.headingFont || !/^['\"]?Microsoft YaHei['\"]?(?:,|$)/i.test(values.customHeading)) failures.push(`zoom=${zoom} interface heading font: ${JSON.stringify(values)}`);
+      if ((!values.explicitDisplay || values.explicitDisplay === 'var(--font-sans)') && (values.bodyFont !== values.headingFont || !/^['\"]?Microsoft YaHei['\"]?(?:,|$)/i.test(values.customHeading))) failures.push(`zoom=${zoom} default interface heading font: ${JSON.stringify(values)}`);
+      if (values.explicitHeading !== 'Georgia, serif') failures.push(`zoom=${zoom} explicit skin heading font: ${JSON.stringify(values)}`);
       if (values.group < values.item || values.groupColor === values.softColor || values.contrast < 1.15 || values.groupWeight <= values.itemWeight || values.itemLeft - values.groupLeft < 10) failures.push(`zoom=${zoom} settings hierarchy: ${JSON.stringify(values)}`);
       if (zoom === 1.25) await shot('typography-settings-1-25');
     }

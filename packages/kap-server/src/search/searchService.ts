@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
 
 import {
@@ -10,6 +10,7 @@ import {
   IFlagService,
   ILogService,
   ISessionIndex,
+  ISessionIndexMirror,
   LifecycleScope,
   ScopeActivation,
   registerFlagDefinition,
@@ -211,16 +212,25 @@ export class GlobalSearchService implements IGlobalSearchService {
   private lastEmittedIndexState = '';
   private readonly sqliteHost: SqliteSearchHost;
   private readonly sqliteDisabled: boolean;
+  private readonly indexSubagents: boolean;
   private syncPromise: Promise<void> | null = null;
   private lastSyncStartedAt = 0;
   private lastFullSessionScanAt = 0;
   private lastSourceScanAt = 0;
+  private inventoryDirty = true;
   private summaries = new Map<string, SessionSummary>();
+  private allSummaries = new Map<string, SessionSummary>();
+  private readonly privateSessions = new Set<string>();
+  private readonly sessionMirrorRevisions = new Map<string, { revision: number; pending: number }>();
+  private privateRevision = 0;
   private sessionSourceMtimes = new Map<string, number>();
-  private readonly dirtySessions = new Map<string, number>();
+  private readonly dirtySessions = new Map<string, { workspaceId?: string }>();
   private readonly forceSessionSyncs = new Set<string>();
-  private watchRevision = 0;
+  private readonly branchAgentsCache = new Map<string, { revision: number; agents: ReadonlySet<string> }>();
+  private readonly branchAgentsFlights = new Map<string, Promise<ReadonlySet<string>>>();
+  private branchCacheRevision = 0;
   private sourceWatcher: FSWatcher | null = null;
+  private readonly mirrorSubscription: IDisposable | undefined;
   private nextWatchRetryAt = 0;
   private disposed = false;
   private resolveSyncStop!: () => void;
@@ -249,8 +259,10 @@ export class GlobalSearchService implements IGlobalSearchService {
     @IFlagService private readonly flags: IFlagService,
     @IConfigService private readonly config?: IConfigService,
     @IEventService private readonly events?: IEventService,
+    @ISessionIndexMirror private readonly mirror?: ISessionIndexMirror,
   ) {
     const search = this.config?.get<SearchConfig>('search');
+    this.indexSubagents = search?.index_subagents === true;
     const backend = process.env['KIKI_SEARCH_BACKEND'] ?? this.config?.get<string>(SEARCH_BACKEND_SECTION) ?? 'sqlite';
     this.sqliteDisabled = search?.enabled === false || process.env['KIKI_SEARCH_DISABLED'] === '1' ||
       (process.env['KIKI_DESKTOP_BUNDLED'] === '1' && !this.flags.enabled('desktop_search'));
@@ -259,7 +271,7 @@ export class GlobalSearchService implements IGlobalSearchService {
     }
     this.sqliteHost = new SqliteSearchHost({
       database: join(this.bootstrap.homeDir, 'search-index-v2', 'index.sqlite'),
-      indexSubagents: search?.index_subagents === true,
+      indexSubagents: this.indexSubagents,
       onStateChange: (snapshot) => {
         if (this.disposed) return;
         const state: SearchMessagesResponse['index_state'] = {
@@ -273,6 +285,7 @@ export class GlobalSearchService implements IGlobalSearchService {
         this.events?.publish(new SearchIndexStateChanged({ payload: state }));
       },
     });
+    this.mirrorSubscription = this.mirror?.onDidChange(({ id, private: isPrivate }) => { this.handleSessionMirrorChange(id, isPrivate); });
   }
 
   private readonly liveSearch = new LiveSearch();
@@ -291,17 +304,78 @@ export class GlobalSearchService implements IGlobalSearchService {
       const watcher = watch(join(this.bootstrap.homeDir, this.bootstrap.scope('sessions')), {
         recursive: true,
         persistent: false,
-      }, (_event, filename) => {
-        const parts = filename?.toString().split(/[\\/]/);
-        if (parts === undefined || parts.length < 2) {
-          this.lastSourceScanAt = 0;
-        } else {
-          this.dirtySessions.set(parts[1]!, ++this.watchRevision);
-          if (parts.includes('agents') || parts.at(-1) === 'wire.jsonl') {
-            this.forceSessionSyncs.add(parts[1]!);
-          }
+      }, (event, filename) => {
+        const raw = filename?.toString();
+        const parts = raw === undefined || raw === '' ? undefined : raw.split(/[\\/]/);
+        if (parts !== undefined) {
+          const leaf = parts.at(-1)!;
+          if (leaf.includes('.tmp.') || leaf.endsWith('.tmp') || leaf.endsWith('.lock') || leaf.endsWith('.seal')) return;
         }
-        this.requestSync();
+        if (parts === undefined) {
+          this.inventoryDirty = true;
+          this.lastSourceScanAt = 0;
+          this.requestSync();
+          return;
+        }
+        if (parts.length < 2) {
+          if (event !== 'rename') return;
+          this.inventoryDirty = true;
+          this.lastSourceScanAt = 0;
+          this.requestSync();
+          return;
+        }
+        const sessionId = parts[1]!;
+        const markDirty = (): void => {
+          this.dirtySessions.set(sessionId, { workspaceId: parts[0] });
+        };
+        if (parts.length === 2) {
+          if (event !== 'rename') return;
+          this.invalidateBranchAgentsCache(sessionId);
+          markDirty();
+          this.inventoryDirty = true;
+          this.requestSync();
+          return;
+        }
+        if (parts.length === 3 && (parts[2] === 'state.json' || parts[2] === 'wire.jsonl')) {
+          if (parts[2] === 'state.json') this.invalidateBranchAgentsCache(sessionId);
+          markDirty();
+          this.forceSessionSyncs.add(sessionId);
+          this.requestSync();
+          return;
+        }
+        if (parts.length === 4 && parts[2] === 'session-meta' && parts[3] === 'state.json') {
+          this.invalidateBranchAgentsCache(sessionId);
+          markDirty();
+          this.forceSessionSyncs.add(sessionId);
+          this.requestSync();
+          return;
+        }
+        if (
+          (parts.length === 4 && parts[2] === 'agents' && event === 'rename') ||
+          (parts.length === 5 && parts[2] === 'agents' && parts[4] === 'wire.jsonl')
+        ) {
+          const agentId = parts[3]!;
+          if (this.indexSubagents || agentId === 'main') {
+            markDirty();
+            this.forceSessionSyncs.add(sessionId);
+            this.requestSync();
+            return;
+          }
+          const cached = this.branchAgentsCache.get(sessionId);
+          if (cached !== undefined) {
+            if (!cached.agents.has(agentId)) return;
+            markDirty();
+            this.forceSessionSyncs.add(sessionId);
+            this.requestSync();
+            return;
+          }
+          void this.readBranchAgentsForWatch(parts[0]!, sessionId).then((agents) => {
+            if (!agents.has(agentId) || this.disposed) return;
+            markDirty();
+            this.forceSessionSyncs.add(sessionId);
+            this.requestSync();
+          });
+        }
       });
       watcher.on('error', (error: unknown) => {
         this.log.warn('global search: session source watch failed; using periodic stat scan', {
@@ -315,6 +389,114 @@ export class GlobalSearchService implements IGlobalSearchService {
       this.sourceWatcher = watcher;
     } catch {
       this.nextWatchRetryAt = Date.now() + this.sourceStatIntervalMs;
+    }
+  }
+
+  private invalidateBranchAgentsCache(sessionId: string): void {
+    this.branchCacheRevision += 1;
+    this.branchAgentsCache.delete(sessionId);
+    this.branchAgentsFlights.delete(sessionId);
+  }
+
+  private readBranchAgentsForWatch(workspaceId: string, sessionId: string): Promise<ReadonlySet<string>> {
+    const cached = this.branchAgentsCache.get(sessionId);
+    if (cached !== undefined) return Promise.resolve(cached.agents);
+    const existing = this.branchAgentsFlights.get(sessionId);
+    if (existing !== undefined) return existing;
+    const observedRevision = this.branchCacheRevision;
+    const dir = sessionDirOf(
+      this.bootstrap.homeDir,
+      workspacePersistenceScope(this.bootstrap.scope('sessions'), workspaceId),
+      sessionId,
+    );
+    const flight = readSessionBranchAgents(dir).then((agents) => {
+      if (this.branchCacheRevision === observedRevision && !this.disposed) {
+        this.branchAgentsCache.set(sessionId, { revision: observedRevision, agents });
+      }
+      return agents;
+    }).finally(() => {
+      if (this.branchAgentsFlights.get(sessionId) === flight) this.branchAgentsFlights.delete(sessionId);
+    });
+    this.branchAgentsFlights.set(sessionId, flight);
+    return flight;
+  }
+
+  private handleSessionMirrorChange(sessionId: string, isPrivate?: boolean): void {
+    this.privateRevision += 1;
+    const state = this.sessionMirrorRevisions.get(sessionId) ?? { revision: 0, pending: 0 };
+    state.revision += 1;
+    state.pending += 1;
+    this.sessionMirrorRevisions.set(sessionId, state);
+    if (isPrivate === true && !this.privateSessions.has(sessionId)) {
+      this.privateSessions.add(sessionId);
+      this.retirePrivateSession(sessionId);
+    }
+    const revision = state.revision;
+    const settled = (): void => {
+      state.pending -= 1;
+      if (state.pending === 0 && this.sessionMirrorRevisions.get(sessionId) === state) this.sessionMirrorRevisions.delete(sessionId);
+    };
+    void this.refreshSessionMirror(sessionId, revision, isPrivate).then(settled, (error: unknown) => {
+      if (!this.disposed) this.log.warn('global search: session mirror refresh failed', { sessionId, error: errorMessage(error) });
+      settled();
+    });
+  }
+
+  private async refreshSessionMirror(sessionId: string, revision: number, hintedPrivate?: boolean): Promise<void> {
+    if (this.disposed) return;
+    const summary = await this.sessionIndex.get(sessionId);
+    if (this.disposed || this.sessionMirrorRevisions.get(sessionId)?.revision !== revision) return;
+    this.privateRevision += 1;
+    const previous = this.allSummaries.get(sessionId);
+    if (summary === undefined) {
+      if (previous === undefined && !this.privateSessions.has(sessionId)) return;
+      this.allSummaries.delete(sessionId);
+      this.summaries.delete(sessionId);
+      if (hintedPrivate !== true) this.privateSessions.delete(sessionId);
+      this.sessionSourceMtimes.delete(sessionId);
+      this.liveSearch.clearSession(sessionId);
+      if (!this.sqliteDisabled) {
+        this.sqliteHost.invalidateQueryCache();
+        this.sqliteHost.retireSession(sessionId);
+        this.requestSync();
+      }
+      return;
+    }
+    const currentSummary = hintedPrivate === undefined || summary.private === hintedPrivate
+      ? summary : { ...summary, private: hintedPrivate };
+    this.allSummaries.set(sessionId, currentSummary);
+    const previouslyPrivate = previous?.private === true || this.privateSessions.has(sessionId);
+    const isPrivate = currentSummary.private === true;
+    if (isPrivate) {
+      this.privateSessions.add(sessionId);
+      this.summaries.delete(sessionId);
+    } else {
+      this.privateSessions.delete(sessionId);
+      this.summaries.set(sessionId, currentSummary);
+    }
+    if (previous !== undefined && previouslyPrivate === isPrivate) return;
+    if (isPrivate) {
+      this.retirePrivateSession(sessionId);
+    } else {
+      this.sessionSourceMtimes.delete(sessionId);
+      this.dirtySessions.set(sessionId, { workspaceId: currentSummary.workspaceId });
+      if (!this.sqliteDisabled) {
+        this.sqliteHost.invalidateQueryCache();
+        this.sqliteHost.syncSession(this.toSyncInput(currentSummary));
+        this.requestSync();
+      }
+    }
+  }
+
+  private retirePrivateSession(sessionId: string): void {
+    this.summaries.delete(sessionId);
+    this.sessionSourceMtimes.delete(sessionId);
+    this.dirtySessions.set(sessionId, { workspaceId: this.dirtySessions.get(sessionId)?.workspaceId });
+    this.liveSearch.clearSession(sessionId);
+    if (!this.sqliteDisabled) {
+      this.sqliteHost.invalidateQueryCache();
+      this.sqliteHost.retireSession(sessionId);
+      this.requestSync();
     }
   }
 
@@ -334,11 +516,18 @@ export class GlobalSearchService implements IGlobalSearchService {
 
   dispose(): void {
     this.disposed = true;
+    void this.mirrorSubscription?.dispose();
     this.liveSearch.clear();
     this.resolveSyncStop();
     this.clearSessionIndexStatusWaiter();
     this.sourceWatcher?.close();
     this.sourceWatcher = null;
+    this.privateSessions.clear();
+    this.sessionMirrorRevisions.clear();
+    this.branchAgentsCache.clear();
+    this.branchAgentsFlights.clear();
+    this.summaries.clear();
+    this.allSummaries.clear();
     if (this.syncTimer !== null) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
@@ -441,43 +630,104 @@ export class GlobalSearchService implements IGlobalSearchService {
     }
     this.clearSessionIndexStatusWaiter();
     const dirtyAtStart = new Map(this.dirtySessions);
-    const sessions = await this.listSessionsForSync();
+    const forcedAtStart = new Set(this.forceSessionSyncs);
+    const privateRevisionAtStart = this.privateRevision;
+    const before = new Map(this.allSummaries);
+    const plan = await this.listSessionsForSync(dirtyAtStart, forcedAtStart);
     if (this.disposed) return;
-    this.summaries = new Map(sessions.map((s) => [s.id, s]));
+    const previousIndexable = this.summaries;
+    const { fullSync, changedIds } = plan;
+    const next = new Map(plan.sessions.map((summary) => [summary.id, summary]));
+    if (privateRevisionAtStart !== this.privateRevision) {
+      for (const id of before.keys()) if (!this.allSummaries.has(id)) next.delete(id);
+      for (const [id, summary] of this.allSummaries) if (before.get(id) !== summary) next.set(id, summary);
+    }
+    this.allSummaries = next;
+    const sessions = [...next.values()];
+    if (privateRevisionAtStart === this.privateRevision && this.sessionMirrorRevisions.size === 0) {
+      this.privateSessions.clear();
+      for (const summary of sessions) if (summary.private === true) this.privateSessions.add(summary.id);
+    }
+    const indexable = sessions.filter((summary) => summary.private !== true && !this.privateSessions.has(summary.id));
+    const nextIndexable = new Map(indexable.map((summary) => [summary.id, summary]));
+    this.summaries = nextIndexable;
     this.lastSyncStartedAt = Date.now();
-    this.sqliteHost.sync(sessions.map((s) => this.toSyncInput(s)));
+    if (fullSync) {
+      this.sqliteHost.sync(indexable.map((summary) => this.toSyncInput(summary)));
+    } else {
+      for (const id of previousIndexable.keys()) {
+        if (!nextIndexable.has(id)) this.sqliteHost.retireSession(id);
+      }
+      for (const [id, summary] of nextIndexable) {
+        const prev = previousIndexable.get(id);
+        if (
+          prev === undefined ||
+          changedIds.has(id) ||
+          prev.title !== summary.title ||
+          prev.workspaceId !== summary.workspaceId
+        ) {
+          this.sqliteHost.syncSession(this.toSyncInput(summary));
+        }
+      }
+    }
     this.ensureSourceWatcher();
-    for (const [id, revision] of dirtyAtStart) {
-      if (this.dirtySessions.get(id) === revision) {
+    for (const [id, dirty] of dirtyAtStart) {
+      if (this.dirtySessions.get(id) !== dirty) continue;
+      if (!next.has(id) && dirty.workspaceId !== undefined && !await this.sessionDirectoryAbsent(dirty.workspaceId, id)) continue;
+      if (this.dirtySessions.get(id) === dirty) {
         this.dirtySessions.delete(id);
         this.forceSessionSyncs.delete(id);
       }
     }
   }
 
-  private async listSessionsForSync(): Promise<SessionSummary[]> {
+  private async sessionDirectoryAbsent(workspaceId: string, sessionId: string): Promise<boolean> {
+    const dir = sessionDirOf(this.bootstrap.homeDir, workspacePersistenceScope(this.bootstrap.scope('sessions'), workspaceId), sessionId);
+    try { return !(await stat(dir)).isDirectory(); }
+    catch (error) { return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? ''); }
+  }
+
+  private async listSessionsForSync(
+    dirtyAtStart: ReadonlyMap<string, { workspaceId?: string }>,
+    forcedAtStart: ReadonlySet<string>,
+  ): Promise<{ sessions: SessionSummary[]; fullSync: boolean; changedIds: ReadonlySet<string> }> {
     if (
-      this.summaries.size === 0 ||
+      this.inventoryDirty ||
+      this.allSummaries.size === 0 ||
       Date.now() - this.lastFullSessionScanAt >= this.fullSessionScanIntervalMs
     ) {
-      return this.refreshFullSessionInventory();
+      return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
     }
     const count = await this.sessionIndex.count({});
-    if (count !== this.summaries.size) return this.refreshFullSessionInventory();
+    if (count !== this.allSummaries.size) {
+      return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
+    }
     const fullStat = Date.now() - this.lastSourceScanAt >= this.sourceStatIntervalMs;
-    const candidates = [...this.summaries.values()].filter(
-      (summary) => fullStat || this.dirtySessions.has(summary.id),
+    const candidates = [...this.allSummaries.values()].filter(
+      (summary) => fullStat || dirtyAtStart.has(summary.id) || forcedAtStart.has(summary.id),
     );
     const sampled = await this.readSessionSourceMtimes(candidates);
-    if (sampled === undefined) return this.refreshFullSessionInventory();
-    const merged = new Map(this.summaries);
-    for (const [id, mtimeMs] of sampled) {
-      if (this.sessionSourceMtimes.get(id) === mtimeMs && !this.dirtySessions.has(id)) continue;
-      const summary = await this.sessionIndex.get(id);
-      if (summary === undefined) return this.refreshFullSessionInventory();
-      merged.set(id, summary);
+    const changedIds = new Set<string>([...dirtyAtStart.keys(), ...forcedAtStart]);
+    const merged = new Map(this.allSummaries);
+    for (const [id, dirty] of dirtyAtStart) {
+      if (merged.has(id)) continue;
+      const summary = await this.sessionIndex.get(id, dirty.workspaceId);
+      if (summary !== undefined) merged.set(id, summary);
     }
-    const newest = [...this.summaries.values()].reduce((current, summary) =>
+    for (const [id, mtimeMs] of sampled) {
+      const previousMtime = this.sessionSourceMtimes.get(id);
+      if (mtimeMs < 0 && (previousMtime === undefined || previousMtime >= 0)) {
+        return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
+      }
+      if (previousMtime === mtimeMs && !dirtyAtStart.has(id) && !forcedAtStart.has(id)) continue;
+      const summary = await this.sessionIndex.get(id);
+      if (summary === undefined) {
+        return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
+      }
+      merged.set(id, summary);
+      changedIds.add(id);
+    }
+    const newest = [...this.allSummaries.values()].reduce((current, summary) =>
       compareSessionRecency(summary, current) > 0 ? summary : current,
     );
     let cursor: string | undefined;
@@ -492,34 +742,48 @@ export class GlobalSearchService implements IGlobalSearchService {
           reachedWatermark = true;
           break;
         }
-        merged.set(summary.id, summary);
+        if (!merged.has(summary.id)) {
+          return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
+        }
+        const prev = merged.get(summary.id);
+        if (
+          prev === undefined ||
+          prev.updatedAt !== summary.updatedAt ||
+          prev.title !== summary.title ||
+          prev.workspaceId !== summary.workspaceId ||
+          prev.private !== summary.private
+        ) {
+          merged.set(summary.id, summary);
+          changedIds.add(summary.id);
+        }
       }
       cursor = page.nextCursor;
     } while (!reachedWatermark && cursor !== undefined);
-    if (!reachedWatermark) return this.refreshFullSessionInventory();
+    if (!reachedWatermark) {
+      return { sessions: await this.refreshFullSessionInventory(), fullSync: true, changedIds: new Set() };
+    }
     for (const [id, mtimeMs] of sampled) this.sessionSourceMtimes.set(id, mtimeMs);
     if (fullStat) this.lastSourceScanAt = Date.now();
-    return [...merged.values()];
+    return { sessions: [...merged.values()], fullSync: fullStat, changedIds };
   }
 
   private async refreshFullSessionInventory(): Promise<SessionSummary[]> {
     const sessions = await this.listAllSessions();
-    const mtimes = await this.readSessionSourceMtimes(sessions);
-    this.sessionSourceMtimes = mtimes ?? new Map();
-    this.lastSourceScanAt = mtimes === undefined ? 0 : Date.now();
+    this.sessionSourceMtimes = await this.readSessionSourceMtimes(sessions);
+    this.lastSourceScanAt = Date.now();
     this.lastFullSessionScanAt = Date.now();
+    this.inventoryDirty = false;
     return sessions;
   }
 
   private async readSessionSourceMtimes(
     sessions: readonly SessionSummary[],
-  ): Promise<Map<string, number> | undefined> {
-    const rows = await mapConcurrent(sessions, SESSION_MTIME_CONCURRENCY, async (summary) => {
-      const mtimeMs = await sessionSourceMtime(this.toSyncInput(summary).dir);
-      return mtimeMs === undefined ? undefined : [summary.id, mtimeMs] as const;
-    });
-    if (rows.some((row) => row === undefined)) return undefined;
-    return new Map(rows as Array<readonly [string, number]>);
+  ): Promise<Map<string, number>> {
+    const rows = await mapConcurrent(sessions, SESSION_MTIME_CONCURRENCY, async (summary) => [
+      summary.id,
+      await sessionSourceMtime(this.toSyncInput(summary).dir),
+    ] as const);
+    return new Map(rows);
   }
 
   private async listAllSessions(): Promise<SessionSummary[]> {
@@ -550,9 +814,37 @@ export class GlobalSearchService implements IGlobalSearchService {
     const liveStore = sessionId !== undefined && input.indexOnly !== true
       ? this.liveSource?.forSessionLive(sessionId) : undefined;
     if (liveStore !== undefined && sessionId !== undefined) {
-      return this.searchLive(q, sessionId, liveStore, input.pageToken, deadlineAt, input.signal);
+      const summary = await this.sessionSummary(sessionId, input.signal);
+      if (summary?.private === true || this.privateSessions.has(sessionId)) return this.privateLivePage();
+      const page = await this.searchLive(q, sessionId, liveStore, input.pageToken, deadlineAt, input.signal);
+      return this.privateSessions.has(sessionId) ? this.privateLivePage() : page;
     }
-    return this.searchIndex(q, input.pageToken);
+    return this.searchIndex(q, input.pageToken, input.signal);
+  }
+
+  private async sessionSummary(sessionId: string, signal?: AbortSignal): Promise<SessionSummary | undefined> {
+    return await this.sessionIndex.get(sessionId, undefined, signal) ?? this.allSummaries.get(sessionId);
+  }
+
+  private async filterPrivateRows(rows: readonly MatchedRow[], signal?: AbortSignal): Promise<MatchedRow[]> {
+    signal?.throwIfAborted();
+    const sessionIds = [...new Set(rows.map((row) => row.value.sessionId))];
+    const summaries = await Promise.all(sessionIds.map(async (sessionId) => [sessionId, await this.sessionSummary(sessionId, signal)] as const));
+    signal?.throwIfAborted();
+    const privateIds = new Set(summaries.filter(([, summary]) => summary === undefined || summary.private === true).map(([sessionId]) => sessionId));
+    for (const sessionId of this.privateSessions) privateIds.add(sessionId);
+    return rows.filter((row) => !privateIds.has(row.value.sessionId));
+  }
+
+  private privateLivePage(): GlobalSearchPage {
+    return {
+      items: [],
+      hasMore: false,
+      pageToken: undefined,
+      incomplete: undefined,
+      indexState: { state: 'ready', indexedSessions: 0, totalSessions: 0, documents: 0 },
+      source: 'live',
+    };
   }
 
   private async searchLive(
@@ -584,6 +876,7 @@ export class GlobalSearchService implements IGlobalSearchService {
   private async searchIndex(
     q: NormalizedQuery,
     pageToken: string | undefined,
+    signal?: AbortSignal,
   ): Promise<GlobalSearchPage> {
     if (q.mode === 'literal') {
       const literalLength = Array.from(q.literalQuery ?? '').length;
@@ -601,10 +894,10 @@ export class GlobalSearchService implements IGlobalSearchService {
       }
     }
 
-    return this.searchSqlite(q, pageToken);
+    return this.searchSqlite(q, pageToken, signal);
   }
 
-  private async searchSqlite(q: NormalizedQuery, pageToken?: string): Promise<GlobalSearchPage> {
+  private async searchSqlite(q: NormalizedQuery, pageToken?: string, signal?: AbortSignal): Promise<GlobalSearchPage> {
     if (pageToken !== undefined) decodePageToken(q, 'index', pageToken, undefined);
     if (this.sqliteDisabled) return this.unavailablePage('disabled');
     const host = this.sqliteHost!;
@@ -617,8 +910,9 @@ export class GlobalSearchService implements IGlobalSearchService {
     try {
       const result = await host.search(q, pageToken, this.budgets());
       const snapshot = host.snapshot();
+      const rows = await this.filterPrivateRows(result.rows, signal);
       return {
-        items: result.rows.map((row) => this.projectHit(q, row)),
+        items: rows.map((row) => this.projectHit(q, row)),
         hasMore: result.hasMore,
         pageToken: result.pageToken,
         incomplete: result.incomplete,
@@ -629,6 +923,7 @@ export class GlobalSearchService implements IGlobalSearchService {
         source: 'index',
       };
     } catch (error) {
+      signal?.throwIfAborted();
       if (error instanceof GlobalSearchError && error.reason === 'invalid_page_token') throw error;
       const snapshot = host.snapshot();
       if (snapshot.reason === 'corrupt_rebuilding' || snapshot.state === 'building') return this.sqliteBuildingPage(snapshot);
@@ -699,7 +994,17 @@ export class GlobalSearchService implements IGlobalSearchService {
     try {
       await this.syncPromise?.catch(() => {});
       const sessions = await this.listAllSessions();
-      const stats = await this.sqliteHost.reindex(sessions.map((summary) => this.toSyncInput(summary)));
+      this.allSummaries = new Map(sessions.map((summary) => [summary.id, summary]));
+      this.privateSessions.clear();
+      for (const summary of sessions) if (summary.private === true) this.privateSessions.add(summary.id);
+      const indexable = sessions.filter((summary) => summary.private !== true);
+      this.summaries = new Map(indexable.map((summary) => [summary.id, summary]));
+      this.sessionSourceMtimes = await this.readSessionSourceMtimes(sessions);
+      this.lastSourceScanAt = Date.now();
+      this.lastFullSessionScanAt = Date.now();
+      this.inventoryDirty = false;
+      this.ensureSourceWatcher();
+      const stats = await this.sqliteHost.reindex(indexable.map((summary) => this.toSyncInput(summary)));
       this.lastRefreshError = null;
       return stats;
     } catch (error) {
@@ -738,14 +1043,42 @@ export class GlobalSearchService implements IGlobalSearchService {
   }
 }
 
-async function sessionSourceMtime(sessionDir: string): Promise<number | undefined> {
+async function sessionSourceMtime(sessionDir: string): Promise<number> {
   for (const path of [join(sessionDir, 'state.json'), join(sessionDir, 'session-meta', 'state.json')]) {
     try {
       return (await stat(path)).mtimeMs;
     } catch {
     }
   }
-  return undefined;
+  try {
+    return (await stat(sessionDir)).isDirectory() ? 0 : -1;
+  } catch {
+    return -1;
+  }
+}
+
+async function readSessionBranchAgents(sessionDir: string): Promise<ReadonlySet<string>> {
+  for (const path of [join(sessionDir, 'state.json'), join(sessionDir, 'session-meta', 'state.json')]) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(path, 'utf8'));
+      if (typeof parsed !== 'object' || parsed === null || !('agents' in parsed) ||
+          typeof parsed.agents !== 'object' || parsed.agents === null) {
+        return new Set();
+      }
+      const out = new Set<string>();
+      for (const [agentId, raw] of Object.entries(parsed.agents as Record<string, unknown>)) {
+        if (typeof raw === 'object' && raw !== null && 'labels' in raw &&
+            typeof raw.labels === 'object' && raw.labels !== null &&
+            (raw.labels as Record<string, unknown>)['branch'] === 'true') {
+          out.add(agentId);
+        }
+      }
+      return out;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return new Set();
+    }
+  }
+  return new Set();
 }
 
 async function mapConcurrent<T, R>(

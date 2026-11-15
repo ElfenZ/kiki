@@ -394,7 +394,7 @@ Claude ACP、Codex ACP 与 Codex app-server 提供独立的本机历史目录。
 | `GET /api/sessions` | 列出会话，游标分页，支持 `busy` / `archived_only` 和标题、工作区搜索 `q` |
 | `GET /api/sessions/{session_id}` | 读取单个会话 |
 | `GET /api/sessions/{session_id}/profile` | 读取会话档案 |
-| `POST /api/sessions/{session_id}/profile` | 更新标题、元数据、agent 配置 |
+| `POST /api/sessions/{session_id}/profile` | 更新标题、私密状态、元数据或 Agent 配置 |
 | `POST /api/sessions/{session_id}:{action}` | 会话动作：`fork` / `compact` / `undo` / `abort` / `btw` / `archive` / `restore` |
 | `POST /api/sessions/{session_id}/agents/{agent_id}:promote` | 把子智能体复制成新的顶层会话 |
 | `POST /api/sessions/{session_id}:delete-archived` | 永久删除已归档对话及仍附属的归档对话 |
@@ -407,9 +407,15 @@ Claude ACP、Codex ACP 与 Codex app-server 提供独立的本机历史目录。
 | `POST /api/sessions/{session_id}/export` | 导出会话与诊断信息（zip 流，不走信封） |
 | `GET /api/sessions/{session_id}/snapshot` | 客户端重建用全量快照（含 `as_of_seq` 与 `epoch`） |
 
+向 `POST /api/sessions` 发送 `"private": true`，可创建持久保存的私密会话。为已隐藏的 Persona 新建会话时，默认设为私密；显式传入 `private: false` 可覆盖默认值。要更改现有会话，向该会话的档案接口发送 `{"private": true}` 或 `{"private": false}`。
+
+`GET /api/sessions` 默认排除私密会话。传入 `include_private=true` 可一并列出，传入 `private_only=true` 则只列出私密会话。按 `persona` 筛选时，默认包含该 Persona 的私密会话，除非显式传入 `include_private=false`。`private_only=true` 与 `include_private=false` 不可同时使用。
+
+私密会话仍可恢复，也可读取本会话的历史。全局搜索、跨会话历史、用量统计和用量导出均排除私密会话。此设置不会加密磁盘上的会话，也不会更改直接访问该会话的接口权限。
+
 冷会话的目标读取保留已保存历史中的 `goalId`、`controlRevision` 和预算状态。没有可用检查点时，请求会等待分片准备完成并返回完整快照，无需重复 GET；各分片之间会让出事件循环。
 
-`POST /api/sessions/{session_id}/agents/{agent_id}:promote` 接受可选的 `title` 与 `profile` 字段，profile 必须已启用且可用于主 Agent。该接口把子智能体的对话、待办和笔记复制到其工作目录里的新顶层会话，返回的会话带有 `promoted_from` 来源信息。原会话、子智能体及仍在执行的工作保持不变。复制仍在运行的子智能体时，只保留到最近一个已完成步骤为止的记录，新会话把该边界记为 `cancelled`，不会自动续跑。
+`POST /api/sessions/{session_id}/agents/{agent_id}:promote` 接受可选的 `title` 与 `profile` 字段，profile 必须已启用且可用于主 Agent。该接口把子智能体的对话、待办、笔记、后代子智能体、分支及已保存的任务结果复制到其工作目录里的新顶层会话，返回的会话带有 `promoted_from` 来源信息。原会话、子智能体及仍在执行的工作保持不变。仍在运行的 Agent 只复制到最近一个已完成步骤为止，新会话把这些边界记为 `cancelled`，将未完成任务置为终态、封存未封存的分支，不会自动续跑。显式续跑复制后的 Codex 或 ACP 后代子智能体时，会新建独立的远端对话，并传入有大小限制的历史交接内容。
 
 会话在本进程中不是 live 时，快照从已保存的 main agent wire 和会话元数据读取，不会恢复该会话或其 workspace。`messages` 是压缩、撤销和编辑之后的当前逻辑 context 里最新的 100 条，按从旧到新排列。更早的逻辑条目仍存在时 `has_more` 为 true，`message_count` 等于该逻辑长度。`as_of_seq` 和 `epoch` 是会话 journal 水位。权限模式和 plan mode 来自已保存的 runtime 记录；模型和思考强度来自已保存的 agent 绑定。本进程没有测量过的 context token 总量和 breakdown 会省略。`in_flight_turn`、`pending_approvals` 和 `pending_questions` 只描述本进程里的活动，另一个进程里仍在运行的会话不会在这里被标成本地 active。
 
@@ -1127,6 +1133,7 @@ IM 发送最多等待 60 秒，包含该目标的排队时间。审批或提问�
 | `meta.updated_after` | 只看该时间（epoch 毫秒）之后更新过的会话 |
 | `meta.updated_before` | 只看该时间（epoch 毫秒）之前更新过的会话 |
 | `meta.archived` | `true` / `false`（默认）/ `all` |
+| `meta.private` | `true` 仅列出私密会话；`false`（默认）仅列出非私密会话；`all` 全部列出 |
 | `sort` | `meta.updated_at_desc`（默认）/ `meta.updated_at_asc` / `meta.created_at_desc` |
 | `include` | 逗号分隔的附加字段组；目前支持 `git`（分支与 PR 信息，按目录去重并缓存 60 秒） |
 | `fields` | 逗号分隔的字段投影；目前仅支持 `id,archived`，每项裁剪为 `{ id, archived }`（用于全选匹配场景）。不可与 `include=git` 同传（`40001`） |
@@ -1134,7 +1141,7 @@ IM 发送最多等待 60 秒，包含该目标的排队时间。审批或提问�
 | `page_token` | 上一页返回的翻页令牌 |
 | `page` | 无状态的 1 起始页码；与 `page_token` 互斥（同传返回 `40001`） |
 
-响应每项固定包含 `workspace`、`meta`、`activity` 三组，`include=git` 时附加 `git` 组；`fields=id,archived` 时仅返回 `{ id, archived }`。每页额外携带 `total`，即过滤后的集合大小。翻页令牌绑定首页查询条件（含投影），中途改条件返回 `40922`。`page` 模式是跳页用的无状态替代：每次请求都是独立快照，不签发令牌，`next_page_token` 恒为 `null`。
+响应每项固定包含 `workspace`、`meta`（含布尔值 `private`）、`activity` 三组，`include=git` 时附加 `git` 组；`fields=id,archived` 时仅返回 `{ id, archived }`。每页额外携带 `total`，即过滤后的集合大小。翻页令牌绑定首页查询条件（含投影），中途改条件返回 `40922`。`page` 模式是跳页用的无状态替代：每次请求都是独立快照，不签发令牌，`next_page_token` 恒为 `null`。
 
 ### `POST /api/sessions:archive` 与 `POST /api/sessions:restore`
 

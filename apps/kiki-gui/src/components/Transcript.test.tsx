@@ -30,7 +30,7 @@ import { getReadingSnapshot, saveReadingSnapshot, timelineSnapshotKey, type Time
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ApprovalDecision, QuestionAnswer } from '@kiki/protocol';
-import { projectPresentedText, type AgentTranscriptSnapshot } from '@kiki/transcript';
+import { projectPresentedText, type AgentTranscriptSnapshot, type ContentRef } from '@kiki/transcript';
 
 import {
   annotationOverrideId,
@@ -3430,12 +3430,12 @@ describe('message row actions', () => {
     );
     const rows = [...container.querySelectorAll('[data-block-id]')];
     expect(rows).toHaveLength(4);
-    // Tiled first (copy / edit / regenerate), then what the `⋯` holds.
-    expect(rowActionButtons(rows[0]!)).toEqual(['copy', 'edit', 'link', 'fork']);
+    // Tiled first (copy / edit / regenerate / fork), then what the `⋯` holds.
+    expect(rowActionButtons(rows[0]!)).toEqual(['copy', 'edit', 'fork', 'link']);
     // An older assistant row copies but never regenerates.
     expect(rowActionButtons(rows[1]!)).toEqual(['copy', 'link']);
-    expect(rowActionButtons(rows[2]!)).toEqual(['copy', 'edit', 'link', 'fork']);
-    expect(rowActionButtons(rows[3]!)).toEqual(['copy', 'regenerate', 'link', 'fork']);
+    expect(rowActionButtons(rows[2]!)).toEqual(['copy', 'edit', 'fork', 'link']);
+    expect(rowActionButtons(rows[3]!)).toEqual(['copy', 'regenerate', 'fork', 'link']);
   });
 
   it('hides edit/fork on a user row without a wire identity', async () => {
@@ -3531,7 +3531,7 @@ describe('message row actions', () => {
     const settledRow = delivered.querySelector('[data-block-id="user-p-now"]')!;
     expect(settledRow.querySelector('[data-steer-line]')).toBeNull();
     expect(settledRow.querySelector('.steer-bubble')?.className).toContain('bg-bubble-user');
-    expect(rowActionButtons(settledRow)).toEqual(['copy', 'edit', 'link', 'fork']);
+    expect(rowActionButtons(settledRow)).toEqual(['copy', 'edit', 'fork', 'link']);
   });
 
   it('keeps fork on a settled journal user even if a later regenerate prompt is still running', async () => {
@@ -3554,7 +3554,57 @@ describe('message row actions', () => {
       rowActions,
     );
     const rows = [...container.querySelectorAll('[data-block-id]')];
-    expect(rowActionButtons(rows[0]!)).toEqual(['copy', 'edit', 'link', 'fork']);
+    expect(rowActionButtons(rows[0]!)).toEqual(['copy', 'edit', 'fork', 'link']);
+  });
+
+  it('guards message fork against duplicate concurrent clicks while keeping fork enabled when busy', async () => {
+    let resolveFork!: () => void;
+    const onFork = vi.fn<TranscriptRowActions['onFork']>(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFork = resolve;
+        }),
+    );
+    const rowActions: TranscriptRowActions = {
+      disabled: true,
+      onEditMessage: () => undefined,
+      onRegenerate: () => undefined,
+      onFork,
+    };
+    const container = await renderTranscript(
+      [userBlock({ id: 'user-m1', text: 'question', userMessageId: 'm1' })],
+      rowActions,
+    );
+    const row = container.querySelector('[data-block-id="user-m1"]')!;
+    const forkTile = row.querySelector<HTMLButtonElement>('[data-row-action="fork"]')!;
+    const editTile = row.querySelector<HTMLButtonElement>('[data-row-action="edit"]')!;
+    expect(editTile.disabled).toBe(true);
+    expect(forkTile.disabled).toBe(false);
+
+    await drainDeferredFrames();
+    await act(async () => {
+      forkTile.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    });
+    const freshSeedBtn = row.querySelector<HTMLButtonElement>('[data-row-fork-seed="fresh"]')!;
+    expect(freshSeedBtn).not.toBeNull();
+
+    await act(async () => {
+      click(freshSeedBtn);
+      click(forkTile);
+    });
+    expect(onFork).toHaveBeenCalledTimes(1);
+    expect(onFork).toHaveBeenCalledWith(expect.objectContaining({ id: 'user-m1' }), 'fresh');
+    expect(forkTile.disabled).toBe(true);
+
+    await act(async () => {
+      click(forkTile);
+    });
+    expect(onFork).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFork();
+    });
+    expect(forkTile.disabled).toBe(false);
   });
 
   it('hides all mutating actions when rowActions is absent (read-only surface)', async () => {
@@ -4213,9 +4263,9 @@ describe('message row actions', () => {
     expect(tiles.className).toContain('hidden');
     expect(tiles.className).toContain('sm:flex');
     // Every action is one control on the flat surface…
-    expect(rowActionButtons(row)).toEqual(['copy', 'edit', 'link', 'fork']);
-    // …and a narrow lane gets its own copies of the tiled three inside the menu.
-    expect(rowMenuItems(row)).toEqual(['copy', 'edit']);
+    expect(rowActionButtons(row)).toEqual(['copy', 'edit', 'fork', 'link']);
+    // …and a narrow lane gets its own copies of the tiled four inside the menu.
+    expect(rowMenuItems(row)).toEqual(['copy', 'edit', 'fork']);
     for (const item of row.querySelectorAll('[data-row-action-menu]')) {
       expect(item.className).toContain('sm:hidden');
     }
@@ -4224,6 +4274,42 @@ describe('message row actions', () => {
     expect(more.className).toContain('h-7');
     // The trigger itself stays at every width while the menu-only actions exist.
     expect(more.className).not.toContain('sm:hidden');
+  });
+
+  it('keeps fork enabled while busy and exposes the three seed modes on hover', async () => {
+    const onFork = vi.fn();
+    const rowActions: TranscriptRowActions = {
+      disabled: true,
+      onEditMessage: () => undefined,
+      onRegenerate: () => undefined,
+      onFork,
+    };
+    const container = await renderTranscript(
+      [
+        userBlock({ id: 'user-m1', text: 'question', userMessageId: 'm1' }),
+        assistantBlock('assistant-live-1-final-end@9', 'answer'),
+      ],
+      rowActions,
+    );
+    const userRow = container.querySelector('[data-block-id="user-m1"]')!;
+    const assistantRow = container.querySelector('[data-block-id="assistant-live-1-final-end@9"]')!;
+    expect(userRow.querySelector<HTMLButtonElement>('[data-row-action="edit"]')!.disabled).toBe(true);
+    expect(assistantRow.querySelector<HTMLButtonElement>('[data-row-action="regenerate"]')!.disabled).toBe(true);
+    const forkTile = userRow.querySelector<HTMLButtonElement>('[data-row-action="fork"]')!;
+    const forkMenuBtn = userRow.querySelector<HTMLButtonElement>('[data-row-action-menu="fork"]')!;
+    expect(forkTile.disabled).toBe(false);
+    expect(forkMenuBtn.disabled).toBe(false);
+
+    await drainDeferredFrames();
+    await act(async () => {
+      forkTile.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    const seedMenu = userRow.querySelector('[data-row-fork-menu]');
+    expect(seedMenu).not.toBeNull();
+    const seedButtons = [...seedMenu!.querySelectorAll<HTMLButtonElement>('[data-row-fork-seed]')];
+    expect(seedButtons.map((btn) => btn.getAttribute('data-row-fork-seed'))).toEqual(['verbatim', 'fresh', 'compact']);
+    await act(async () => { click(seedButtons[1]!); });
+    expect(onFork).toHaveBeenCalledWith(expect.objectContaining({ id: 'user-m1' }), 'fresh');
   });
 
   it('keeps Esc and the arrow keys working inside a user row’s ⋯ menu', async () => {
@@ -4253,11 +4339,16 @@ describe('message row actions', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     });
     expect(document.activeElement).toBe(items()[0]);
-    // ArrowUp wraps to the last item — the fork the menu exists for.
+    const forkItem = () => menu().querySelector<HTMLButtonElement>('[data-row-action-menu="fork"]')!;
+    // ArrowUp wraps to the last item (`link`), and one more ArrowUp reaches `fork`.
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     });
     expect(document.activeElement).toBe(items()[items().length - 1]);
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    });
+    expect(document.activeElement).toBe(forkItem());
     await act(async () => { click(document.activeElement as Element); });
     expect(onFork).toHaveBeenCalledTimes(1);
     expect(menu().className).toContain('hidden');
@@ -9677,7 +9768,7 @@ describe('settled history folds and the unified locate entry', () => {
       return { release, retry: () => {} };
     });
     const refs = vi.spyOn(controller, 'contentRefsFor').mockImplementation((_agent, source) => source.kind === 'turn' ? [{ source,
-      path: ['steps'], kind: 'array', revision: 'partial-window', offset: 8, total: 100 }] : []);
+      path: ['steps', 0, 'frames'], kind: 'array', revision: 'partial-window', offset: 8, total: 100 }] : []);
     const state = transcriptState([...turnBlocks(1, 'first'), ...turnBlocks(2, 'second')]);
     const render = (visible = true) => renderSettled(root,
       <TranscriptDetailProvider controller={controller} load={async () => false} loads={{}} sessionId="session_test" agentId="main">
@@ -9706,6 +9797,161 @@ describe('settled history folds and the unified locate entry', () => {
       refs.mockRestore();
       begin.mockRestore();
       controller.close();
+    }
+  });
+
+  it('auto-hydrates cut turn-level steps while history-fold stays closed, and keeps bottom reply and TurnTailLine mounted without manual fold toggle', async () => {
+    const { TranscriptDetailProvider } = await import('./transcriptDetail');
+    const { controller } = await openLiveTranscript();
+    const { root, container } = makeRoot();
+    const releases = new Map<string, ReturnType<typeof vi.fn>>();
+    const begin = vi.spyOn(controller, 'beginContentRead').mockImplementation((_agent, source, roots, _includeOlder, paths) => {
+      const release = vi.fn();
+      if (roots?.length === 1 && roots[0] === 'steps' && paths !== undefined) {
+        releases.set(source.id, release);
+      }
+      return { release, retry: () => {} };
+    });
+    const turnRef: ContentRef = {
+      source: { kind: 'turn', id: 't1' },
+      path: ['steps'],
+      kind: 'array',
+      revision: 'cut-steps',
+      offset: 9,
+      total: 17,
+      direction: 'backward',
+    };
+    const refs = vi.spyOn(controller, 'contentRefsFor').mockImplementation((_agent, source) =>
+      source.kind === 'turn' && source.id === 't1' ? [turnRef] : []);
+    const initialBlocks = [
+      userBlock({ id: 'u1', text: 'Run the 17-step pipeline', turnId: 't1' }),
+      doneTool('tool-10', 't1'),
+      doneTool('tool-11', 't1'),
+      { ...assistantBlock('a1', 'Final pipeline answer after 17 steps.'), turnId: 't1' },
+    ];
+    const hydratedBlocks = [
+      userBlock({ id: 'u1', text: 'Run the 17-step pipeline', turnId: 't1' }),
+      doneTool('tool-1', 't1'),
+      doneTool('tool-2', 't1'),
+      userBlock({ id: 'u-steer', text: 'Also verify the lockfile before wrapping up.', turnId: 't1', promptId: 'msg_steer_1' }),
+      doneTool('tool-10', 't1'),
+      doneTool('tool-11', 't1'),
+      { ...assistantBlock('a1', 'Final pipeline answer after 17 steps.'), turnId: 't1' },
+    ];
+    const render = (blocks: Block[], hasRef = true, visible = true) => {
+      const state = {
+        ...transcriptState(blocks),
+        busy: false,
+        contentRefs: hasRef ? [turnRef] : [],
+        turnTail: {
+          turnId: 't1',
+          state: 'completed' as const,
+          endedAt: '2026-01-01T00:00:15.000Z',
+          durationMs: 12_400,
+          ttftMs: undefined,
+          usage: undefined,
+          tokensPerSecond: undefined,
+        },
+      };
+      return renderSettled(
+        root,
+        <TranscriptDetailProvider controller={controller} load={async () => false} loads={{}} contentRefs={state.contentRefs} sessionId="session_test" agentId="main">
+          <Transcript state={state} visible={visible} onLoadOlder={async () => false} onResolveApproval={noopActions} onAnswerQuestion={noopActions} onDismissQuestion={noopActions} />
+        </TranscriptDetailProvider>,
+      );
+    };
+    try {
+      await render(initialBlocks, true, true);
+      // Fold stays closed, yet turn-level `['steps']` auto-hydrates immediately!
+      expect(container.querySelectorAll('[data-history-fold-open]')).toHaveLength(0);
+      expect(begin).toHaveBeenCalledWith('main', { kind: 'turn', id: 't1' }, ['steps'], true, [['steps']]);
+      const lease = releases.get('t1');
+      expect(lease).toBeDefined();
+
+      // Simulate the cut steps hydrating into the turn while the user is at the bottom:
+      refs.mockImplementation(() => []);
+      await render(hydratedBlocks, false, true);
+      expect(lease).toHaveBeenCalledTimes(1);
+      // Steered user message, closed fold, final assistant reply, and TurnTailLine are all mounted & visible without touching the fold toggle:
+      expect(container.querySelector('[data-block-id="u-steer"]')?.textContent).toContain('Also verify the lockfile before wrapping up.');
+      expect(container.querySelector('[data-block-id="a1"]')?.textContent).toContain('Final pipeline answer after 17 steps.');
+      expect(container.querySelector('[data-turn-tail][data-turn-tail-state="completed"]')).not.toBeNull();
+      expect(container.querySelector('[data-steer-line]')).toBeNull();
+      const scroll = container.querySelector<HTMLElement>('[data-transcript-scroll]')!;
+      expect(transcriptDistanceFromEnd(scroll)).toBeLessThanOrEqual(1);
+    } finally {
+      refs.mockRestore();
+      begin.mockRestore();
+      controller.close();
+    }
+  });
+
+  it('keeps bottom assistant reply and TurnTailLine mounted and pinned at end when a busy multi-step turn finishes and folds without clicking the fold', async () => {
+    const history = virtualBlocks(40, 'prior');
+    const liveBlocks: Block[] = [
+      ...history,
+      userBlock({ id: 'u-live', text: 'Run all 12 checks', turnId: 't-live' }),
+      ...Array.from({ length: 10 }, (_, idx) => doneTool(`live-tool-${idx}`, 't-live')),
+      doneTool('live-tool-last', 't-live', { status: 'running', output: undefined }),
+      userBlock({ id: 'u-steered', text: 'Include the summary table at the end.', turnId: 't-live', promptId: 'p-steer' }),
+      { ...assistantBlock('a-final', 'All 12 checks passed; summary table included below.'), turnId: 't-live' },
+    ];
+    const settledBlocks: Block[] = [
+      ...history,
+      userBlock({ id: 'u-live', text: 'Run all 12 checks', turnId: 't-live' }),
+      ...Array.from({ length: 11 }, (_, idx) => doneTool(`live-tool-${idx === 10 ? 'last' : idx}`, 't-live')),
+      userBlock({ id: 'u-steered', text: 'Include the summary table at the end.', turnId: 't-live', promptId: 'p-steer' }),
+      { ...assistantBlock('a-final', 'All 12 checks passed; summary table included below.'), turnId: 't-live' },
+    ];
+
+    blockHeights.set('a-final', 260);
+    const { root, container } = makeRoot();
+    try {
+      await renderSettled(
+        root,
+        virtualTranscript({
+          ...transcriptState(liveBlocks),
+          busy: true,
+        }),
+      );
+      await settleVirtualizer();
+      const scroll = container.querySelector<HTMLElement>('[data-transcript-scroll]')!;
+      await setTranscriptScroll(scroll, scroll.scrollHeight - scroll.clientHeight);
+      await settleVirtualizer();
+      expect(transcriptDistanceFromEnd(scroll)).toBeLessThanOrEqual(1);
+
+      await renderSettled(
+        root,
+        virtualTranscript({
+          ...transcriptState(settledBlocks),
+          busy: false,
+          turnTail: {
+            turnId: 't-live',
+            state: 'completed',
+            endedAt: '2026-01-01T00:01:00.000Z',
+            durationMs: 9_800,
+            ttftMs: undefined,
+            usage: undefined,
+            tokensPerSecond: undefined,
+          },
+        }),
+      );
+      await settleVirtualizer();
+
+      expect(container.querySelectorAll('[data-history-fold-open]')).toHaveLength(0);
+      expect(container.querySelector('[data-block-id="u-steered"]')?.textContent).toContain('Include the summary table at the end.');
+      expect(container.querySelector('[data-block-id="a-final"]')?.textContent).toContain('All 12 checks passed; summary table included below.');
+      expect(container.querySelector('[data-turn-tail][data-turn-tail-state="completed"]')).not.toBeNull();
+      expect(transcriptDistanceFromEnd(scroll)).toBeLessThanOrEqual(1);
+
+      const items = [...container.querySelectorAll<HTMLElement>('[data-transcript-virtual-item]')]
+        .sort((left, right) => Number(left.dataset['index']) - Number(right.dataset['index']));
+      for (let i = 1; i < items.length; i += 1) {
+        const prevEnd = virtualItemStart(items[i - 1]!) + items[i - 1]!.offsetHeight;
+        expect(virtualItemStart(items[i]!)).toBeGreaterThanOrEqual(prevEnd);
+      }
+    } finally {
+      blockHeights.delete('a-final');
     }
   });
 

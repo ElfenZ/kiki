@@ -50,7 +50,7 @@ export function PreviewPluginView({
   const iconName = resolvePluginSlotIconName({ pluginId, panelId, fallback: 'plugin' });
 
   const reload = useCallback(() => {
-    void queryClient.invalidateQueries({
+    void queryClient.resetQueries({
       queryKey: ['plugin-panel-document', pluginId, panelId],
     });
     setReloadKey((current) => current + 1);

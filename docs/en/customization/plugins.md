@@ -72,7 +72,7 @@ You are approving the source, not the exact bytes: Kiki fingerprints the plugin 
 - **Local edits take effect in the conversation you are already in.** Install once with `/plugins install --trust <path>`, enable global use with `/plugins enable <id>` (a fresh CLI install leaves global use off), then after editing your source run `/plugins install <path>` again with the same path: the managed copy is replaced, the plugin stays enabled, and the tool is available to that conversation as soon as the command returns. No `/plugins reload`, `/reload` or `/new` is needed, and the consented source does not ask for `--trust` again.
 - **An update waits for that plugin's in-flight work.** Running calls finish on the old version and calls arriving during the switch wait and run on the new one. Other plugins keep running untouched, and a call already resolved against an older tool definition asks for a retry instead of running against changed rules.
 - **A package preview does not hold up installed tools or Skills.** It reads the complete package, including dependency files. Disconnecting the preview request cancels its remaining download, extraction and fingerprint work; installation still requires a completed preview.
-- **`/plugins reload` is the global re-read**, of `installed.json` and every managed copy. It never copies from your source directories, so it is not how you pick up a source edit; system-prompt sections and plugin Skills rebuild on their own documented timing (see [System-prompt instructions](#system-prompt-instructions) and [Plugin agents](#plugin-agents)).
+- **`/plugins reload` is the global re-read**, of `installed.json` and every managed copy. The authenticated REST equivalent is `POST /api/plugins/<id>:reload`; the id must be installed, and the reload refreshes all plugins and open panel caches. Neither command copies from your source directories, so reinstall to pick up a source edit; system-prompt sections and plugin Skills rebuild on their own documented timing (see [System-prompt instructions](#system-prompt-instructions) and [Plugin agents](#plugin-agents)).
 - **Local installs are copied** to `$KIKI_HOME/plugins/managed/<id>/`, and the CLI always runs from that copy. Edit the source and reinstall — editing the managed copy by hand has no update path and a later reinstall overwrites it.
 - **Removing a plugin deletes only the installation record.** The managed copy and your source files stay on disk.
 - **Plugins are installed once per Kiki home.** Workspaces and sessions share the package while choosing their own use.
@@ -524,6 +524,41 @@ A sandboxed panel can open a workspace file in Kiki's preview sidebar, using the
 Send `{ channel: 'kiki.panel.v1', kind: 'request', id: 1, method: 'plugin.openFile', path: 'README.md' }` through `window.parent.postMessage`. The path must be workspace-relative and at most 4096 characters. The host pins the plugin, panel and session or workspace; payload target IDs cannot redirect the request. The plugin must be enabled for that target, declare filesystem permission, and use a non-settings panel. The server rejects URLs, absolute paths, parent traversal, missing files, directories, and symbolic links that escape the workspace. This bridge does not grant access outside the workspace, even with `fs: 'outside'`.
 
 The GUI replies with `ok: true` and `result: { opened: true }` after opening the native tab; this acknowledges tab creation, not successful content loading. Failures use `ok: false` and a string `error`. Keep the iframe sandbox as `allow-scripts`; no parent DOM access or authentication token is needed. Rebuild both GUI and server when adding this bridge to an existing host, then reinstall the plugin source and reopen its panel.
+
+### Binary panel streams
+
+Sandboxed panels can exchange video and control frames with their plugin backend through `plugin.openStream`. The iframe keeps `sandbox="allow-scripts"` and cannot open network connections; the parent opens the authenticated connection and transfers a `MessagePort` to the panel. Streams currently require a direct GUI-to-server connection, not a remote-connection broker.
+
+Export `openPanelStream(stream, args, session, context)` from `entry.mjs`, or register it with `api.registerPanelStream(handler)`. Return metadata directly, or return `{ result, onBinary, onText, onClose }` to supply input handlers alongside metadata:
+
+```js
+export function openPanelStream(stream, args, session, context) {
+  session.onBinary(bytes => session.sendBinary(bytes));
+  session.onText(text => session.sendText(text));
+  return { protocol: "example-video-v1", width: 1080, height: 1920 };
+}
+```
+
+`session` provides `sendBinary(Uint8Array | ArrayBuffer)`, `sendText(string | object)`, `close(reason?)`, `onBinary`, `onText`, `onClose`, `signal`, and `bufferedAmount()`. Listener registration returns an unsubscribe function. A `false` send result signals backpressure: bound the producer queue instead of retrying that frame. Frames emitted during opening are retained up to 4 MiB until the host connects. Each frame is limited to 16 MiB; exceeding the buffer limit closes the stream. Types are exported from `@kiki/plugin-sdk` as `PluginPanelStreamSession`, `PluginPanelStreamContext`, and `PluginPanelStreamHandler`.
+
+From the iframe, send a normal panel request with a unique id and receive the port through `event.ports[0]` on its successful response:
+
+```js
+parent.postMessage({
+  channel: "kiki.panel.v1", kind: "request", id: 1,
+  method: "plugin.openStream", stream: "video", args: { fps: 60 }
+}, "*");
+window.addEventListener("message", event => {
+  if (event.source !== parent || event.data?.kind !== "response" || event.data.id !== 1 || !event.data.ok) return;
+  const port = event.ports[0];
+  port.onmessage = event => console.log(event.data);
+  port.postMessage(new Uint8Array([1, 2]).buffer);
+});
+```
+
+Stream names must match `/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/`. Binary frames arrive as transferable `ArrayBuffer` values; strings pass unchanged, and objects sent through the port become JSON text. Send `{ __kikiStreamControl: "close" }` through the port to close it. Backend closure arrives as `{ __kikiStreamEvent: "close", code, reason }`. Opening counts against the panel request limit; port frames do not. Navigation, iframe reload, and unmount cancel pending opens and close active streams. Plugin shutdown closes its streams. Settings panels cannot attach a session; other panels retain session and workspace plugin-access checks.
+
+The parent uses `/api/plugins/{plugin_id}/panels/{panel_id}/stream` over WebSocket, with the same bearer subprotocol or browser cookie admission as the GUI. Its first text frame is `{ type: "open", stream, args, session_id, workspace_id }`; the server answers `{ type: "ready", ok: true, result }` or `{ type: "ready", ok: false, error }` before forwarding raw binary and text frames. Binary data travels over a capability-authenticated loopback socket between the host and plugin process, not JSON-RPC stdout.
 
 ### External harness account sources
 

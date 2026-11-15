@@ -22,6 +22,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ISessionMetadata } from '#/session/sessionMetadata/sessionMetadata';
 import { coldPromptFixture } from './coldPromptFixture';
 import { resolveExecutionBinding } from '#/agent/profile/executionBinding';
+import { filterPromotedDescendantRecords } from '#/workspace/sessionLifecycle/internal/promoteAgent';
 import { freezeBoundProfile } from '#/agent/profile/boundProfile';
 import { nativeTargets } from '@kiki/agent-profiles/nativeTarget';
 import { attachExternalMailboxHarness } from './mailboxHarness';
@@ -1090,6 +1091,7 @@ describe('ACP external executor', () => {
       [IWireService, wire],
       [IAgentContextMemoryService, contextMemory],
       [IAgentUsageService, usage],
+      [ISessionContext, { sessionId: 'generic-session', isPrivate: () => false }],
     ]);
     const recorder = new ExternalTurnRecorder(
       {
@@ -1163,6 +1165,7 @@ describe('ACP external executor', () => {
     const services = new Map<unknown, unknown>([
       [IEventDispatcher, dispatcher], [IWireService, wire],
       [IAgentContextMemoryService, contextMemory], [IAgentUsageService, usage],
+      [ISessionContext, { sessionId: 'media-session', isPrivate: () => false }],
       [ISessionMediaStore, mediaStore],
     ]);
     const recorder = new ExternalTurnRecorder(
@@ -1303,6 +1306,7 @@ describe('ACP external executor', () => {
     const services = new Map<unknown, unknown>([
       [IEventDispatcher, dispatcher], [IWireService, wire],
       [IAgentContextMemoryService, contextMemory], [IAgentUsageService, usage],
+      [ISessionContext, { sessionId: 'terminal-session', isPrivate: () => false }],
     ]);
     const recorder = new ExternalTurnRecorder(
       { id: 'terminal-agent', accessor: { get: (id) => services.get(id) as never } },
@@ -1343,6 +1347,7 @@ describe('ACP external executor', () => {
     const services = new Map<unknown, unknown>([
       [IEventDispatcher, dispatcher], [IWireService, wire],
       [IAgentContextMemoryService, contextMemory], [IAgentUsageService, usage],
+      [ISessionContext, { sessionId: 'steer-session', isPrivate: () => false }],
     ]);
     const recorder = new ExternalTurnRecorder(
       { id: 'steer-agent', accessor: { get: (id) => services.get(id) as never } },
@@ -1686,6 +1691,7 @@ describe('ACP external executor', () => {
     const services = new Map<unknown, unknown>([
       [IEventDispatcher, dispatcher], [IWireService, wire],
       [IAgentContextMemoryService, contextMemory], [IAgentUsageService, usage],
+      [ISessionContext, { sessionId: 'boundary-session', isPrivate: () => false }],
     ]);
     const outbound = '[Kiki memory]\nremember this\n\n[Kiki goal_state]\nGoal (active): land\n\nwork';
     const recorder = new ExternalTurnRecorder(
@@ -1740,6 +1746,7 @@ describe('ACP external executor', () => {
         appendLoopEvent: (event: { type?: string }) => timeline.push(event.type ?? 'loop'),
       }],
       [IAgentUsageService, { _serviceBrand: undefined, record: () => {}, status: () => ({}), onDidRecord: () => ({ dispose: () => {} }) }],
+      [ISessionContext, { sessionId: 'continue-session', isPrivate: () => false }],
     ]);
     const recorder = new ExternalTurnRecorder(
       { id: 'continue-agent', accessor: { get: (id: unknown) => services.get(id) as never } },
@@ -1779,6 +1786,7 @@ describe('ACP external executor', () => {
         appendLoopEvent: () => {},
       }],
       [IAgentUsageService, { _serviceBrand: undefined, record: () => {}, status: () => ({}), onDidRecord: () => ({ dispose: () => {} }) }],
+      [ISessionContext, { sessionId: 'split-session', isPrivate: () => false }],
     ]);
     const outbound = '[Kiki memory]\nremember this\n\nwork';
     const recorder = new ExternalTurnRecorder(
@@ -2695,6 +2703,27 @@ describe('ACP external executor', () => {
       ),
     ).rejects.toThrow();
     expect(harness.starts).toHaveLength(0);
+  });
+
+  it('seeds a promoted ACP descendant without requesting the source remote session', async () => {
+    const harness = createHarness({ mode: 'new', history: [
+      { role: 'user', content: [{ type: 'text', text: 'Record the decision.' }], toolCalls: [] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Preserved architectural decision.' }], toolCalls: [] },
+    ] });
+    const execution = resolveExecutionBinding({ executor: 'example-acp' }, undefined, undefined, undefined);
+    const copied = filterPromotedDescendantRecords([{
+      type: 'executor.session.updated', executionGeneration: execution.generation,
+      executorId: 'example-acp', descriptorRevision: 'r1', sessionEpoch: 1,
+      sessionRef: { executorId: 'example-acp', version: 1, ref: { sessionId: 'source-session' } },
+    }]);
+    for (const record of copied) await harness.dispatcher.dispatch(new ExecutorSessionUpdated(ExecutorSessionUpdated.schema.parse(record)));
+    const session = harness.createSession({ ...harness.executorContext, binding: { ...harness.executorContext.binding, execution } });
+    try {
+      await (await session.run({ kind: 'prompt', prompt: 'Continue the decision.' }, { signal: new AbortController().signal })).completion;
+      expect(harness.opens[0]).toMatchObject({ sessionRef: undefined, requireResume: false });
+      expect(harness.starts[0]?.prompt).toContain('Preserved architectural decision.');
+      expect(harness.events.find((event) => event instanceof ExecutorTurnMetadata)).toMatchObject({ resumeMode: 'handoff' });
+    } finally { await session.shutdown(); }
   });
 
   it('builds deterministic bounded handoff for new-session fallback', async () => {

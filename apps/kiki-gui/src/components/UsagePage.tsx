@@ -1,9 +1,9 @@
 /**
- * UsagePage (/usage) — the cross-session usage dashboard on `GET /api/usage`
- * (V2 aggregation). It opens on History, because "how much have I used" is
- * the page's question; Live and Quotas are the other views, and prices and
- * export sit behind the header's `⋯`. Reading order is one path, not a set
- * of cards:
+ * UsagePage (/usage) — the Activity & cross-session usage surface. A bare
+ * `/usage` visit opens Live (`realtime`), with Usage (`history`) and Quotas
+ * (`quota`) as sibling tabs, while model prices and export sit behind the
+ * header's `⋯`. On the Usage tab (`GET /api/usage` V2 aggregation), reading
+ * order is one path, not a set of cards:
  *
  *   - while requests run or wait, one line says so and leads to Live;
  *   - pick a range and conditions (time first, then workspace and filters);
@@ -40,7 +40,7 @@ import { formatCostUsd, formatGrouped } from '@kiki/session-core/util';
 import { useI18n } from '../i18n';
 import { ApiError } from '../lib/client';
 import { usePhoneMode } from '../lib/layoutHooks';
-import { CONCURRENCY_RULES_SETTINGS_HREF, RequestGovernanceView } from './RequestGovernanceView';
+import { RequestGovernanceView } from './RequestGovernanceView';
 import { UsageNavigation, usagePanelFromSearch, type UsagePanel } from './UsageNavigation';
 import { UsageExportPanel } from './usage/export/UsageExportPanel';
 import { ProviderQuotaPanel } from './usage/ProviderQuotaPanel';
@@ -957,14 +957,8 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   const queryClient = useQueryClient();
   const { t, tp, locale } = useI18n();
   const location = useLocation();
-  const navigate = useNavigate();
   const [, setSearchParams] = useSearchParams();
   const rawPanel = new URLSearchParams(location.search).get('panel');
-  const redirectingLimits = rawPanel === 'limits';
-  useEffect(() => {
-    if (!redirectingLimits) return;
-    void navigate(CONCURRENCY_RULES_SETTINGS_HREF, { replace: true });
-  }, [redirectingLimits, navigate]);
   const panel = usagePanelFromSearch(location.search);
   const selectPanel = (next: UsagePanel) => {
     const params = new URLSearchParams(location.search);
@@ -1016,6 +1010,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   }, [traceParam]);
   const setTrace = (next: UsageSessionTraceRequest | undefined) => {
     const params = new URLSearchParams(location.search);
+    if (panel === 'history') params.set('panel', 'history');
     if (next === undefined) params.delete('trace');
     else params.set('trace', JSON.stringify(next));
     setSearchParams(params, { replace: true });
@@ -1050,6 +1045,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   const selectBucketKeyWithSnapshot = (key: string | null) => {
     setSelectedBucketKey(key);
     const params = new URLSearchParams(location.search);
+    if (panel === 'history') params.set('panel', 'history');
     params.delete('bucket');
     if (key !== null) params.set('bucket', key);
     setSearchParams(params, { replace: true });
@@ -1093,6 +1089,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
 
   const applyMetric = (next: UsageMetric) => {
     const params = new URLSearchParams(location.search);
+    if (panel === 'history') params.set('panel', 'history');
     params.delete('metric');
     if (next !== 'cost') params.set('metric', next);
     setSearchParams(params, { replace: true });
@@ -1100,6 +1097,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
 
   const applyCompare = (next: boolean) => {
     const params = new URLSearchParams(location.search);
+    if (panel === 'history') params.set('panel', 'history');
     params.delete('compare');
     if (next) params.set('compare', 'previous');
     setSearchParams(params, { replace: true });
@@ -1289,6 +1287,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
       groupBy,
     };
     const params = new URLSearchParams(location.search);
+    params.set('panel', 'history');
     params.set('view', 'sessions');
     params.set('trace', JSON.stringify(request));
     setSearchParams(params, { replace: false });
@@ -1333,7 +1332,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
           ) : panel === 'quota' ? (
             <ProviderQuotaPanel />
           ) : panel !== 'history' ? (
-            redirectingLimits ? null : <RequestGovernanceView />
+            <RequestGovernanceView view={rawPanel === 'limits' ? 'limits' : 'realtime'} />
           ) : <>
           <LiveBand onOpen={() => { selectPanel('realtime'); }} />
           <FilterBar

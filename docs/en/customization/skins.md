@@ -138,6 +138,8 @@ Kiki's built-in palettes hold WCAG AA (4.5:1) for body, secondary, faint and sem
 - `display` — headings and the wordmark
 - `mono` — code, terminal, numbers
 
+Interface headings follow `sans` by default. A skin's explicit `display` stack takes precedence, even when you customize the interface font. Reply headings continue to follow the reply font.
+
 Values are **font family stacks only**. A skin cannot load a font file; name families already installed on the machine, or already bundled with Kiki (`Instrument Sans`, `Newsreader`, `JetBrains Mono`, `Space Grotesk`, `Fraunces`). Parentheses, semicolons and braces are rejected, so `url(...)` is not expressible.
 
 Always end a stack with a CJK-capable family or a generic (`sans-serif`, `serif`, `monospace`), or Chinese text falls back unpredictably.

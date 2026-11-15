@@ -138,6 +138,8 @@ Kiki 内置配色的正文、辅助字、提示字与语义文字在 `canvas`、
 - `display` —— 标题和字标
 - `mono` —— 代码、终端、数字
 
+界面标题默认跟随 `sans`。皮肤明确指定的 `display` 字体栈优先，即使你自定义了界面字体也会保留；回复标题仍跟随回复字体。
+
 值**只能是字体族栈**。皮肤不能加载字体文件；只能写机器上已安装的字体，或 Kiki 已经内置的字体（`Instrument Sans`、`Newsreader`、`JetBrains Mono`、`Space Grotesk`、`Fraunces`）。括号、分号和花括号会被拒绝，所以 `url(...)` 根本无法表达。
 
 字体栈结尾一定要放一个能显示中文的字体或通用族（`sans-serif`、`serif`、`monospace`），否则中文的回退不可预期。
