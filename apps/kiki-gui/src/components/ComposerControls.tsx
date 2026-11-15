@@ -67,6 +67,9 @@ export const STATUS_SEGMENT_CLASS =
 /** Added to a segment whose value differs from the inherited default. */
 export const STATUS_SEGMENT_SET = 'text-ink';
 
+export const COMPOSER_ICON_BUTTON_CLASS =
+  'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none aria-expanded:bg-paper aria-expanded:text-ink disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10';
+
 /** The segment's kind icon: faint at rest, follows the text on hover/open. */
 export const STATUS_SEGMENT_ICON_CLASS =
   'text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] group-hover/segment:text-current group-aria-expanded/segment:text-current';
@@ -1509,7 +1512,7 @@ export function AddMenu({
 
   return (
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Escape/arrow handling for the open panel
-    <div ref={rootRef} className="relative self-start" data-add-menu data-plan-select onKeyDown={onKeyDown}>
+    <div ref={rootRef} className="relative self-center" data-add-menu data-plan-select onKeyDown={onKeyDown}>
       <button
         ref={triggerRef}
         type="button"
@@ -1519,7 +1522,7 @@ export function AddMenu({
         aria-label={t('composer.addMenuAria')}
         title={t('composer.addMenuAria')}
         onClick={() => { if (open) close(); else { drilledRef.current = false; onViewChange('root'); } }}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none aria-expanded:bg-paper aria-expanded:text-ink pointer-coarse:h-10 pointer-coarse:w-10"
+        className={COMPOSER_ICON_BUTTON_CLASS}
       >
         <svg width="14" height="14" viewBox="0 0 12 12" fill="none" aria-hidden
           className={`transition-transform duration-[var(--kiki-motion-quick)] motion-reduce:transition-none ${open ? 'rotate-45' : ''}`}>

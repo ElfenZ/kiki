@@ -3491,6 +3491,128 @@ describe('PreviewWorkspace plugin panel tabs & session bridge', () => {
     return <div data-location-probe={`${location.pathname}${location.search}`} />;
   }
 
+  it('bridges a sessionless shell seat, isolates workspace switches, and preserves the composer', async () => {
+    const slots: readonly PluginGuiSlotContribution[] = [{
+      slot: 'composer-toolbar', pluginId: 'file-tree', id: 'open-tree', tone: 'neutral', order: 0,
+      label: { default: 'Directory tree' }, action: { kind: 'open_plugin_panel', panelId: 'tree' },
+    }];
+    let selectWorkspace: (id: string) => void = () => {};
+    function Seat({ workspaceId }: { workspaceId: string }) {
+      const mediaPreview = useMediaPreview();
+      const seat = useMemo(() => ({
+        phase: 'hero' as const, mediaPreview,
+        composer: <div><textarea defaultValue="Keep this draft" /><PluginComposerSlots slots={slots} workspaceId={workspaceId} /></div>,
+      }), [mediaPreview, workspaceId]);
+      useRegisterSeat(seat);
+      return null;
+    }
+    function NewPage() {
+      const [workspaceId, setWorkspaceId] = useState('ws-a');
+      selectWorkspace = setWorkspaceId;
+      return <MediaPreviewProvider key={workspaceId} cwd={`/work/${workspaceId}`} registerSessionOpener={false}>
+        <Seat workspaceId={workspaceId} />
+      </MediaPreviewProvider>;
+    }
+    const post = vi.fn();
+    const frameWindow = vi.spyOn(HTMLIFrameElement.prototype, 'contentWindow', 'get').mockReturnValue({ postMessage: post } as unknown as Window);
+    const client = connectionMock.activeClient as { getPluginPanelDocument: ReturnType<typeof vi.fn<(...args: unknown[]) => Promise<{ html: string }>>> };
+    client.getPluginPanelDocument.mockClear();
+    const probe = makeRoot();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await renderSettled(probe.root, <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/new']}><LocationProbe /><SidebarSnapshotEcho />
+        <Routes><Route element={<ConversationShell />}><Route path="/new" element={<NewPage />} /></Route></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>);
+    const textarea = probe.container.querySelector('textarea')!;
+    textarea.focus();
+    const open = async () => {
+      await act(async () => { probe.container.querySelector<HTMLButtonElement>('[data-plugin-composer-slot="file-tree:open-tree"]')!.click(); });
+      await flushMicrotasks();
+    };
+    await open();
+    expect(probe.container.querySelector<HTMLElement>('[data-location-probe]')?.dataset['locationProbe']).toBe('/new');
+    expect(client.getPluginPanelDocument).toHaveBeenLastCalledWith('file-tree', 'tree', { workspace_id: 'ws-a' });
+    const firstFrame = workspace().querySelector<HTMLIFrameElement>('iframe')!;
+    await act(async () => { firstFrame.dispatchEvent(new Event('load')); });
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ kind: 'init', sessionId: null, workspaceId: 'ws-a' }), '*');
+    expect(probe.container.querySelector<HTMLElement>('[data-snapshot-session]')?.dataset['snapshotSession']).toBe('');
+    expect(requestSessionPluginPanelOpen({ pluginId: 'file-tree', panelId: 'tree' }, undefined)).toBe(false);
+    await act(async () => { Array.from(workspace().querySelectorAll('button')).find((button) => button.textContent?.trim() === '»')!.click(); });
+    await open();
+    expect(workspace().hidden).toBe(false);
+    expect(workspace().querySelector('iframe')).toBe(firstFrame);
+    await open();
+    expect(workspace().hidden).toBe(true);
+    await open();
+    expect(workspace().hidden).toBe(false);
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })); });
+    expect(workspace().hidden).toBe(true);
+    await open();
+    expect(workspace().hidden).toBe(false);
+    textarea.focus();
+    await act(async () => { selectWorkspace('ws-b'); });
+    expect(probe.container.querySelector('textarea')).toBe(textarea);
+    expect(textarea.value).toBe('Keep this draft');
+    expect(document.activeElement).toBe(textarea);
+    expect(firstFrame.isConnected).toBe(false);
+    expect(probe.container.querySelector('[data-preview-workspace]')).toBeNull();
+    await open();
+    expect(client.getPluginPanelDocument).toHaveBeenLastCalledWith('file-tree', 'tree', { workspace_id: 'ws-b' });
+    const secondFrame = workspace().querySelector<HTMLIFrameElement>('iframe')!;
+    await act(async () => { secondFrame.dispatchEvent(new Event('load')); });
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ kind: 'init', sessionId: null, workspaceId: 'ws-b' }), '*');
+    await act(async () => { workspace().querySelector<HTMLButtonElement>('[data-plugin-panel-close]')!.click(); });
+    expect(secondFrame.isConnected).toBe(false);
+    await open();
+    expect(workspace().querySelector('iframe')).not.toBeNull();
+    client.getPluginPanelDocument.mockRejectedValueOnce(new Error('Workspace unavailable'));
+    await act(async () => { selectWorkspace('ws-unavailable'); });
+    await open();
+    expect(workspace().querySelector('[data-plugin-panel-error]')?.textContent).toContain('Workspace unavailable');
+    expect(workspace().querySelector('iframe')).toBeNull();
+    expect(probe.container.querySelector<HTMLElement>('[data-location-probe]')?.dataset['locationProbe']).toBe('/new');
+    await act(async () => { workspace().querySelector<HTMLButtonElement>('[data-plugin-panel-error] button')!.click(); });
+    await flushMicrotasks();
+    expect(workspace().querySelector('iframe')).not.toBeNull();
+    let finishOldDocument: (document: { html: string }) => void = () => {};
+    client.getPluginPanelDocument.mockImplementationOnce(() => new Promise((resolve) => { finishOldDocument = resolve; }));
+    await act(async () => { selectWorkspace('ws-slow'); });
+    await open();
+    expect(workspace().querySelector('iframe')).toBeNull();
+    await act(async () => { selectWorkspace('ws-b'); });
+    await open();
+    const currentFrame = workspace().querySelector('iframe');
+    await act(async () => { finishOldDocument({ html: '<p>Obsolete workspace</p>' }); });
+    await flushMicrotasks();
+    expect(workspace().querySelector('iframe')).toBe(currentFrame);
+    expect(currentFrame?.getAttribute('srcdoc')).not.toContain('Obsolete workspace');
+    frameWindow.mockRestore();
+  });
+
+  it('remounts the plugin host when the same tab key targets a different workspace without a new title', async () => {
+    function RetargetProbe() {
+      const preview = useMediaPreview();
+      return <>
+        <button data-target-a onClick={() => preview?.openPluginPanel?.('file-tree', 'tree', 'Directory tree', 'ws-a')}>A</button>
+        <button data-target-b onClick={() => preview?.openPluginPanel?.('file-tree', 'tree', undefined, 'ws-b')}>B</button>
+      </>;
+    }
+    const probe = makeRoot();
+    await renderSettled(probe.root, <QueryClientProvider client={new QueryClient()}>
+      <MediaPreviewProvider registerSessionOpener={false}><RetargetProbe /></MediaPreviewProvider>
+    </QueryClientProvider>);
+    await act(async () => { probe.container.querySelector<HTMLButtonElement>('[data-target-a]')!.click(); });
+    await flushMicrotasks();
+    const frameA = workspace().querySelector('iframe');
+    expect(frameA).not.toBeNull();
+    await act(async () => { probe.container.querySelector<HTMLButtonElement>('[data-target-b]')!.click(); });
+    await flushMicrotasks();
+    expect(workspace().querySelector('iframe')).not.toBe(frameA);
+    expect(workspace().querySelector('iframe')?.title).toBe('Directory tree');
+    expect(workspace().querySelectorAll('[data-preview-tab="plugin:file-tree:tree"]')).toHaveLength(1);
+  });
+
   it('sets PluginPanelHost rate limit to 150 requests per 10s window for live device streams', () => {
     expect(MAX_REQUESTS_PER_WINDOW).toBe(150);
   });

@@ -518,6 +518,14 @@ return { output: text };
 
 对于插件自有密钥，使用 `await context.credentials.status("apiKey")` 和 `await context.credentials.set("apiKey", value)`。状态返回 `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`，不返回密钥。字符串替换原值，`null` 清除。仅接受声明为密钥的字段，写入须声明 `permissions.secrets`。这些操作沿用 Kiki 的凭据存储。设置读取返回 `secretsConfigured`；更新设置时，省略字段保留原值，传字符串替换，传 `null` 清除。
 
+### 从面板打开原生文件预览
+
+沙箱面板可以把工作区文件打开到 Kiki 预览侧边栏，复用原生 Markdown 渲染及编辑器原有的可用条件。存在原生预览区域时，GUI 会在 `kiki.panel.v1` 的 `init` 消息中，通过 `capabilities` 数组声明 `plugin.openFile`。如果没有该能力，应显示宿主不支持的错误，不要声称文件已经打开。
+
+通过 `window.parent.postMessage` 发送 `{ channel: 'kiki.panel.v1', kind: 'request', id: 1, method: 'plugin.openFile', path: 'README.md' }`。路径必须相对工作区，最多 4096 字符。宿主固定插件、面板及会话或工作区，消息中的目标 ID 不能改变作用范围。插件必须在该范围启用、声明文件系统权限，且面板不能是设置面板。服务器拒绝 URL、绝对路径、父目录跳转、不存在的文件、目录和逃出工作区的符号链接。即使声明了 `fs: 'outside'`，此桥接也不授予工作区外访问权。
+
+GUI 创建原生标签页后返回 `ok: true` 和 `result: { opened: true }`；这只确认标签页打开，不保证文件内容加载成功。失败返回 `ok: false` 及字符串 `error`。iframe 沙箱仍为 `allow-scripts`，不需要访问父页面 DOM 或认证 token。为已有宿主增加此桥接时，需要重新构建 GUI 和服务器，再从源目录重装插件并重新打开面板。
+
 ### 外部 harness 账号来源
 
 账号来源插件可为指定的[外部 harness](../configuration/config-files.md#外部-harness-默认设置)提供账号。安装并启用插件，在插件中登录，然后为 harness 实例选择该来源和账号。默认 AGY CLI 桥仍使用原有登录。如果选定账号已退出登录，或插件已停用、卸载，请恢复该账号或明确另选一个；Kiki 不会自动换号。

@@ -59,6 +59,7 @@ import {
 } from '../protocol/rest-plugin';
 import { parseActionSuffix } from './action-suffix';
 import { resolvePluginUsageWorkspace } from './pluginUsage';
+import { pluginPreviewPath } from './pluginPreviewPath';
 
 const pluginContextQuery = z.object({ workspace_id: z.string().min(1).optional(), session_id: z.string().min(1).optional() }).refine((query) => query.workspace_id === undefined || query.session_id === undefined);
 async function pluginContextWorkspace(core: Scope, query: { workspace_id?: string; session_id?: string }): Promise<string | undefined> {
@@ -439,12 +440,32 @@ export function registerPluginsRoutes(
           reply.send(errEnvelope(ErrorCode.SESSION_NOT_FOUND, 'Session not found', req.id));
           return;
         }
+        const previewWorkspaceId = req.body.method === 'plugin.openFile' ? req.body.workspace_id : undefined;
         if (panel.slot !== 'settings' && core.accessor.get(IPluginUsageService).enabled()) {
-          const workspaceId = await pluginContextWorkspace(core, { session_id: sessionId });
+          const workspaceId = await pluginContextWorkspace(core, { session_id: sessionId, workspace_id: previewWorkspaceId });
           if (!await core.accessor.get(IPluginUsageService).allows(workspaceId, info.id, sessionId)) {
             reply.send(errEnvelope(ErrorCode.PLUGIN_NOT_FOUND, 'Panel is not enabled in this workspace', req.id));
             return;
           }
+        }
+        if (req.body.method === 'plugin.openFile') {
+          if (panel.slot === 'settings' || info.manifest?.kiki?.permissions?.fs === undefined || (sessionId === undefined) === (previewWorkspaceId === undefined)) {
+            reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, 'File preview requires a workspace panel with filesystem permission and one target', req.id));
+            return;
+          }
+          const target = previewWorkspaceId !== undefined ? { workspace_id: previewWorkspaceId } : { session_id: sessionId! };
+          const workspace = await resolvePluginUsageWorkspace(core, target);
+          if (workspace === undefined) {
+            reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, 'Preview workspace was not found', req.id));
+            return;
+          }
+          try {
+            const path = await pluginPreviewPath(workspace.root, req.body.path);
+            reply.send(okEnvelope({ result: { path } }, req.id));
+          } catch (error) {
+            reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, error instanceof Error ? error.message : 'Invalid preview path', req.id));
+          }
+          return;
         }
         if (req.body.method === 'plugin.call') {
           const result = await core.accessor.get(IPluginHostService).requestPanel(info.id, req.params.panel_id, req.body.action, req.body.args);

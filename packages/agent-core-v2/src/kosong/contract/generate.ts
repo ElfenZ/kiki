@@ -144,7 +144,10 @@ export async function generate(
     const taps = options?.streamTaps;
     const tapControl = taps !== undefined && taps.length > 0 ? new RecoveryTapControl() : undefined;
 
-    for await (const part of stream) {
+    for await (const rawPart of stream) {
+      const part = rawPart.type === 'think' && options?.reasoningReplayKey !== undefined
+        ? { ...rawPart, reasoningReplayKey: options.reasoningReplayKey }
+        : rawPart;
       const arrivedAt = Date.now();
       if (firstPartAt === undefined) {
         firstPartAt = arrivedAt;

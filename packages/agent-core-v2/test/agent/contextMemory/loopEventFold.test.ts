@@ -41,6 +41,18 @@ describe('loop-event fold parity', () => {
     }));
   }
 
+  it('preserves reasoning provenance across serialized loop replay and a restored context tail', () => {
+    const part = { type: 'think' as const, think: 'reasoning', encrypted: 'signature-example', reasoningReplayKey: 'v1:target-example' };
+    const events: LoopRecordedEvent[] = [
+      { type: 'step.begin', uuid: 'signed-step' },
+      { type: 'content.part', stepUuid: 'signed-step', part },
+      { type: 'step.end', uuid: 'signed-step' },
+    ];
+    const restored = JSON.parse(JSON.stringify(foldAll([], events.slice(0, 2)))) as ContextMessage[];
+    expect(foldAll(restored, events.slice(2))[0]?.content).toEqual([part]);
+    expect(foldAll([], JSON.parse(JSON.stringify(events)) as LoopRecordedEvent[])[0]?.content).toEqual([part]);
+  });
+
   it('revises split provider user text without adding another user message', () => {
     const first: ContextMessage = { role: 'user', id: 'external-user', providerMessageId: 'vendor-user', content: [{ type: 'text', text: 'hello ' }], toolCalls: [], origin: { kind: 'unknown' } };
     const reply: ContextMessage = { role: 'assistant', content: [{ type: 'think', think: 'planning' }], toolCalls: [] };

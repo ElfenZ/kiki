@@ -180,9 +180,10 @@ export function ComposerHeader({
       ref={rootRef}
       data-composer-header
       data-header-open={effectiveOpen ?? undefined}
+      data-header-pinned={pinned ? '' : undefined}
       className="composer-header"
     >
-      {shown !== undefined ? (
+      {shown !== undefined && !pinned ? (
         // Backdrop of the phone bottom sheet (CSS keeps it display:none at
         // ≥768px); tapping it is the outside-tap close.
         <div

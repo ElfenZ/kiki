@@ -6,6 +6,7 @@ export type PanelRequestMethod =
   | 'session.sendMessage'
   | 'plugin.call'
   | 'plugin.openExternal'
+  | 'plugin.openFile'
   | 'plugin.installPrerequisite'
   | 'plugin.settings.get'
   | 'plugin.settings.patch'
@@ -20,6 +21,7 @@ export interface PanelRequest {
   readonly action?: unknown;
   readonly args?: unknown;
   readonly url?: unknown;
+  readonly path?: unknown;
   readonly prerequisiteId?: unknown;
   readonly consent?: unknown;
   readonly values?: unknown;
@@ -30,6 +32,7 @@ const PANEL_METHODS: readonly string[] = [
   'session.sendMessage',
   'plugin.call',
   'plugin.openExternal',
+  'plugin.openFile',
   'plugin.installPrerequisite',
   'plugin.settings.get',
   'plugin.settings.patch',
@@ -60,7 +63,12 @@ export function patchValues(value: unknown): Record<string, string | number | bo
   return values;
 }
 
-export function bridgeBody(request: PanelRequest, sessionId?: string): PluginPanelBridgeRequest | string {
+export function bridgeBody(request: PanelRequest, sessionId?: string, workspaceId?: string): PluginPanelBridgeRequest | string {
+  if (request.method === 'plugin.openFile') {
+    if (typeof request.path !== 'string' || request.path.length === 0 || request.path.length > 4096 || /[\u0000-\u001F]/.test(request.path)) return 'invalid file path';
+    if (sessionId === undefined && workspaceId === undefined) return 'no workspace';
+    return { method: 'plugin.openFile', path: request.path, session_id: workspaceId === undefined ? sessionId : undefined, workspace_id: workspaceId };
+  }
   if (request.method === 'plugin.models.list') {
     return { method: 'plugin.models.list' };
   }

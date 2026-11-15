@@ -517,6 +517,14 @@ A custom panel backend receives `PluginPanelContext` as the third argument of `h
 
 For a plugin-owned secret, use `await context.credentials.status("apiKey")` and `await context.credentials.set("apiKey", value)`. Status returns `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`, never the secret. A string replaces the value; `null` clears it. Only declared secret fields are accepted, and writing requires `permissions.secrets`. These calls use Kiki's existing credential storage. Settings reads return `secretsConfigured`; settings patches keep an omitted secret, replace a supplied string and clear a supplied `null`.
 
+### Native file previews from panels
+
+A sandboxed panel can open a workspace file in Kiki's preview sidebar, using the same Markdown renderer and the native editor's existing availability rules. The GUI advertises `plugin.openFile` in the `capabilities` array of its `kiki.panel.v1` `init` message when a native preview surface is available. If the capability is absent, show an unsupported-host error rather than claiming the file opened.
+
+Send `{ channel: 'kiki.panel.v1', kind: 'request', id: 1, method: 'plugin.openFile', path: 'README.md' }` through `window.parent.postMessage`. The path must be workspace-relative and at most 4096 characters. The host pins the plugin, panel and session or workspace; payload target IDs cannot redirect the request. The plugin must be enabled for that target, declare filesystem permission, and use a non-settings panel. The server rejects URLs, absolute paths, parent traversal, missing files, directories, and symbolic links that escape the workspace. This bridge does not grant access outside the workspace, even with `fs: 'outside'`.
+
+The GUI replies with `ok: true` and `result: { opened: true }` after opening the native tab; this acknowledges tab creation, not successful content loading. Failures use `ok: false` and a string `error`. Keep the iframe sandbox as `allow-scripts`; no parent DOM access or authentication token is needed. Rebuild both GUI and server when adding this bridge to an existing host, then reinstall the plugin source and reopen its panel.
+
 ### External harness account sources
 
 An account-source plugin lets users choose one of its accounts for a specific [external harness](../configuration/config-files.md#external-harness-defaults). Install and enable the plugin, sign in through the plugin, then select its source and account for the harness instance. The default AGY CLI bridge keeps its existing login. If a selected account is signed out or the plugin is disabled or missing, restore that account or explicitly choose another one; Kiki does not switch accounts for you.

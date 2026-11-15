@@ -21,6 +21,23 @@ test('fixture preflight permits the client request correlation header', async ()
   }
 });
 
+test('plugin freshness control emits a global fact without session routing metadata', async () => {
+  const server = await startFixtureServer({ port: 0, scenario: 'hero-shell' });
+  const emitted = [];
+  const emitGlobal = server.klient.emitGlobal.bind(server.klient);
+  server.klient.emitGlobal = (type, payload) => { emitted.push({ type, payload }); emitGlobal(type, payload); };
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.http.address().port}/__control`, {
+      method: 'POST', headers: { authorization: 'Bearer kiki-fixture-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'plugins_changed' }),
+    });
+    const body = await response.json();
+    assert.equal(body.code, 0);
+    assert.deepEqual(emitted, [{ type: 'event.plugin.changed', payload: {} }]);
+    assert.equal(server.sessions.size, 0);
+  } finally { await server.stop(); }
+});
+
 test('work_changed fixture preserves execution facts through REST and clears them for an old host', async () => {
   const server = await startFixtureServer({ port: 0, scenario: 'basic-stream' });
   const origin = `http://127.0.0.1:${server.http.address().port}`;

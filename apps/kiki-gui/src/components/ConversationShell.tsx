@@ -46,6 +46,7 @@ import { Outlet, useMatch } from 'react-router-dom';
 
 import { SeatFileDropContext, type SeatFileDrop } from './seatFileDrop';
 import { ToastAnchor } from './Toasts';
+import { MediaPreviewContext, type MediaPreviewApi } from './mediaPreviewContext';
 
 export type ConversationPhase = 'hero' | 'settling' | 'active';
 
@@ -58,6 +59,8 @@ export type ConversationPhase = 'hero' | 'settling' | 'active';
 export interface ConversationSeat {
   readonly phase: ConversationPhase;
   readonly composer: ReactNode;
+  /** Preview context for the composer rendered outside its route's subtree. */
+  readonly mediaPreview?: MediaPreviewApi | null;
   /** An open cockpit rail temporarily takes the preview's space. */
   readonly cockpit?: boolean;
 }
@@ -307,7 +310,9 @@ export function ConversationShell() {
                 {phase === 'hero' ? <HeroGlow className="hero-glow" /> : null}
                 <div ref={dockRef} className="conversation-dock-slot" />
                 <SeatFileDropContext.Provider value={seatFileDrop}>
-                  {seat?.composer ?? null}
+                  <MediaPreviewContext.Provider value={seat?.mediaPreview ?? null}>
+                    {seat?.composer ?? null}
+                  </MediaPreviewContext.Provider>
                 </SeatFileDropContext.Provider>
                 <div ref={heroFooterRef} className="conversation-herofooter-slot" />
                 {/* Docked: toasts rise from just above the card, inside this

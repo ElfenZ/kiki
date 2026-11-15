@@ -109,6 +109,7 @@ export interface RawResponseObserver {
 }
 
 export interface GenerateOptions {
+  reasoningReplayKey?: string;
   rawResponseObserver?: RawResponseObserver;
   streamTaps?: readonly LLMStreamTapObserver[];
   deterministicVendorFields?: Readonly<Record<string, TransportJsonValue>>;

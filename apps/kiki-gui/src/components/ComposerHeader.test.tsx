@@ -122,13 +122,18 @@ describe('ComposerHeader', () => {
     expect(queue.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('ignores the backdrop while a detail is pinned open (the queue edit hold)', async () => {
-    const { container } = await renderHeader({ queue: section('queue', { forceOpen: true }) });
+  it('keeps pinned queue editing inline without a blocking phone backdrop, restoring the sheet when editing ends', async () => {
+    const { container, root } = await renderHeader({ queue: section('queue', { forceOpen: true }) });
     const queue = half(container, 'queue');
     expect(queue.getAttribute('aria-expanded')).toBe('true');
-    const backdrop = container.querySelector<HTMLElement>('[data-header-backdrop]')!;
-    await act(async () => { backdrop.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
+    expect(container.querySelector('[data-header-pinned]')).not.toBeNull();
+    expect(container.querySelector('[data-header-backdrop]')).toBeNull();
+    await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); });
     expect(queue.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => { root.render(<ComposerHeader queue={section('queue')} />); });
+    expect(container.querySelector('[data-header-pinned]')).toBeNull();
+    await click(queue);
+    expect(container.querySelector('[data-header-backdrop]')).not.toBeNull();
   });
 
   it('fades the queue text once when its count grows after the session settled, never on the cold load', async () => {

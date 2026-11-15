@@ -679,6 +679,35 @@ describe('stepRetry plugin', () => {
     expect(rpcEvents('turn.step.retrying')).toEqual([]);
   });
 
+  it.each(['failed', 'error'] as const)('does not retry a Responses invalid_encrypted_content %s event', async shape => {
+    let calls = 0;
+    ctx = createRetryTestAgent(
+      llmGenerateServices(async () => {
+        calls += 1;
+        const error = { code: 'invalid_encrypted_content', message: 'Request rejected.' };
+        const source = (async function* () {
+          yield shape === 'failed'
+            ? { type: 'response.failed', response: { id: 'failed', status: 'failed', output: [], error } }
+            : { type: 'error', ...error };
+        })();
+        for await (const part of new OpenAIResponsesStreamedMessage(source, true)) void part;
+        throw new Error('Expected a provider error');
+      }),
+      { initialConfig: { retry: { policies: [{ match: '.*', retry: true, maxAttempts: 5, backoff: 0 }] } } },
+    );
+    void ctx.dispatcher.dispatch(new TurnStarted({ turnId: 1, origin: { kind: 'user' } }));
+    const loop = ctx.get(IAgentLoopService);
+    loop.enqueue(new ContinuationStepRequest());
+
+    const result = await loop.run({ turnId: 1 });
+
+    expect(result.type).toBe('failed');
+    if (result.type !== 'failed') throw new Error('Expected the turn to fail');
+    expect(result.error).toMatchObject({ name: 'APIStatusError', statusCode: 400 });
+    expect(calls).toBe(1);
+    expect(rpcEvents('turn.step.retrying')).toEqual([]);
+  });
+
   it('honors the retry section attempt budget when no policy matches', async () => {
     vi.useFakeTimers();
     let calls = 0;

@@ -45,6 +45,7 @@ export interface PluginTab {
   readonly pluginId: string;
   readonly panelId: string;
   readonly title?: string;
+  readonly workspaceId?: string;
 }
 
 export type PreviewTab = ResourceTab | WebTab | PanelTab | SkillTab | PluginTab;
@@ -181,10 +182,18 @@ export function openPreviewTab(
   const existingIndex = state.tabs.findIndex((t) => previewTabKey(t, cwd) === key);
   if (existingIndex !== -1) {
     const existing = state.tabs[existingIndex];
+    if (tab.kind === 'plugin' && existing?.kind === 'plugin') {
+      const title = tab.title?.trim() ? tab.title : existing.title;
+      if (title === existing.title && tab.workspaceId === existing.workspaceId) {
+        return state.active === key ? state : { ...state, active: key };
+      }
+      const updated = [...state.tabs];
+      updated[existingIndex] = { ...tab, title };
+      return { tabs: updated, active: key };
+    }
     if (
       (tab.kind === 'panel' && tab.title && existing?.kind === 'panel') ||
       (tab.kind === 'web' && tab.title && existing?.kind === 'web') ||
-      (tab.kind === 'plugin' && tab.title !== undefined && tab.title.trim() !== '' && existing?.kind === 'plugin') ||
       (tab.kind === 'resource' &&
         existing?.kind === 'resource' &&
         tab.resource.source.kind === 'session-copy' &&

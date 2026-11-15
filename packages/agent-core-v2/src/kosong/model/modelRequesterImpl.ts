@@ -34,6 +34,7 @@ import {
 } from './modelRequester';
 import { isApiDefault } from './parameters';
 import { verifyAndApplyPreBaselinePatch } from './requestInvariantGuard';
+import { projectReasoningReplay, reasoningReplayKey } from './reasoningReplay';
 
 /** The request executor — the only production code that calls
  *  `IProtocolAdapterRegistry.createChatProvider`: it lazily composes exactly one immutable
@@ -47,6 +48,7 @@ import { verifyAndApplyPreBaselinePatch } from './requestInvariantGuard';
 export class ModelRequesterImpl implements ModelRequester {
   private cachedChatProvider: ChatProvider | undefined;
   private readonly adapterBindingKey: string | undefined;
+  private readonly reasoningReplayKey: string;
 
   constructor(
     readonly model: Model,
@@ -54,6 +56,7 @@ export class ModelRequesterImpl implements ModelRequester {
     private readonly admission?: RequestAdmissionPort,
   ) {
     this.adapterBindingKey = protocolRegistry.adapterCacheKey?.(model.protocol, model.providerType);
+    this.reasoningReplayKey = reasoningReplayKey(model);
   }
 
   private assertAdapterBinding(): void {
@@ -165,19 +168,21 @@ export class ModelRequesterImpl implements ModelRequester {
   ): Promise<void> {
     signal?.throwIfAborted();
     this.assertAdapterBinding();
+    const messages = projectReasoningReplay(input.messages, this.model, this.reasoningReplayKey);
     const configured = this.model.generationParameters;
     const preferredTokens = this.model.maxCompletionTokens;
     const requestedTokens = params?.maxCompletionTokens;
     const limit = Math.min(preferredTokens ?? Infinity, requestedTokens ?? Infinity, this.model.maxOutputSize ?? Infinity);
     const maxContextTokens = params?.maxContextTokens ?? this.model.maxContextSize;
-    const canClampToWindow = maxContextTokens > 0 && params?.usedContextTokensTrusted !== false;
+    const canClampToWindow = maxContextTokens > 0 && params?.usedContextTokensTrusted !== false && messages === input.messages;
     const usedContextTokens = canClampToWindow ? params?.usedContextTokens : undefined;
-    const available = canClampToWindow ? maxContextTokens - (usedContextTokens ?? 0) : Infinity;
+    const projectedWindow = messages !== input.messages && maxContextTokens > 0;
+    const available = canClampToWindow ? maxContextTokens - (usedContextTokens ?? 0) : projectedWindow ? maxContextTokens : Infinity;
     if (available <= 0) {
       throw new Error2(CONFIG_INVALID_ERROR_CODE, `Model "${this.model.id}" has no remaining context for output`);
     }
     const cap = Math.min(limit, available);
-    const hasBudget = Number.isFinite(limit) || (canClampToWindow && (params?.maxContextTokens !== undefined || (usedContextTokens ?? 0) > 0));
+    const hasBudget = Number.isFinite(limit) || ((canClampToWindow || projectedWindow) && (params?.maxContextTokens !== undefined || (usedContextTokens ?? 0) > 0));
     const modelRequestParams = { ...this.model.requestParams };
     if (isApiDefault(configured?.temperature)) delete modelRequestParams['temperature'];
     if (isApiDefault(configured?.topP)) delete modelRequestParams['top_p'];
@@ -191,6 +196,7 @@ export class ModelRequesterImpl implements ModelRequester {
     let decodeStats: StreamDecodeStats | undefined;
 
     const baseOptions: GenerateOptions = {
+      reasoningReplayKey: this.model.protocol === 'anthropic' || this.model.protocol === 'openai_responses' ? this.reasoningReplayKey : undefined,
       signal,
       streamTaps: params.streamTaps,
       cacheKey: params?.cacheKey,
@@ -227,6 +233,7 @@ export class ModelRequesterImpl implements ModelRequester {
 
     const options = verifyAndApplyPreBaselinePatch({
       ...input,
+      messages,
       logicalRequestId: params.attribution.logicalRequestId,
       sessionId: params.attribution.sessionId,
       agentId: params.attribution.agentId,
@@ -264,7 +271,7 @@ export class ModelRequesterImpl implements ModelRequester {
               provider,
               input.systemPrompt,
               [...input.tools],
-              [...input.messages],
+              [...messages],
               {
                 onMessagePart: (part) => {
                   firstChunkAt ??= Date.now();

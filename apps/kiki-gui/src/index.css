@@ -1412,14 +1412,14 @@ body[data-pane-resizing='true'] {
     z-index: 44;
     background-color: rgb(var(--kiki-shadow-ink) / 0.22);
   }
-  .composer-header-panel[data-header-panel] {
+  .composer-header:not([data-header-pinned]) .composer-header-panel[data-header-panel] {
     position: fixed;
     right: 0;
     bottom: 0;
     left: 0;
     z-index: 45;
   }
-  .composer-header-panel[data-header-panel] .composer-header-scroll {
+  .composer-header:not([data-header-pinned]) .composer-header-panel[data-header-panel] .composer-header-scroll {
     max-height: min(70vh, calc(var(--kiki-visual-height, 100vh) - 96px));
     margin: 0;
     padding-bottom: calc(4px + var(--kiki-safe-bottom-inset));

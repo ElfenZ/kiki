@@ -5567,6 +5567,9 @@ class FixtureServer {
         found.history = [...found.history, revision];
         return this.envelope(res, { revision });
       }
+      case 'plugins_changed':
+        this.klient.emitGlobal('event.plugin.changed', {});
+        return this.envelope(res, { emitted: 'event.plugin.changed' });
       case 'plugin_settings_fail_next':
         this.pluginSettingsFailNext = typeof body.plugin_id === 'string' ? body.plugin_id : undefined;
         return this.envelope(res, { armed: this.pluginSettingsFailNext !== undefined });

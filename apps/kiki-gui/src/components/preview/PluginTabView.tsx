@@ -21,6 +21,7 @@ export function PreviewPluginView({
   panelId,
   title,
   sessionId,
+  workspaceId,
   visible,
   isFullscreen = false,
   onToggleFullscreen,
@@ -33,6 +34,7 @@ export function PreviewPluginView({
   readonly panelId: string;
   readonly title?: string;
   readonly sessionId?: string;
+  readonly workspaceId?: string;
   readonly visible: boolean;
   readonly isFullscreen?: boolean;
   readonly onToggleFullscreen?: () => void;
@@ -124,12 +126,12 @@ export function PreviewPluginView({
       </div>
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-paper">
         <PluginPanelHost
-          key={`${pluginId}:${panelId}:${reloadKey}`}
+          key={`${pluginId}:${panelId}:${workspaceId ?? ''}:${reloadKey}`}
           pluginId={pluginId}
           panelId={panelId}
           title={title ?? panelId}
           sessionId={sessionId}
-          workspaceId={undefined}
+          workspaceId={workspaceId}
           variant="workspace"
         />
       </div>

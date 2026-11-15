@@ -71,6 +71,7 @@ const firstRun = vi.hoisted(() => ({
 
 vi.mock('../state/connection', () => ({
   useConnection: () => ({ client: firstRun.client, scopeId: 'first-run', meta: undefined }),
+  useOptionalConnection: () => ({ client: firstRun.client, scopeId: 'first-run', meta: undefined }),
 }));
 
 vi.mock('./discovery', async (importOriginal) => ({
@@ -96,6 +97,7 @@ vi.mock('./ConversationShell', () => {
   const slots = { header: null, dock: null, heroFooter, rail: null, footer: null, preview: null };
   return {
     useConversationShell: () => ({ slots }),
+    useOptionalConversationShell: () => ({ slots }),
     useRegisterSeat: (seat: import('./ConversationShell').ConversationSeat) => { firstRun.seat = seat; },
   };
 });

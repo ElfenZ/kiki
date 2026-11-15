@@ -9,7 +9,7 @@
  * `invoke_plugin_route` calls against `/api/plugins/:pluginId/routes/*`.
  */
 
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query';
 import { UNSAFE_LocationContext, UNSAFE_NavigationContext } from 'react-router-dom';
 
@@ -39,6 +39,9 @@ import * as connectionState from '../../state/connection';
 import type { ConnectionValue } from '../../state/connection';
 import { Icon, resolvePluginSlotIconName, Spinner } from '../icons';
 import { useMediaPreview } from '../mediaPreviewContext';
+import { useMediaQuery } from '../../lib/layoutHooks';
+import { COMPOSER_ICON_BUTTON_CLASS, COMPOSER_PANEL_START, MENU_ROW_CLASS, useComposerPanelAnchor, usePopover } from '../ComposerControls';
+import { POPOVER_SURFACE_CLASS } from '../SearchableSelect';
 
 const EMPTY_GUI_SLOTS: readonly PluginGuiSlotContribution[] = [];
 const FALLBACK_QUERY_CLIENT = new QueryClient({
@@ -64,7 +67,7 @@ function useSafeOptionalConnection(): ConnectionValue | null {
 }
 
 function hasBrokerConnection(connection: ConnectionValue | null | undefined): connection is ConnectionValue {
-  return connection != null && typeof connection.config?.url === 'string';
+  return connection !== null && connection !== undefined && typeof connection.config?.url === 'string';
 }
 
 export interface PluginGuiSlotScope {
@@ -339,7 +342,11 @@ export function useExecutePluginSlotAction() {
           return true;
         }
         if (mediaPreview?.openPluginPanel !== undefined) {
-          mediaPreview.openPluginPanel(pluginId, action.panelId, label);
+          if (mediaPreview.previewPanelOpen && mediaPreview.activePluginPanelKey === `${pluginId}:${action.panelId}`) {
+            mediaPreview.togglePreviewPanel();
+          } else {
+            mediaPreview.openPluginPanel(pluginId, action.panelId, label, workspaceId);
+          }
           return true;
         }
         if (
@@ -429,12 +436,9 @@ export function useExecutePluginSlotAction() {
 }
 
 const TONE_CLASSES: Readonly<Record<PluginComposerToolbarSlotContribution['tone'], string>> = {
-  neutral:
-    'border-hairline bg-paper/70 text-ink-soft hover:border-hairline-strong hover:bg-ink/[0.04] hover:text-ink',
-  accent:
-    'border-accent/25 bg-accent/[0.06] text-accent-ink hover:border-accent/45 hover:bg-accent/[0.1]',
-  warning:
-    'border-amber-rule/40 bg-amber-card/60 text-amber-ink hover:border-amber-rule/70 hover:bg-amber-card',
+  neutral: '',
+  accent: 'text-accent-ink',
+  warning: 'text-amber-ink',
 };
 
 export function PluginComposerSlots({
@@ -456,74 +460,109 @@ export function PluginComposerSlots({
   const toolbarSlots = selectComposerToolbarSlots(effectiveSlots);
   const { execute, busyKey } = useExecutePluginSlotAction();
 
-  if (toolbarSlots.length === 0) return null;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const narrowViewport = useMediaQuery('(max-width: 639px)');
+  const [compactToolbar, setCompactToolbar] = useState(false);
+  const hasSlots = toolbarSlots.length > 0;
+  useLayoutEffect(() => {
+    const toolbar = rootRef.current?.closest('[data-composer-toolbar]');
+    if (toolbar === null || toolbar === undefined || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) setCompactToolbar(entry.contentRect.width < 480);
+    });
+    observer.observe(toolbar);
+    return () => { observer.disconnect(); };
+  }, [hasSlots]);
+  const compact = narrowViewport || compactToolbar;
+  // At most two controls on roomy toolbars; one on compact toolbars. A lone
+  // contribution stays direct, while multiple compact entries share a menu.
+  const directCount = compact && toolbarSlots.length > 1 ? 0 : toolbarSlots.length > 2 ? 1 : toolbarSlots.length;
+  const directSlots = toolbarSlots.slice(0, directCount);
+  const overflowSlots = toolbarSlots.slice(directCount);
+  const menuOpen = open && overflowSlots.length > 0 && !disabled;
+  const close = (refocus?: boolean) => {
+    setOpen(false);
+    if (refocus === true) triggerRef.current?.focus();
+  };
+  const onKeyDown = usePopover(menuOpen, close, rootRef, 'composer-plugin-shortcuts');
+  useComposerPanelAnchor(rootRef, menuOpen);
+  useEffect(() => {
+    if (overflowSlots.length === 0 || disabled) setOpen(false);
+  }, [overflowSlots.length, disabled]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    rootRef.current?.querySelector<HTMLButtonElement>('[data-menu-row]:not(:disabled)')?.focus();
+  }, [menuOpen]);
+
+  if (!hasSlots) return null;
+
+  const renderSlot = (slot: PluginComposerToolbarSlotContribution, inMenu: boolean) => {
+    const key = `${slot.pluginId}:${slot.id}`;
+    const label = resolvePluginLocalizedText(slot.label, locale);
+    const tooltip = slot.tooltip === undefined ? label : resolvePluginLocalizedText(slot.tooltip, locale);
+    const isBusy = busyKey === key;
+    const icon = resolvePluginSlotIconName({
+      icon: slot.icon,
+      pluginId: slot.pluginId,
+      panelId: slot.action.kind === 'open_plugin_panel' ? slot.action.panelId : undefined,
+      fallback: 'plugin',
+    });
+    const badge = slot.badgeText;
+    return <button
+      key={key}
+      type="button"
+      role={inMenu ? 'menuitem' : undefined}
+      data-menu-row={inMenu ? '' : undefined}
+      disabled={disabled || isBusy}
+      aria-busy={isBusy || undefined}
+      title={badge ? `${tooltip} · ${badge}` : tooltip}
+      aria-label={badge ? `${label} · ${badge}` : label}
+      data-plugin-composer-slot={key}
+      data-plugin-slot-tone={slot.tone}
+      onClick={() => {
+        // Keep pending broker actions visible, then close only after success.
+        void execute({ pluginId: slot.pluginId, label, action: slot.action, sessionId, workspaceId, onOpenPanel }, key)
+          .then((handled) => { if (handled && inMenu) close(true); });
+      }}
+      className={`${inMenu ? MENU_ROW_CLASS : `${COMPOSER_ICON_BUTTON_CLASS} relative`} ${TONE_CLASSES[slot.tone]}`}
+    >
+      {isBusy ? <Spinner label={label} /> : <Icon name={icon} size={14} className="shrink-0" />}
+      {inMenu ? <span className="min-w-0 flex-1 truncate">{label}</span> : null}
+      {badge ? <span data-plugin-slot-badge className={inMenu ? 'shrink-0 font-mono text-[11px] text-ink-faint tabular-nums' : 'sr-only'}>{badge}</span> : null}
+      {badge && !inMenu ? <span aria-hidden className="absolute top-1 right-1 h-1 w-1 rounded-full bg-current" /> : null}
+    </button>;
+  };
 
   return (
     <div
-      role="toolbar"
+      ref={rootRef}
+      role="group"
       aria-label={t('pluginSlot.toolbarAria')}
       data-plugin-composer-slots
-      className="-mt-1 mb-2 flex min-w-0 flex-wrap items-center gap-1"
+      onKeyDown={onKeyDown}
+      className="relative flex shrink-0 items-center gap-0.5"
     >
-      {toolbarSlots.map((slot) => {
-        const key = `${slot.pluginId}:${slot.id}`;
-        const label = resolvePluginLocalizedText(slot.label, locale);
-        const tooltip = slot.tooltip === undefined ? label : resolvePluginLocalizedText(slot.tooltip, locale);
-        const isBusy = busyKey === key;
-        const explicitIcon = (slot as { readonly icon?: string }).icon;
-        const panelIdHint = slot.action.kind === 'open_plugin_panel' ? slot.action.panelId : undefined;
-        const slotIconName =
-          explicitIcon !== undefined && explicitIcon.trim() !== ''
-            ? resolvePluginSlotIconName({
-                icon: explicitIcon,
-                pluginId: slot.pluginId,
-                panelId: panelIdHint,
-                fallback: 'plugin',
-              })
-            : /(?:phone|mobile|android|ios)/u.test(slot.pluginId.toLowerCase())
-              ? 'smartphone'
-              : null;
-        return (
-          <button
-            key={key}
-            type="button"
-            disabled={disabled || isBusy}
-            title={tooltip}
-            aria-label={label}
-            data-plugin-composer-slot={`${slot.pluginId}:${slot.id}`}
-            data-plugin-slot-tone={slot.tone}
-            onClick={() => {
-              void execute(
-                {
-                  pluginId: slot.pluginId,
-                  label,
-                  action: slot.action,
-                  sessionId,
-                  workspaceId,
-                  onOpenPanel,
-                },
-                key,
-              );
-            }}
-            className={`inline-flex h-6 max-w-48 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] leading-4 transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-8 ${TONE_CLASSES[slot.tone]}`}
-          >
-            {isBusy ? (
-              <Spinner label={label} />
-            ) : slotIconName !== null ? (
-              <Icon name={slotIconName} size={12} className="shrink-0 text-ink-faint" />
-            ) : null}
-            <span className="truncate font-medium">{label}</span>
-            {slot.badgeText !== undefined && slot.badgeText !== '' ? (
-              <span
-                data-plugin-slot-badge
-                className="shrink-0 font-mono text-[11px] text-ink-faint tabular-nums"
-              >
-                {slot.badgeText}
-              </span>
-            ) : null}
-          </button>
-        );
-      })}
+      {directSlots.map((slot) => renderSlot(slot, false))}
+      {overflowSlots.length > 0 ? <button
+        ref={triggerRef}
+        type="button"
+        data-plugin-composer-more
+        disabled={disabled}
+        aria-label={t('pluginSlot.toolbarAria')}
+        title={t('pluginSlot.toolbarAria')}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        className={COMPOSER_ICON_BUTTON_CLASS}
+        onClick={() => { setOpen((value) => !value); }}
+      ><Icon name="more" size={14} /></button> : null}
+      {menuOpen ? <div
+        role="menu"
+        aria-label={t('pluginSlot.toolbarAria')}
+        data-plugin-composer-menu
+        className={`anim-enter ${COMPOSER_PANEL_START} max-h-[var(--cp-max-h,240px)] w-60 overflow-y-auto p-1 ${POPOVER_SURFACE_CLASS}`}
+      >{overflowSlots.map((slot) => renderSlot(slot, true))}</div> : null}
     </div>
   );
 }

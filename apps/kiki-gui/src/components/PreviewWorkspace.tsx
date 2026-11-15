@@ -54,6 +54,7 @@ import { PreviewSkillView } from './preview/SkillTabView';
 import { PreviewTabStrip } from './preview/TabStrip';
 import { isHtmlPreviewPath, TextTabView } from './preview/TextTabView';
 import { PreviewWebView } from './preview/WebTabView';
+import { anyOverlayOpen } from '../lib/uiBusy';
 
 export { clampPreviewWidth, isHtmlPreviewPath, relativeToCwd };
 
@@ -227,23 +228,24 @@ export function PreviewWorkspace({
     [cwd, normalizedTabs, onActivate, preview],
   );
 
-  // The shared rail owns the first Escape even if this listener runs before
-  // SessionView's rail closer. The next unclaimed Escape exits fullscreen.
+  // The shared rail owns the first Escape; the next exits fullscreen.
+  // A sessionless draft has no SessionView key handler, so it also owns collapse.
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (hidden || (!isFullscreen && sessionId !== undefined)) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || anyOverlayOpen()) return;
       if (workspaceNavigation?.sharedRail?.open) {
         event.preventDefault();
         workspaceNavigation.sharedRail.toggle();
         return;
       }
       event.preventDefault();
-      setIsFullscreen(false);
+      if (isFullscreen) setIsFullscreen(false);
+      else onCollapse();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
-  }, [isFullscreen, workspaceNavigation?.sharedRail]);
+  }, [hidden, isFullscreen, sessionId, onCollapse, workspaceNavigation?.sharedRail]);
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (isFullscreen) return;
@@ -407,6 +409,7 @@ export function PreviewWorkspace({
               tabKey={key}
               pluginId={tab.pluginId}
               panelId={tab.panelId}
+              workspaceId={tab.workspaceId}
               title={tab.title}
               sessionId={sessionId}
               visible={isTabActive && !hidden}

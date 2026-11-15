@@ -25,6 +25,18 @@ describe('previewWorkspace tab reducer (#33)', () => {
     expect(new Set(fiveKinds).size).toBe(5);
   });
 
+  it('retargets the same plugin tab without losing its title, including legacy callers', () => {
+    const panel = { kind: 'plugin', pluginId: 'file-tree', panelId: 'tree' } as const;
+    let state = openPreviewTab(EMPTY_PREVIEW_TABS, { ...panel, title: 'Directory tree', workspaceId: 'ws-a' });
+    state = openPreviewTab(state, { ...panel, workspaceId: 'ws-b' });
+    expect(state.tabs).toEqual([{ ...panel, title: 'Directory tree', workspaceId: 'ws-b' }]);
+    expect(state.active).toBe('plugin:file-tree:tree');
+    expect(openPreviewTab(state, { ...panel, title: ' ', workspaceId: 'ws-b' })).toBe(state);
+    state = openPreviewTab(state, panel);
+    expect(state.tabs).toEqual([{ ...panel, title: 'Directory tree', workspaceId: undefined }]);
+    expect(openPreviewTab(state, panel)).toBe(state);
+  });
+
   it('supports panel, web, skill, and plugin tabs alongside resource tabs', () => {
     let state = openPreviewTab(EMPTY_PREVIEW_TABS, '/a.ts');
     state = openPreviewTab(state, { kind: 'panel', agentId: 'agent-1', title: 'Worker 1' });

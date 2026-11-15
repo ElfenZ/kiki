@@ -1,5 +1,5 @@
 import { cp, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { IPluginHostService, IPluginService } from '@kiki/agent-core-v2';
+import { IPluginHostService, IPluginService, ISessionIndex } from '@kiki/agent-core-v2';
 import { readDefaultPluginCatalog, OFFICIAL_PLUGIN_CATALOG_SOURCE } from '@kiki/agent-core-v2/app/plugin/defaultCatalog';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -262,8 +262,38 @@ describe('server-v2 /api plugins', () => {
     const panelCatalog = await call<{ result: { models: unknown[]; connections: unknown[] } }>('POST', path, { method: 'plugin.models.list' });
     expect(panelCatalog.body.data.result).toEqual(directCatalog.body.data);
     expect(panelCatalog.body.data.result).toMatchObject({ models: expect.any(Array), connections: expect.any(Array) });
+    expect((await call('POST', path, { method: 'plugin.openFile', workspace_id: 'workspace', path: 'note.md' })).body.code).toBe(40001);
     expect((await call('POST', path, { method: 'session.summary', session_id: 'missing' })).body.code).toBe(40001);
     expect((await call('POST', path, { method: 'session.sendMessage', session_id: 'missing', text: 'not submitted' })).body.code).toBe(40001);
+  });
+
+  it('resolves native preview files only for an enabled filesystem panel and its target workspace', async () => {
+    const source = await makePluginDir('preview-tree', '0.1.0');
+    await writeFile(join(source, 'panel.html'), '<main>Tree</main>');
+    await writeFile(join(source, 'kimi.plugin.json'), JSON.stringify({ name: 'preview-tree', version: '0.1.0', 'x-kiki': {
+      engines: { kiki: '^0.4.1' }, permissions: { uiPanel: true, fs: 'workspace' },
+      panels: [{ schemaVersion: 1, id: 'tree', label: 'Tree', slot: 'workspace', path: './panel.html' }],
+    } }));
+    expect((await install(source)).body.code).toBe(0);
+    expect((await call('POST', '/api/plugins/preview-tree:enable')).body.code).toBe(0);
+    const session = await call<{ id: string }>('POST', '/api/sessions', { metadata: { cwd: home! } });
+    const session_id = session.body.data.id;
+    await writeFile(join(home!, 'note.md'), '# Note');
+    const endpoint = '/api/plugins/preview-tree/panels/tree/bridge';
+    const resolved = await call<{ result: { path: string } }>('POST', endpoint, { method: 'plugin.openFile', session_id, path: 'note.md' });
+    expect(resolved.body.code, resolved.body.msg).toBe(0);
+    expect(resolved.body.data.result.path).toBe(join(home!, 'note.md'));
+    const workspace_id = (await server!.core.accessor.get(ISessionIndex).get(session_id))!.workspaceId;
+    const workspacePreview = await call<{ result: { path: string } }>('POST', endpoint, { method: 'plugin.openFile', workspace_id, path: 'note.md' });
+    expect(workspacePreview.body.code, workspacePreview.body.msg).toBe(0);
+    expect(workspacePreview.body.data.result.path).toBe(resolved.body.data.result.path);
+    for (const path of ['../outside.md', 'missing.md', home!, 'https://example.test']) {
+      expect((await call('POST', endpoint, { method: 'plugin.openFile', session_id, path })).body.code).not.toBe(0);
+    }
+    expect((await call('POST', endpoint, { method: 'plugin.openFile', path: 'note.md' })).body.code).not.toBe(0);
+    expect((await call('POST', endpoint, { method: 'plugin.openFile', session_id, workspace_id: 'other', path: 'note.md' })).body.code).not.toBe(0);
+    await call('POST', '/api/plugins/preview-tree:disable');
+    expect((await call('POST', endpoint, { method: 'plugin.openFile', session_id, path: 'note.md' })).body.code).not.toBe(0);
   });
 
   it('serves an enabled writing panel as CSP-protected srcdoc and lists its command', async () => {

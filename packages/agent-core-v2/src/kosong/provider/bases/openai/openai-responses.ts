@@ -343,6 +343,25 @@ function readEmbeddedStatusCode(message: string): number | undefined {
   return match === null ? undefined : Number(match[1]);
 }
 
+function isPermanentResponsesRequestError(code: unknown, type: unknown): boolean {
+  return code === 'invalid_encrypted_content' || (type === 'invalid_request_error' && code !== 'rate_limit_exceeded');
+}
+
+function sdkResponsesRequestError(
+  error: unknown,
+  convertErrorHook?: (error: unknown) => ChatProviderError | undefined,
+): ChatProviderError | undefined {
+  if (!(error instanceof OpenAIAPIError) || error.status !== undefined) return undefined;
+  const message = `Error: ${error.message}`;
+  const metadata = providerStreamErrorDetails(error.error, error.requestID, parseTraceId(error.headers), message);
+  if (!isPermanentResponsesRequestError(metadata['upstreamErrorCode'], metadata['upstreamErrorType'])) return undefined;
+  const hooked = convertErrorHook?.(error);
+  const failure = hooked === undefined
+    ? new APIStatusError(400, message, error.requestID, undefined, parseTraceId(error.headers))
+    : attachErrorDetails(hooked, { retry: false });
+  return attachErrorDetails(markProviderEventError(failure, error.code), { ...metadata, errorSource: 'provider_event' });
+}
+
 function errorFromOpenAIResponsesEvent(
   prefix: string,
   code: string | null,
@@ -357,7 +376,9 @@ function errorFromOpenAIResponsesEvent(
   const fullMessage = `${prefix}: ${formatted}`;
   const raw = asRawObject(options?.rawEvent);
   const failedResponse = raw === null ? undefined : readObjectField(raw, 'response');
-  const body = failedResponse === undefined ? raw : readObjectField(failedResponse, 'error');
+  const body = failedResponse === undefined
+    ? (raw === null ? null : readObjectField(raw, 'error') ?? raw)
+    : readObjectField(failedResponse, 'error');
   const withEventDetails = (error: ChatProviderError): ChatProviderError => {
     const metadata = providerStreamErrorDetails({
       error: body ?? { type: 'error', code },
@@ -374,6 +395,7 @@ function errorFromOpenAIResponsesEvent(
   }
   const hooked = options?.convertErrorHook?.(options.rawEvent ?? { code, message, param });
   if (hooked !== undefined) {
+    if (isPermanentResponsesRequestError(code, body?.['type'])) attachErrorDetails(hooked, { retry: false });
     return withEventDetails(hooked);
   }
   const closure = forwardedClosureError(body, fullMessage);
@@ -383,6 +405,9 @@ function errorFromOpenAIResponsesEvent(
   }
   if (isOpenAIInsufficientQuotaCode(code)) {
     return withEventDetails(new APIProviderQuotaExhaustedError(fullMessage));
+  }
+  if (isPermanentResponsesRequestError(code, body?.['type'])) {
+    return withEventDetails(new APIStatusError(400, fullMessage));
   }
   if (code === 'rate_limit_exceeded' || readEmbeddedStatusCode(message) === 429) {
     return withEventDetails(new APIProviderRateLimitError(fullMessage));
@@ -1372,12 +1397,13 @@ export class OpenAIResponsesStreamedMessage implements StreamedMessage {
           }
           case 'error': {
             diagnostics.endSource = 'event_error';
-            const message = requireStringField(chunk, 'message', type);
+            const error = readObjectField(chunk, 'error') ?? chunk;
+            const message = requireStringField(error, 'message', type);
             throw errorFromOpenAIResponsesEvent(
               'OpenAI Responses stream error',
-              readNullableStringField(chunk, 'code') ?? null,
+              readNullableStringField(error, 'code') ?? null,
               message,
-              readNullableStringField(chunk, 'param') ?? null,
+              readNullableStringField(error, 'param') ?? null,
               { rawEvent: chunk, convertErrorHook: this._convertErrorHook },
             );
           }
@@ -1419,7 +1445,7 @@ export class OpenAIResponsesStreamedMessage implements StreamedMessage {
         !(error instanceof ResponsesWebSocketError) &&
         !(error instanceof OpenAIAPIError && error.error !== undefined)) return;
       if (diagnostics.endSource !== 'event_error' && diagnostics.endSource !== 'eof') diagnostics.endSource = readingEvent ? 'sdk_error' : 'local_error';
-      const converted = transportStatusError(error) ?? transportClosureError(error, this._convertErrorHook) ?? transportLocalError(error) ?? convertOpenAIError(error, this._convertErrorHook);
+      const converted = transportStatusError(error) ?? transportClosureError(error, this._convertErrorHook) ?? transportLocalError(error) ?? sdkResponsesRequestError(error, this._convertErrorHook) ?? convertOpenAIError(error, this._convertErrorHook);
       const failure = attachStreamDiagnostics(withTransportRetryDenial(converted, error), diagnostics);
       attachErrorDetails(failure, { responsesTransport: this._transportDiagnostics() });
       if (this._observedOutput) noteExecutedRequestDelivery(failure);

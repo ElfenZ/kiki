@@ -36,6 +36,10 @@ Before you choose an effort manually, changing the model or profile uses the pro
 
 An existing conversation reopens on its committed model and effort. Old composer display values do not undo a later model switch. Ordinary direct model and effort picks apply without sending a message; context-renewing or explicitly ordered switches keep their queue position. Profile and engine choices stay in the draft through binding refreshes and apply with the next submitted message. See [Input box](./interface.md#input-box) for application timing. A completed model switch remains completed after recovery and needs no retry.
 
+Switching models preserves the saved conversation history. For subsequent requests to OpenAI Responses or Anthropic endpoints, Kiki replays signed reasoning blocks (provider-specific content used to continue reasoning) only when their recorded protocol, provider connection, endpoint and actual model match the target. Incompatible blocks, including older blocks with no recorded source, are omitted from that request; message text, tool calls and results remain, and the original history is not rewritten. Changing only a display alias or effort does not discard compatible signatures.
+
+This check cannot detect an account or gateway backend changing silently behind the same connection. If a Responses endpoint still returns `invalid_encrypted_content` or an explicit invalid-request error, Kiki stops automatically retrying that request and shows the original reason. Do not edit session files by hand; try the original connection, or continue in a new session with the necessary text background.
+
 ## Task board
 
 The task board is the optional official plugin `kiki-task-board`, requiring a host that supports plugin protocol `0.4.1` or later. [Install and enable the plugin](../customization/plugins.md), then open its workspace panel from **Capabilities → Extensions & tools → Plugins** and select a workspace. Its panel and the agent tools `plugin__kiki_task_board__BoardRead` and `plugin__kiki_task_board__BoardWrite` read and write the same cards.

@@ -311,9 +311,9 @@ export function MediaPreviewProvider({
     revealPreview();
   }, [cwd, revealPreview]);
 
-  const openPluginPanel = useCallback((pluginId: string, panelId: string, title?: string) => {
+  const openPluginPanel = useCallback((pluginId: string, panelId: string, title?: string, workspaceId?: string) => {
     setNavigation(undefined);
-    setTabsState((state) => openPreviewTab(state, { kind: 'plugin', pluginId, panelId, title }, cwd));
+    setTabsState((state) => openPreviewTab(state, { kind: 'plugin', pluginId, panelId, title, workspaceId }, cwd));
     revealPreview();
   }, [cwd, revealPreview]);
 

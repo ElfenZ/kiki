@@ -30,6 +30,7 @@ export interface ThinkPart {
   type: 'think';
   think: string;
   encrypted?: string;
+  reasoningReplayKey?: string;
   /** Anthropic `redacted_thinking` data. A signature stays in `encrypted`. */
   redacted?: string;
   /** Original string field name to echo on subsequent provider requests. */
@@ -116,7 +117,7 @@ export function mergeInPlace(target: StreamedMessagePart, source: StreamedMessag
 
   if (target.type === 'think' && source.type === 'think') {
     if (target.encrypted !== undefined || target.redacted !== undefined || source.redacted !== undefined || target.reasoningDetails !== undefined || source.reasoningDetails !== undefined ||
-      target.reasoningKey !== source.reasoningKey || target.hidden !== source.hidden) {
+      target.reasoningKey !== source.reasoningKey || target.hidden !== source.hidden || target.reasoningReplayKey !== source.reasoningReplayKey) {
       return false;
     }
     target.think += source.think;

@@ -4728,7 +4728,10 @@ describe('Composer queue edit mode', () => {
     expect(cancel.getAttribute('aria-label')).toBe('Cancel');
     expect(cancel.getAttribute('title')).toBe('Cancel');
     expect(cancel.className).toContain('rounded-full');
-    expect(cancel.className).toContain('h-8');
+    expect(cancel.className).toContain('h-7');
+    expect(cancel.className).toContain('w-7');
+    expect(cancel.className).toContain('pointer-coarse:h-10');
+    expect(cancel.querySelector('svg')?.classList.contains('h-3.5')).toBe(true);
     expect(cancel.className).not.toContain('border');
     // It stands in Send's own row, immediately before it.
     expect(cancel.parentElement).toBe(send.parentElement?.parentElement);

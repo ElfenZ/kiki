@@ -3536,14 +3536,6 @@ export function Composer({
             {slashPreviewItem !== null ? (
               <SkillPreviewCard item={slashPreviewItem} />
             ) : null}
-            {variant !== 'subagent' && !queueEditing && !messageEditing ? (
-              <PluginComposerSlots
-                slots={pluginGuiSlots.slots}
-                sessionId={sessionId}
-                workspaceId={workspaceId}
-                disabled={disabled}
-              />
-            ) : null}
             <ComposerInput
               inputRef={textareaRef}
               value={text}
@@ -3617,7 +3609,7 @@ export function Composer({
               so regrouping them stays a local change. */}
           <div
             data-composer-toolbar
-            className="@container/toolbar flex items-center gap-0.5 px-2 pt-1 pb-2"
+            className="@container/toolbar flex items-center gap-2 pt-1 pr-2.5 pb-2 pl-2"
           >
             <input
               ref={fileInputRef}
@@ -3632,6 +3624,7 @@ export function Composer({
                 if (files.length > 0) addFiles(readyAttachmentFiles(files));
               }}
             />
+            <div className="flex shrink-0 items-center gap-0.5">
             <AddMenu
               view={addView}
               onViewChange={setAddView}
@@ -3686,6 +3679,15 @@ export function Composer({
                 },
               } : undefined}
             />
+            {variant !== 'subagent' && !queueEditing && !messageEditing ? (
+              <PluginComposerSlots
+                slots={pluginGuiSlots.slots}
+                sessionId={sessionId}
+                workspaceId={workspaceId}
+                disabled={disabled}
+              />
+            ) : null}
+            </div>
             <div
               data-composer-status
               className="flex min-w-0 flex-1 items-center gap-0.5"
@@ -3699,7 +3701,7 @@ export function Composer({
                 <div
                   key={segment.key}
                   data-status-segment={segment.key}
-                  className={`flex min-w-0 items-center [&>div]:flex [&>div]:min-w-0 ${
+                  className={`flex min-w-0 items-center empty:hidden [&>div]:flex [&>div]:min-w-0 ${
                     segment.key === 'permission'
                       ? 'ml-auto shrink-0 pl-1'
                       : segment.key === 'plugin-capsules' || segment.key === 'output-layer'
@@ -3715,9 +3717,9 @@ export function Composer({
                 </div>
               ))}
             </div>
-            <div className="ml-1 flex shrink-0 items-center gap-2">
+            <div data-composer-actions className="flex shrink-0 items-center gap-3">
               {contextUsage !== undefined ? (
-                <div className="mr-1"><ContextMeter
+                <ContextMeter
                   used={contextUsage.used}
                   limit={contextUsage.limit}
                   usage={sessionUsage}
@@ -3728,8 +3730,9 @@ export function Composer({
                   onCompact={onCompactContext}
                   autoCompact={contextAutoCompact}
                   compactAvailability={compactAvailability}
-                /></div>
+                />
               ) : null}
+              <div data-composer-action-buttons className="flex shrink-0 items-center gap-1.5">
               {queueEditing && onQueueEditRemove !== undefined ? (
                 // Queue-edit mode: the stop button becomes the remove control
                 // for the queued message being edited (two-step: arm, then
@@ -3764,16 +3767,16 @@ export function Composer({
                   }}
                   title={queueEditRemoveArmed ? t('composer.queueEditRemoveConfirm') : t('composer.queueEditRemoveTitle')}
                   aria-label={queueEditRemoveArmed ? t('composer.queueEditRemoveConfirm') : t('composer.queueEditRemoveAria')}
-                  className={`flex h-8 shrink-0 items-center justify-center rounded-full border transition-colors focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none pointer-coarse:h-10 ${
+                  className={`flex h-7 shrink-0 items-center justify-center rounded-full border transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none pointer-coarse:h-10 ${
                     queueEditRemoveArmed
                       ? 'gap-1 border-danger/60 bg-danger/10 px-3 text-[11px] font-medium text-danger hover:bg-danger/20'
-                      : 'w-8 border-danger/40 text-danger hover:bg-danger/10 pointer-coarse:w-10'
+                      : 'w-7 border-danger/40 text-danger hover:bg-danger/10 pointer-coarse:w-10'
                   }`}
                 >
                   {queueEditRemoveArmed ? (
                     t('composer.queueEditRemoveConfirm')
                   ) : (
-                    <Icon name="trash" size={20} />
+                    <Icon name="trash" size={14} />
                   )}
                 </button>
               ) : busy && onAbort !== undefined ? (
@@ -3783,9 +3786,9 @@ export function Composer({
                   disabled={abortPending}
                   title={abortPending === true ? t('tasks.stopping') : t('composer.abortTitle')}
                   aria-label={abortPending === true ? t('tasks.stopping') : t('composer.abortTitle')}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-danger/40 text-danger transition-colors hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-danger/40 text-danger transition-colors duration-[var(--kiki-motion-quick)] hover:bg-danger/10 focus-visible:ring-2 focus-visible:ring-danger/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10"
                 >
-                  <Icon name="stop" size={20} />
+                  <Icon name="stop" size={14} />
                 </button>
               ) : null}
               {/* While busy, Send stays mounted beside Stop so a queued prompt
@@ -3805,9 +3808,9 @@ export function Composer({
                   onClick={() => { onQueueEditCancel(); }}
                   title={t('common.cancel')}
                   aria-label={t('common.cancel')}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-10 pointer-coarse:w-10"
                 >
-                  <Icon name="close" size={20} />
+                  <Icon name="close" size={14} />
                 </button>
               ) : null}
               <div
@@ -3846,16 +3849,16 @@ export function Composer({
                   data-send-ready={canSend ? '' : undefined}
                   // Filled accent only once there is something to send; at rest
                   // the button is a quiet ink glyph on paper.
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none pointer-coarse:h-10 pointer-coarse:w-10 ${
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none pointer-coarse:h-10 pointer-coarse:w-10 ${
                     canSend
                       ? 'bg-accent text-primary-foreground hover:bg-accent-deep'
                       : 'bg-ink/[0.04] text-ink-faint hover:bg-ink/[0.08]'
                   }`}
                 >
                   {queueEditing ? (
-                    <Icon name="check" size={20} />
+                    <Icon name="check" size={14} />
                   ) : (
-                    <Icon name="arrowRight" size={20} />
+                    <Icon name="arrowRight" size={14} />
                   )}
                 </button>
                 {/* Coarse pointers have no hover and no long-press: an explicit
@@ -3899,6 +3902,7 @@ export function Composer({
                     />
                   </div>
                 ) : null}
+              </div>
               </div>
             </div>
           </div>

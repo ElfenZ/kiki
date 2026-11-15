@@ -528,3 +528,57 @@ describe('locally observed thinking-only failure facts', () => {
     expect(JSON.stringify(error)).not.toMatch(/private thought|signature-fixture/);
   });
 });
+
+
+describe('reasoning replay provenance', () => {
+  it('marks every reasoning delta before streaming, aggregation and commit', async () => {
+    const parts: StreamedMessagePart[] = [
+      { type: 'think', think: 'reasoning ' },
+      { type: 'think', think: 'text' },
+      { type: 'think', think: '', encrypted: 'signed-example' },
+      { type: 'text', text: 'answer' },
+    ];
+    const before = structuredClone(parts);
+    const stream: StreamedMessage = Object.assign(new FakeStreamedMessage(parts), { commitMessage: vi.fn() });
+    const observed: StreamedMessagePart[] = [];
+    const { provider } = createFakeProvider(stream);
+    const result = await generate(provider, SYSTEM_PROMPT, NO_TOOLS, HISTORY,
+      { onMessagePart: part => { observed.push(part); } }, { reasoningReplayKey: 'v1:example-target' });
+    expect(observed.slice(0, 3)).toEqual(parts.slice(0, 3).map(part => ({ ...part, reasoningReplayKey: 'v1:example-target' })));
+    expect(result.message.content).toEqual([
+      { type: 'think', think: 'reasoning text', encrypted: 'signed-example', reasoningReplayKey: 'v1:example-target' },
+      { type: 'text', text: 'answer' },
+    ]);
+    expect(stream.commitMessage).toHaveBeenCalledWith(result.message);
+    expect(parts).toEqual(before);
+  });
+
+  it('retains provenance in thinking-only failure facts', async () => {
+    const failure = markProviderEventError(new ChatProviderError('thinking only'), 'antigravity_thinking_only');
+    const stream: StreamedMessage = {
+      id: 'example', usage: USAGE, finishReason: 'completed', rawFinishReason: 'stop',
+      async *[Symbol.asyncIterator]() {
+        yield { type: 'think', think: 'reasoning', encrypted: 'signature-example' } as const;
+        throw failure;
+      },
+    };
+    const { provider } = createFakeProvider(stream);
+    await expect(generate(provider, SYSTEM_PROMPT, NO_TOOLS, HISTORY, undefined,
+      { reasoningReplayKey: 'v1:example-target' })).rejects.toBe(failure);
+    expect(readGenerateFailureFacts(failure)?.message.content).toEqual([
+      { type: 'think', think: 'reasoning', encrypted: 'signature-example', reasoningReplayKey: 'v1:example-target' },
+    ]);
+  });
+
+  it('keeps reasoning from distinct recorded sources separate during aggregation', async () => {
+    const { provider } = createFakeProvider(new FakeStreamedMessage([
+      { type: 'think', think: 'first', reasoningReplayKey: 'v1:first' },
+      { type: 'think', think: 'second', encrypted: 'signature-example', reasoningReplayKey: 'v1:second' },
+      { type: 'text', text: 'answer' },
+    ]));
+    const result = await generate(provider, SYSTEM_PROMPT, NO_TOOLS, HISTORY);
+    expect(result.message.content).toHaveLength(3);
+    expect(result.message.content[0]).toEqual({ type: 'think', think: 'first', reasoningReplayKey: 'v1:first' });
+    expect(result.message.content[1]).toEqual({ type: 'think', think: 'second', encrypted: 'signature-example', reasoningReplayKey: 'v1:second' });
+  });
+});

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -9,13 +9,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PluginGuiSlotContribution } from '@kiki/protocol';
 import { LOCALE_STORAGE_KEY } from '@kiki/session-core/i18n';
 import { subscribePluginPromptInserts, type PluginPromptInsertRequest } from '@kiki/session-core';
+import { createKlientFromChannel, type KlientChannel } from '@kiki/klient';
+import { subscribePluginFreshness } from '../../lib/pluginFreshness';
 
 import { I18nProvider } from '../../i18n';
+import { MediaPreviewContext, type MediaPreviewApi } from '../mediaPreviewContext';
+import { registerSessionPluginPanelOpener } from '../../lib/pluginPanelPreview';
 import { PluginComposerSlots, buildPluginPanelHref } from './PluginComposerSlots';
 import { PluginStatusCapsules } from './PluginStatusCapsules';
 import { PluginMessageActions } from './PluginMessageActions';
 import { PluginSettingsSectionSlotList } from './PluginSettingsSectionCard';
 import { PluginToolCardBody, resolvePluginToolTargetNode } from './PluginToolCardBody';
+
+const connection = vi.hoisted(() => ({ value: null as unknown }));
+vi.mock('../../state/connection', () => ({
+  useOptionalConnection: () => connection.value,
+  useConnection: () => connection.value,
+}));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -25,7 +35,7 @@ function LocationEcho() {
   return <div data-location={`${location.pathname}${location.search}${location.hash}`} />;
 }
 
-function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en') {
+function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en', path = '/s/sess-1') {
   localStorage.setItem(LOCALE_STORAGE_KEY, locale);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -34,7 +44,7 @@ function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en') {
     root.render(
       <QueryClientProvider client={queryClient}>
         <I18nProvider>
-          <MemoryRouter initialEntries={['/s/sess-1']}>
+          <MemoryRouter initialEntries={[path]}>
             {ui}
             <LocationEcho />
           </MemoryRouter>
@@ -57,6 +67,8 @@ afterEach(() => {
   });
   container.remove();
   localStorage.removeItem(LOCALE_STORAGE_KEY);
+  connection.value = null;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -142,7 +154,7 @@ describe('E12 declarative plugin GUI slot components', () => {
 
     const chips = container.querySelectorAll<HTMLButtonElement>('[data-plugin-composer-slot]');
     expect(chips).toHaveLength(2);
-    expect(chips[0]?.textContent).toContain('暂存审阅');
+    expect(chips[0]?.getAttribute('aria-label')).toContain('暂存审阅');
     expect(chips[0]?.textContent).toContain('3');
 
     act(() => {
@@ -164,6 +176,134 @@ describe('E12 declarative plugin GUI slot components', () => {
     );
 
     unsubscribe();
+  });
+
+  it.each(['ws-selected', undefined])('passes workspace %s to the local preview without navigation or another session opener', (workspaceId) => {
+    const openPluginPanel = vi.fn();
+    const otherOpen = vi.fn();
+    const handle = registerSessionPluginPanelOpener({ sessionId: 'other-session', open: otherOpen });
+    renderWithProviders(
+      <MediaPreviewContext.Provider value={{ openPluginPanel } as unknown as MediaPreviewApi}>
+        <PluginComposerSlots slots={SAMPLE_SLOTS} workspaceId={workspaceId} />
+      </MediaPreviewContext.Provider>, 'en', '/new',
+    );
+    act(() => { container.querySelector<HTMLButtonElement>('[data-plugin-composer-slot="cordis-git:open-board"]')!.click(); });
+    expect(openPluginPanel).toHaveBeenCalledWith('cordis-git', 'overview', 'Open panel', workspaceId);
+    expect(otherOpen).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLElement>('[data-location]')?.dataset['location']).toBe('/new');
+    handle.unregister();
+  });
+
+  it('uses compact icon controls, bounds multiple slots, preserves stable keys, and dismisses the overflow menu by keyboard', async () => {
+    const base = SAMPLE_SLOTS[1]!;
+    const many = Array.from({ length: 5 }, (_, index) => ({ ...base, id: `panel-${index}` }));
+    let update: (slots: readonly PluginGuiSlotContribution[]) => void = () => {};
+    function Harness() {
+      const [slots, setSlots] = useState<readonly PluginGuiSlotContribution[]>([]);
+      update = setSlots;
+      return <PluginComposerSlots slots={slots} />;
+    }
+    renderWithProviders(<Harness />);
+    expect(container.querySelector('[data-plugin-composer-slots]')).toBeNull();
+    await act(async () => { update(many.slice(0, 1)); });
+    const first = container.querySelector<HTMLButtonElement>('[data-plugin-composer-slot]')!;
+    expect(first.title).toBe('Open panel');
+    expect(first.getAttribute('aria-label')).toBe('Open panel');
+    expect(first.querySelector('svg[data-icon="plugin"]')).not.toBeNull();
+    expect(first.querySelector('svg')?.classList.contains('h-3.5')).toBe(true);
+    expect(first.textContent).toBe('');
+    first.focus();
+    await act(async () => { update(many); });
+    expect(container.querySelector('[data-plugin-composer-slot]')).toBe(first);
+    expect(document.activeElement).toBe(first);
+    expect(container.querySelectorAll('[data-plugin-composer-slot]')).toHaveLength(1);
+    const more = container.querySelector<HTMLButtonElement>('[data-plugin-composer-more]')!;
+    await act(async () => { more.click(); });
+    expect(container.querySelectorAll('[data-plugin-composer-slot]')).toHaveLength(5);
+    const rows = container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    expect(rows).toHaveLength(4);
+    expect(document.activeElement).toBe(rows[0]);
+    await act(async () => { rows[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+    expect(document.activeElement).toBe(rows[1]);
+    await act(async () => { rows[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(more);
+    await act(async () => { update([]); });
+    expect(container.querySelector('[data-plugin-composer-slots]')).toBeNull();
+    await act(async () => { update(many.slice(0, 1)); });
+    expect(container.querySelectorAll('[data-plugin-composer-slot]')).toHaveLength(1);
+    expect(container.querySelector('[data-plugin-composer-more]')).toBeNull();
+  });
+
+  it('shows busy and disabled feedback while a plugin action is pending', async () => {
+    let finish: (response: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    connection.value = { config: { url: 'http://example.test', token: '' }, scopeId: 'busy-proof' };
+    vi.stubGlobal('fetch', vi.fn((url: URL) => url.pathname.includes('/routes/') ? pending : Promise.resolve(new Response(JSON.stringify({ code: 0, data: { slots: [] } })))));
+    const slots: readonly PluginGuiSlotContribution[] = [{
+      slot: 'composer-toolbar', pluginId: 'example-tool', id: 'refresh', tone: 'neutral', order: 0,
+      label: { default: 'Refresh' }, action: { kind: 'invoke_plugin_route', method: 'POST', subpath: 'refresh' },
+    }];
+    renderWithProviders(<PluginComposerSlots slots={slots} />);
+    const button = container.querySelector<HTMLButtonElement>('[data-plugin-composer-slot]')!;
+    await act(async () => { button.click(); });
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    await act(async () => { finish(new Response(JSON.stringify({ code: 0, data: { ok: true } }))); });
+    expect(button.disabled).toBe(false);
+    expect(button.getAttribute('aria-busy')).toBeNull();
+  });
+
+  it('folds multiple shortcuts into one menu on narrow screens and respects disabled state', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    renderWithProviders(<PluginComposerSlots slots={SAMPLE_SLOTS} disabled />);
+    expect(container.querySelectorAll('[data-plugin-composer-slot]')).toHaveLength(0);
+    expect(container.querySelector<HTMLButtonElement>('[data-plugin-composer-more]')?.disabled).toBe(true);
+    renderWithProviders(<PluginComposerSlots slots={SAMPLE_SLOTS} />);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-plugin-composer-more]')!.click(); });
+    expect(container.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+  });
+
+  it('updates queried shortcuts after plugin enable/disable freshness events without placeholders or duplicates', async () => {
+    const handlers = new Set<(event: unknown) => void>();
+    const channel: KlientChannel = {
+      call: async () => undefined,
+      stream: async function* () {},
+      listen: (_scope, _source, handler, _error, ready) => {
+        handlers.add(handler);
+        queueMicrotask(() => { ready?.(); });
+        return { dispose: () => { handlers.delete(handler); } };
+      },
+      close: async () => { handlers.clear(); },
+    };
+    const klient = createKlientFromChannel(channel);
+    const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let slots: readonly PluginGuiSlotContribution[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 0, data: { slots } }), { status: 200 })));
+    connection.value = { config: { url: 'http://example.test', token: '' }, scopeId: 'slots-proof' };
+    const off = subscribePluginFreshness(klient, queries);
+    const witness = klient.events.on('plugins.changed', () => {});
+    try {
+      await act(async () => {
+        root.render(<QueryClientProvider client={queries}><I18nProvider><MemoryRouter><PluginComposerSlots workspaceId="ws-current" /></MemoryRouter></I18nProvider></QueryClientProvider>);
+        await witness.ready;
+      });
+      const settle = async (count: number) => {
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 25)); });
+        expect(container.querySelectorAll('[data-plugin-composer-slot]')).toHaveLength(count);
+      };
+      await settle(0);
+      slots = [SAMPLE_SLOTS[1]!];
+      await act(async () => { for (const handler of handlers) handler({ type: 'event.plugin.changed', payload: {} }); });
+      await settle(1);
+      slots = [];
+      await act(async () => { for (const handler of handlers) handler({ type: 'event.plugin.changed', payload: {} }); });
+      await settle(0);
+      expect(container.querySelector('[data-plugin-composer-slots]')).toBeNull();
+      slots = [SAMPLE_SLOTS[1]!];
+      await act(async () => { for (const handler of handlers) handler({ type: 'event.plugin.changed', payload: {} }); });
+      await settle(1);
+    } finally { witness.dispose(); off(); queries.clear(); await klient.close(); }
   });
 
   it('renders Slot 2 status capsules with semantic dot tone and settings deep link', () => {

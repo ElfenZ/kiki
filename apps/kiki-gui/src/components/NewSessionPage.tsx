@@ -29,6 +29,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Composer } from './Composer';
+import { MediaPreviewProvider, useMediaPreview } from './mediaPreview';
 import { usePopoverDismiss } from './ComposerControls';
 import { fsSearchRequestBody, type FsSearchPageArgs } from '../lib/fsSearchFeed';
 import { Icon } from './icons';
@@ -214,6 +215,13 @@ export function NewSessionPage({
       dailyPersonaId={dailyPersonaId}
     />
   );
+}
+
+function PreviewSeat({ seat }: { seat: ConversationSeat }) {
+  const mediaPreview = useMediaPreview();
+  const previewSeat = useMemo(() => ({ ...seat, mediaPreview }), [seat, mediaPreview]);
+  useRegisterSeat(previewSeat);
+  return null;
 }
 
 function NewSessionPageContent({
@@ -415,12 +423,16 @@ function NewSessionPageContent({
       t,
     ],
   );
-  useRegisterSeat(seat);
 
   const { sidebarOpen } = useSidebarContext();
 
   return (
-    <>
+    <MediaPreviewProvider
+      key={mentionScopeKey}
+      cwd={cwd !== '' ? cwd : state.effectiveWorkspace?.root}
+      registerSessionOpener={false}
+    >
+      <PreviewSeat seat={seat} />
       {slots.header !== null
         ? createPortal(
             <header className="flex h-12 shrink-0 items-center gap-2 bg-paper px-4 md:gap-3 md:border-b md:border-hairline md:bg-panel">
@@ -644,6 +656,6 @@ function NewSessionPageContent({
             slots.heroFooter,
           )
         : null}
-    </>
+    </MediaPreviewProvider>
   );
 }

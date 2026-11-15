@@ -19,14 +19,16 @@ import { errorText } from '@kiki/session-core/i18n';
 import { useHost } from '../../host';
 import { openExternalUrl } from '../../host/external';
 import { bridgeBody, isPanelRequest, panelWebUrl, PANEL_CHANNEL as CHANNEL } from './pluginPanelBridge';
-export { bridgeBody } from './pluginPanelBridge';
 
 import { useI18n } from '../../i18n';
 import * as connectionState from '../../state/connection';
 import { InlineError } from '../controls';
+import { useMediaPreview } from '../mediaPreviewContext';
 import { Spinner } from '../icons';
 import { SECONDARY_BUTTON } from '../ui';
 import { scopeKey } from './pluginUsage';
+
+export { bridgeBody } from './pluginPanelBridge';
 
 export const MAX_REQUESTS_PER_WINDOW = 150;
 const RATE_WINDOW_MS = 10_000;
@@ -68,6 +70,10 @@ export function PluginPanelHost({
       : connectionState.useConnection();
   const client = connection?.client ?? connectionState.useConnection().client;
   const host = useHost();
+  const preview = useMediaPreview();
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const supportsFilePreview = preview !== null;
   const { t, locale } = useI18n();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const recent = useRef<number[]>([]);
@@ -104,10 +110,11 @@ export function PluginPanelHost({
   // session changes under an already-loaded panel.
   useEffect(() => {
     if (!loaded) return;
-    post({ channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, workspaceId: targetWorkspaceId ?? null });
-  }, [loaded, sessionId, targetWorkspaceId, post]);
+    post({ channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, workspaceId: targetWorkspaceId ?? null, capabilities: supportsFilePreview ? ['plugin.openFile'] : [] });
+  }, [loaded, sessionId, targetWorkspaceId, post, supportsFilePreview]);
 
   useEffect(() => {
+    let active = true;
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
       if (frame === null || event.source !== frame.contentWindow || event.origin !== 'null') return;
@@ -141,18 +148,33 @@ export function PluginPanelHost({
           .catch((error: unknown) => respond(false, { error: errorText(locale, error) }));
         return;
       }
-      const body = bridgeBody(request, sessionId);
+      if (request.method === 'plugin.openFile' && previewRef.current === null) {
+        respond(false, { error: 'Native file preview is unavailable on this surface' });
+        return;
+      }
+      const body = bridgeBody(request, sessionId, targetWorkspaceId);
       if (typeof body === 'string') {
         respond(false, { error: body });
         return;
       }
       client.callPluginPanelBridge(pluginId, panelId, body)
-        .then((response) => { respond(true, { result: response.result }); })
+        .then((response) => {
+          if (!active) return;
+          if (request.method === 'plugin.openFile') {
+            const result = response.result;
+            if (result === null || typeof result !== 'object' || !('path' in result) || typeof result.path !== 'string' || result.path === '') throw new Error('Host did not resolve the preview file');
+            if (previewRef.current === null) throw new Error('Native file preview is unavailable on this surface');
+            previewRef.current.openFile(result.path);
+            respond(true, { result: { opened: true } });
+            return;
+          }
+          respond(true, { result: response.result });
+        })
         .catch((error: unknown) => { respond(false, { error: errorText(locale, error) }); });
     };
     window.addEventListener('message', onMessage);
-    return () => { window.removeEventListener('message', onMessage); };
-  }, [client, host, pluginId, panelId, sessionId, locale, post, t]);
+    return () => { active = false; window.removeEventListener('message', onMessage); };
+  }, [client, host, pluginId, panelId, sessionId, targetWorkspaceId, locale, post, t]);
 
   if (documentQuery.isPending) {
     return (

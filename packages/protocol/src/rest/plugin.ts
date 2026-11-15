@@ -58,6 +58,7 @@ export const pluginPanelBridgeRequestSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('plugin.settings.get') }),
   z.object({ method: z.literal('plugin.settings.patch'), values: pluginSettingsPatchSchema.shape.values }),
   z.object({ method: z.literal('plugin.models.list') }),
+  z.object({ method: z.literal('plugin.openFile'), path: z.string().min(1).max(4096), session_id: z.string().min(1).optional(), workspace_id: z.string().min(1).optional() }),
 ]);
 export const pluginPanelBridgeResponseSchema = z.object({ result: z.unknown() });
 

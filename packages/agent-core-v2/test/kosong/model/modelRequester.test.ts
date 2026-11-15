@@ -9,6 +9,7 @@ import { IRequestGovernance } from '#/app/requestGovernance/requestGovernance';
 import { RequestGovernanceService } from '#/app/requestGovernance/requestGovernanceService';
 import { StubConfigService } from '../stubs';
 import type OpenAI from 'openai';
+import type Anthropic from '@anthropic-ai/sdk';
 import { OpenAIResponsesChatProvider } from '#/kosong/provider/bases/openai/openai-responses';
 import { OpenAILegacyChatProvider } from '#/kosong/provider/bases/openai/openai-legacy';
 import { ProtocolAdapterRegistry } from '#/kosong/provider/protocolAdapterRegistry';
@@ -548,12 +549,18 @@ describe('ModelRequesterImpl request execution', () => {
 
   it.each([false, undefined])('respects an HTTP 401 retryable=%s through the real Messages SDK before forcing auth refresh', async (retryable) => {
     const requests: Array<{ body: string; apiKey: string | undefined }> = [];
-    const server = createServer(async (request, response) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      requests.push({ body: Buffer.concat(chunks).toString('utf8'), apiKey: request.headers['x-api-key'] as string | undefined });
-      response.writeHead(401, { 'Content-Type': 'application/json', Connection: 'close' });
-      response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'Example auth rejection', retryable } }));
+    let handlerFailure: Error | undefined;
+    const server = createServer((request, response) => {
+      void (async () => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        requests.push({ body: Buffer.concat(chunks).toString('utf8'), apiKey: request.headers['x-api-key'] as string | undefined });
+        response.writeHead(401, { 'Content-Type': 'application/json', Connection: 'close' });
+        response.end(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'Example auth rejection', retryable } }));
+      })().catch((error: unknown) => {
+        handlerFailure ??= error instanceof Error ? error : new Error(String(error));
+        response.destroy();
+      });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
@@ -569,6 +576,7 @@ describe('ModelRequesterImpl request execution', () => {
           messages: [{ role: 'user', content: [{ type: 'text', text: 'Complete the task.' }], toolCalls: [] }],
         })) events.push(event);
       })().catch((error: unknown) => error);
+      if (handlerFailure !== undefined) throw handlerFailure;
       expect(failure).toMatchObject({ code: 'provider.auth_error', details: { statusCode: 401 } });
       if (retryable === false) {
         expect(toErrorPayload(failure).details).toMatchObject({ upstream_retryable: false });
@@ -1009,7 +1017,7 @@ describe('stream tap cancellation failure', () => {
 });
 
 describe('dynamic protocol adapter generations', () => {
-  it('isolates dynamic provider and custom base registrations between registry instances', () => {
+  it('isolates dynamic provider and custom base registrations between registry instances', async () => {
     const appOne = new ProtocolAdapterRegistry();
     const appTwo = new ProtocolAdapterRegistry();
     const pluginId = 'example.plugin';
@@ -1041,8 +1049,7 @@ describe('dynamic protocol adapter generations', () => {
       expect(appOne.createChatProvider(config)).toBe(providerOne);
       expect(appTwo.createChatProvider(config)).toBe(providerTwo);
     } finally {
-      appOne.dispose();
-      appTwo.dispose();
+      await Promise.all([appOne.dispose(), appTwo.dispose()]);
     }
   });
 
@@ -1092,8 +1099,7 @@ describe('dynamic protocol adapter generations', () => {
       const secondProvider = new FakeChatProvider();
       secondProvider.handler = async () => streamOf([{ type: 'text', text: 'generation two' }]);
       const secondHandles = register(2, secondProvider);
-      firstHandles.providerHandle.dispose();
-      firstHandles.baseHandle.dispose();
+      await Promise.all([firstHandles.providerHandle.dispose(), firstHandles.baseHandle.dispose()]);
       expect(registry.generationOfProvider(providerId, 'openai')).toBe(2);
       expect(registry.createChatProvider(config)).toBe(secondProvider);
 
@@ -1109,8 +1115,7 @@ describe('dynamic protocol adapter generations', () => {
       });
       expect(secondProvider.calls).toHaveLength(1);
 
-      secondHandles.providerHandle.dispose();
-      secondHandles.baseHandle.dispose();
+      await Promise.all([secondHandles.providerHandle.dispose(), secondHandles.baseHandle.dispose()]);
       expect(registry.generationOfProvider(providerId, 'openai')).toBe(0);
       const withdrawnFailure = await collect(reboundRequester.request(INPUT)).catch((error: unknown) => error);
       expect(withdrawnFailure).toMatchObject({ message: expect.stringMatching(/rebind required/i) });
@@ -1118,7 +1123,180 @@ describe('dynamic protocol adapter generations', () => {
       expect(secondProvider.calls).toHaveLength(1);
       expect(baseGenerations).toEqual([1, 1, 2, 2]);
     } finally {
-      registry.dispose();
+      await registry.dispose();
     }
+  });
+});
+
+
+describe('reasoning replay compatibility', () => {
+  async function signedReply(model: Model): Promise<Message> {
+    const provider = new FakeChatProvider();
+    provider.handler = async () => streamOf([
+      { type: 'think', think: 'kept reasoning', encrypted: 'opaque-signature' },
+      { type: 'text', text: 'kept answer' },
+      { type: 'function', id: 'call-example', name: 'Read', arguments: '{}' },
+    ]);
+    const events = await collect(new ModelRequesterImpl(model, registryReturning(provider)).request(INPUT));
+    const finish = events.find(event => event.type === 'finish');
+    if (finish?.type !== 'finish') throw new Error('Expected a finished response');
+    return finish.message;
+  }
+
+  const replayModel = (overrides: Partial<Model> = {}): Model => ({
+    ...modelWith(staticAuth()), protocol: 'anthropic', baseUrl: 'https://example.test/v1', ...overrides,
+  });
+
+  it.each([
+    { label: 'protocol', target: { protocol: 'openai_responses' as const } },
+    { label: 'provider', target: { providerName: 'other-provider' } },
+    { label: 'endpoint', target: { baseUrl: 'https://other.example.test/v1' } },
+    { label: 'remote model', target: { name: 'other-model' } },
+  ])('omits foreign signed thinking after a $label change without changing history', async ({ target }) => {
+    const original = await signedReply(replayModel());
+    const history: Message[] = [original, { role: 'tool', toolCallId: 'call-example', content: [{ type: 'text', text: 'result' }], toolCalls: [] }];
+    const before = structuredClone(history);
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel(target), registryReturning(provider)).request({ ...INPUT, messages: history }));
+    expect(provider.calls[0]?.history).toEqual([
+      { ...original, content: [{ type: 'text', text: 'kept answer' }] }, history[1],
+    ]);
+    expect(history).toEqual(before);
+  });
+
+  it('preserves signed history when only the model alias or effort changes', async () => {
+    const original = await signedReply(replayModel());
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel({ id: 'renamed', aliases: ['another-name'] }), registryReturning(provider))
+      .request({ ...INPUT, messages: [original] }, undefined, { thinkingEffort: 'high' }));
+    expect(provider.calls[0]?.history).toEqual([original]);
+  });
+
+  it('recovers the original compatible reasoning when switching back to its target', async () => {
+    const first = await signedReply(replayModel());
+    const second = await signedReply(replayModel({ protocol: 'openai_responses' }));
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel(), registryReturning(provider)).request({ ...INPUT, messages: [first, second] }));
+    expect(provider.calls[0]?.history).toEqual([first, { ...second, content: [{ type: 'text', text: 'kept answer' }] }]);
+  });
+
+  it.each(['anthropic', 'openai_responses'] as const)('omits legacy opaque thinking on %s while retaining unsigned text and tool history', async protocol => {
+    const history: Message[] = [
+      { role: 'assistant', content: [{ type: 'think', think: 'old', encrypted: 'unknown-signature' }], toolCalls: [] },
+      { role: 'assistant', content: [
+        { type: 'think', think: '', redacted: 'redacted-example' },
+        { type: 'think', think: '', reasoningDetails: [{ type: 'reasoning.encrypted', data: 'opaque-example' }] },
+        { type: 'think', think: 'unsigned' }, { type: 'text', text: 'answer' },
+      ], toolCalls: [{ type: 'function', id: 'call-example', name: 'Read', arguments: '{}' }] },
+      { role: 'tool', toolCallId: 'call-example', content: [{ type: 'text', text: 'result' }], toolCalls: [] },
+    ];
+    const before = structuredClone(history);
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel({ protocol }), registryReturning(provider)).request({ ...INPUT, messages: history }));
+    expect(provider.calls[0]?.history).toEqual([
+      { ...history[1], content: [{ type: 'think', think: 'unsigned' }, { type: 'text', text: 'answer' }] }, history[2],
+    ]);
+    expect(history).toEqual(before);
+  });
+
+  it('does not use canonical token measurements to reject a smaller projected request', async () => {
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel(), registryReturning(provider)).request({ ...INPUT, messages: [
+      { role: 'assistant', content: [{ type: 'think', think: 'legacy', encrypted: 'legacy-signature' }], toolCalls: [] },
+    ] }, undefined, { usedContextTokens: 128000, usedContextTokensTrusted: true }));
+    expect(provider.calls[0]?.history).toEqual([]);
+    expect(provider.calls[0]?.options?.usedContextTokens).toBeUndefined();
+  });
+
+  it('keeps an explicit window ceiling when projection invalidates the input measurement', async () => {
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel(), registryReturning(provider)).request({ ...INPUT, messages: [
+      { role: 'assistant', content: [{ type: 'think', think: 'legacy', encrypted: 'legacy-signature' }], toolCalls: [] },
+    ] }, undefined, { maxContextTokens: 2000, usedContextTokens: 9000, usedContextTokensTrusted: true }));
+    expect(provider.calls[0]?.options?.maxCompletionTokens).toBe(2000);
+    expect(provider.calls[0]?.options?.usedContextTokens).toBeUndefined();
+  });
+
+  it.each(['anthropic', 'openai_responses'] as const)('does not change legacy reasoning sent to the out-of-scope %s counterpart', async origin => {
+    const original = await signedReply(replayModel({ protocol: origin }));
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel({ protocol: 'openai' }), registryReturning(provider)).request({ ...INPUT, messages: [original] }));
+    expect(provider.calls[0]?.history).toEqual([original]);
+  });
+
+  it('sends only compatible reasoning through actual Responses request conversion', async () => {
+    const foreign = await signedReply(replayModel());
+    const target = replayModel({ protocol: 'openai_responses' });
+    const compatible = await signedReply(target);
+    const payloads: Record<string, unknown>[] = [];
+    const provider = new OpenAIResponsesChatProvider({
+      model: target.name, baseUrl: target.baseUrl,
+      clientFactory: () => ({ responses: { create: async (params: Record<string, unknown>) => {
+        payloads.push(params);
+        return { async *[Symbol.asyncIterator]() {
+          yield { type: 'response.output_text.delta', delta: 'ok' };
+          yield { type: 'response.completed', response: { id: 'example-response', status: 'completed', output: [] } };
+        } };
+      } } }) as unknown as OpenAI,
+    });
+    const requester = new ModelRequesterImpl(target, registryReturning(provider));
+    for (const assistant of [foreign, compatible]) {
+      await collect(requester.request({ ...INPUT, messages: [assistant,
+        { role: 'tool', toolCallId: 'call-example', content: [{ type: 'text', text: 'result' }], toolCalls: [] },
+        { role: 'user', content: [{ type: 'text', text: 'continue' }], toolCalls: [] },
+      ] }, undefined, { maxContextTokens: 2000, maxCompletionTokens: 5000, usedContextTokens: 1500 }));
+    }
+    expect(payloads[0]?.['max_output_tokens']).toBe(2000);
+    expect(payloads[1]?.['max_output_tokens']).toBe(500);
+    const foreignInput = payloads[0]?.['input'] as Record<string, unknown>[];
+    expect(foreignInput.some(item => item['type'] === 'reasoning')).toBe(false);
+    expect(foreignInput).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'function_call', call_id: 'call-example', name: 'Read', arguments: '{}' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'call-example', output: [{ type: 'input_text', text: 'result' }] }),
+    ]));
+    expect(payloads[1]?.['input']).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'reasoning', encrypted_content: 'opaque-signature' }),
+    ]));
+    expect(JSON.stringify(payloads)).not.toContain('reasoningReplayKey');
+  });
+
+  it('sends only compatible reasoning through actual Messages request conversion', async () => {
+    const foreign = await signedReply(replayModel({ protocol: 'openai_responses' }));
+    const target = replayModel();
+    const compatible = await signedReply(target);
+    const payloads: Record<string, unknown>[] = [];
+    const provider = new AnthropicChatProvider({
+      model: target.name, baseUrl: target.baseUrl, stream: false,
+      clientFactory: () => ({ messages: { create: async (params: Record<string, unknown>) => {
+        payloads.push(params);
+        return { id: 'example-message', type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } };
+      } } }) as unknown as Anthropic,
+    });
+    const requester = new ModelRequesterImpl(target, registryReturning(provider));
+    for (const assistant of [foreign, compatible]) {
+      await collect(requester.request({ ...INPUT, messages: [assistant,
+        { role: 'tool', toolCallId: 'call-example', content: [{ type: 'text', text: 'result' }], toolCalls: [] },
+      ] }));
+    }
+    const foreignMessages = payloads[0]?.['messages'] as { content: Record<string, unknown>[] }[];
+    expect(foreignMessages[0]?.content).toEqual([
+      { type: 'text', text: 'kept answer' }, { type: 'tool_use', id: 'call-example', name: 'Read', input: {} },
+    ]);
+    expect(foreignMessages[1]?.content).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'tool_result', tool_use_id: 'call-example' }),
+    ]));
+    const compatibleMessages = payloads[1]?.['messages'] as { content: Record<string, unknown>[] }[];
+    expect(compatibleMessages[0]?.content).toEqual(expect.arrayContaining([
+      { type: 'thinking', thinking: 'kept reasoning', signature: 'opaque-signature' },
+    ]));
+    expect(JSON.stringify(payloads)).not.toContain('reasoningReplayKey');
+  });
+
+  it('does not reject a thinking-off patch because of omitted foreign signatures', async () => {
+    const provider = new FakeChatProvider();
+    await collect(new ModelRequesterImpl(replayModel(), registryReturning(provider)).request({ ...INPUT, messages: [
+      { role: 'assistant', content: [{ type: 'think', think: 'legacy', encrypted: 'legacy-signature' }], toolCalls: [] },
+    ] }, undefined, { preBaselinePatch: { thinkingEffort: 'off' } }));
+    expect(provider.calls[0]?.history).toEqual([]);
   });
 });

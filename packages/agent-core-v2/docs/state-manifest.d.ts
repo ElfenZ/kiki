@@ -1185,6 +1185,7 @@ export interface AgentStateSnapshot {
           type: 'think';
           think: string;
           encrypted?: string;
+          reasoningReplayKey?: string;
           redacted?: string;
           reasoningKey?: string;
           reasoningDetails?: readonly Record<string, unknown>[];
@@ -1578,6 +1579,7 @@ export interface AgentStateSnapshot {
         type: 'think';
         think: string;
         encrypted?: string;
+        reasoningReplayKey?: string;
         redacted?: string;
         reasoningKey?: string;
         reasoningDetails?: readonly Record<string, unknown>[];
@@ -1899,6 +1901,7 @@ export interface AgentStateSnapshot {
           type: 'think';
           think: string;
           encrypted?: string;
+          reasoningReplayKey?: string;
           redacted?: string;
           reasoningKey?: string;
           reasoningDetails?: readonly Record<string, unknown>[];
@@ -2230,6 +2233,7 @@ export interface AgentStateSnapshot {
       type: 'think';
       think: string;
       encrypted?: string;
+      reasoningReplayKey?: string;
       redacted?: string;
       reasoningKey?: string;
       reasoningDetails?: readonly Record<string, unknown>[];
@@ -2344,6 +2348,7 @@ export interface AgentStateSnapshot {
         type: 'think';
         think: string;
         encrypted?: string;
+        reasoningReplayKey?: string;
         redacted?: string;
         reasoningKey?: string;
         reasoningDetails?: readonly Record<string, unknown>[];
@@ -2909,6 +2914,7 @@ export interface AgentStateSnapshot {
         type: 'think';
         think: string;
         encrypted?: string;
+        reasoningReplayKey?: string;
         redacted?: string;
         reasoningKey?: string;
         reasoningDetails?: readonly Record<string, unknown>[];
@@ -4076,6 +4082,7 @@ export interface AgentStateSnapshot {
     type: 'think';
     think: string;
     encrypted?: string;
+    reasoningReplayKey?: string;
     redacted?: string;
     reasoningKey?: string;
     reasoningDetails?: readonly Record<string, unknown>[];
@@ -8365,6 +8372,7 @@ export interface AgentStateSnapshot {
           type: 'think';
           think: string;
           encrypted?: string;
+          reasoningReplayKey?: string;
           redacted?: string;
           reasoningKey?: string;
           reasoningDetails?: readonly Record<string, unknown>[];
@@ -8479,6 +8487,7 @@ export interface AgentStateSnapshot {
             type: 'think';
             think: string;
             encrypted?: string;
+            reasoningReplayKey?: string;
             redacted?: string;
             reasoningKey?: string;
             reasoningDetails?: readonly Record<string, unknown>[];

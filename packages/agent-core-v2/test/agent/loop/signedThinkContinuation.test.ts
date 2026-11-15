@@ -23,6 +23,23 @@ const CONTINUE = 'Continue.';
 const NO_USABLE_ANSWER = 'Upstream completed without a usable answer. Please retry the request.';
 
 describe('thinking-only continuation', () => {
+  it('retains recorded signature provenance through a real Messages continuation and cold restore', async () => {
+    const create = scriptedCreate([signedThinkStream('end_turn'), textStream('Visible answer')]);
+    const local = anthropicAgent(create);
+    local.configure({ provider: { type: 'anthropic', apiKey: 'YOUR_API_KEY', baseUrl: 'https://api.example.test', model: 'example-model' } });
+    try {
+      const terminal = await (await prompt(local)).completion;
+      expect(terminal.state).toBe('completed');
+      expect(signaturesOf(create.mock.calls[1]?.[0])).toEqual([SIGNATURE]);
+      expect(storedThinking(local)).toContainEqual({
+        type: 'think', think: THINKING, encrypted: SIGNATURE, reasoningReplayKey: expect.stringMatching(/^v1:[a-f0-9]{64}$/),
+      });
+      await local.expectResumeMatches();
+    } finally {
+      await local.dispose();
+    }
+  });
+
   it('continues a signed think end_turn in the same turn until visible text', async () => {
     const create = scriptedCreate([signedThinkStream('end_turn'), textStream('Visible answer')]);
     const local = anthropicAgent(create);
