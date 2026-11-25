@@ -1,12 +1,11 @@
 /**
  * Toasts — the bottom-right stack fed by `lib/toasts.ts` and rendered through
  * `@base-ui/react/toast`: inside the content column when a `<ToastAnchor/>` is
- * mounted, else fixed to the viewport. Success/info entries self-dismiss after
- * `TOAST_AUTO_DISMISS_MS`; errors stay sticky (`timeout: 0`) until dismissed or
- * retried. Mounted once at the app root.
+ * mounted, else fixed to the viewport. All entries have a countdown; errors
+ * stay longer so they can be read and copied. Mounted once at the app root.
  */
 
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Toast } from '@base-ui/react/toast';
 
 import { useI18n } from '../i18n';
@@ -17,8 +16,8 @@ import {
   dismissToast,
   getToasts,
   MAX_TOASTS,
-  TOAST_AUTO_DISMISS_MS,
   toastManager,
+  toastTimeoutFor,
   type ToastItem,
 } from '../lib/toasts';
 
@@ -41,16 +40,30 @@ const TONE_ICON: Record<ToastItem['tone'], IconName | null> = {
 function ToastCard({
   toastObj,
   toast,
-  paused,
+  windowBlurred,
 }: {
   readonly toastObj: Toast.Root.ToastObject<ToastItem>;
   readonly toast: ToastItem;
-  readonly paused: boolean;
+  readonly windowBlurred: boolean;
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [copied, setCopied] = useState(false);
-  const duration = toast.durationMs ?? TOAST_AUTO_DISMISS_MS;
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const duration = toastTimeoutFor(toast);
+  const paused = hovered || focused || expanded || windowBlurred;
+  const ending = toastObj.transitionStatus === 'ending';
+  const remaining = useRef(duration);
+  useEffect(() => {
+    if (paused || ending || duration <= 0) return;
+    const started = Date.now();
+    const timer = setTimeout(() => { dismissToast(toast.id); }, remaining.current);
+    return () => {
+      clearTimeout(timer);
+      remaining.current = Math.max(0, remaining.current - (Date.now() - started));
+    };
+  }, [duration, ending, paused, toast.id]);
 
   const metaLine = [
     toast.code !== undefined ? `code ${toast.code}` : undefined,
@@ -79,6 +92,10 @@ function ToastCard({
       toast={toastObj}
       role="status"
       data-toast={toast.undo !== undefined ? 'undo' : toast.tone}
+      onPointerEnter={(event) => { if (event.pointerType !== 'touch') setHovered(true); }}
+      onPointerLeave={() => { setHovered(false); }}
+      onFocus={() => { setFocused(true); }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
       className={`anim-enter pointer-events-auto relative flex w-88 max-w-full flex-col overflow-hidden rounded-xl border bg-panel p-2 shadow-[0_8px_24px_-10px_rgba(28,25,23,0.3)] ${toast.undo !== undefined ? TONE_CLASS.info : TONE_CLASS[toast.tone]}`}
     >
       <div className="flex items-start gap-2">
@@ -158,11 +175,9 @@ function ToastCard({
           ) : null}
         </div>
       </div>
-      {toast.undo !== undefined ? (
-        // The time left to undo, as a hairline that drains; it holds still
-        // while paused and under reduced motion it is simply absent.
-        <span aria-hidden data-toast-countdown className="toast-countdown absolute inset-x-0 bottom-0 h-[2px] origin-left bg-selected-ink/35"
-          style={{ animationDuration: `${duration}ms`, animationPlayState: paused ? 'paused' : 'running' }} />
+      {duration > 0 ? (
+        <span aria-hidden data-toast-countdown className={`toast-countdown absolute inset-x-0 bottom-0 h-[2px] origin-left ${toast.undo !== undefined ? 'bg-selected-ink/35' : 'bg-current opacity-30'}`}
+          style={{ animationDuration: `${duration}ms`, animationPlayState: paused || ending ? 'paused' : 'running' }} />
       ) : null}
       {toast.detail !== undefined && toast.detail !== '' ? (
         <div className="mt-1.5 pt-1 border-t border-hairline/50">
@@ -221,7 +236,17 @@ export function ToastAnchor({ className }: { className?: string }) {
 
 function ToastStack({ anchor }: { readonly anchor: HTMLElement | null }) {
   const { toasts } = Toast.useToastManager<ToastItem>();
-  const [paused, setPaused] = useState(false);
+  const [windowBlurred, setWindowBlurred] = useState(false);
+  useEffect(() => {
+    const blur = () => { setWindowBlurred(true); };
+    const focus = () => { setWindowBlurred(false); };
+    window.addEventListener('blur', blur);
+    window.addEventListener('focus', focus);
+    return () => {
+      window.removeEventListener('blur', blur);
+      window.removeEventListener('focus', focus);
+    };
+  }, []);
 
   // Sync any toasts pushed before `<Toasts />` mounted into the Base UI manager.
   useEffect(() => {
@@ -242,14 +267,6 @@ function ToastStack({ anchor }: { readonly anchor: HTMLElement | null }) {
   const viewport = (
     <Toast.Viewport
       data-toast-stack={anchor === null ? 'viewport' : 'anchored'}
-      onPointerEnter={() => { setPaused(true); }}
-      onPointerLeave={() => { setPaused(false); }}
-      onFocusCapture={() => { setPaused(true); }}
-      onBlurCapture={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setPaused(false);
-        }
-      }}
       className={`pointer-events-none flex flex-col items-end gap-2 ${
         anchor === null ? 'fixed right-4 bottom-[max(1rem,var(--kiki-safe-bottom-inset))] z-[60]' : 'absolute right-0 bottom-0 max-w-full'
       }`}
@@ -262,7 +279,7 @@ function ToastStack({ anchor }: { readonly anchor: HTMLElement | null }) {
             key={toastObj.id}
             toastObj={toastObj}
             toast={item}
-            paused={paused}
+            windowBlurred={windowBlurred}
           />
         );
       })}
@@ -275,7 +292,7 @@ function ToastStack({ anchor }: { readonly anchor: HTMLElement | null }) {
 export function Toasts() {
   const anchor = useSyncExternalStore(subscribeAnchors, getAnchor, getAnchor);
   return (
-    <Toast.Provider toastManager={toastManager} timeout={TOAST_AUTO_DISMISS_MS} limit={MAX_TOASTS}>
+    <Toast.Provider toastManager={toastManager} limit={MAX_TOASTS}>
       <ToastStack anchor={anchor} />
     </Toast.Provider>
   );
