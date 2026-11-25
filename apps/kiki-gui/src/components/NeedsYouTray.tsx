@@ -197,6 +197,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   const headAction =
     'inline-flex min-h-6 shrink-0 items-center rounded-md px-1.5 py-0.5 text-[12px] pointer-coarse:min-h-11 font-medium text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none';
   const askEveryStep = onChangePermissionMode === undefined ? undefined : () => { onChangePermissionMode('manual'); };
+  const questionUsesFooter = placement === 'card' && footer !== undefined;
   const currentCard = current.kind === 'approval' ? (
     <ApprovalCard
       key={currentId}
@@ -217,7 +218,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
       originAgentName={originName(current)}
       stickyActions
       headSlot={headSlot}
-      actionsSlot={placement === 'card' && footer !== undefined ? actionsSlot : undefined}
+      actionsSlot={questionUsesFooter ? actionsSlot : undefined}
       onAnswer={(answers) => onAnswerQuestion(currentId, answers)}
       onDismiss={() => onDismissQuestion(currentId)}
     />
@@ -258,7 +259,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
               </button>
             </span>
           ) : null}
-          {current.kind === 'question' ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
+          {current.kind === 'question' && !questionUsesFooter ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink-faint max-sm:hidden empty:hidden">
             {current.kind === 'question' || originName(current) === undefined ? '' : t('tray.from', { name: originName(current)! })}
           </span>
@@ -278,10 +279,14 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
           {currentCard}
         </div>
         {footer === undefined ? null : (
-          <div data-needs-you-back-row className="flex items-center border-t border-hairline">
+          <div data-needs-you-back-row className={`flex items-center border-t border-hairline ${current.kind === 'question' ? 'gap-1 [&>[data-needs-you-back]]:w-auto [&>[data-needs-you-back]]:max-w-[45%] [&>[data-needs-you-back]]:shrink-0 [&>[data-needs-you-back]]:border-t-0 [&>[data-needs-you-back]]:px-2' : ''}`}>
             {footer}
-            <span aria-hidden className="min-w-2 flex-1" />
-            {current.kind === 'question' ? <div ref={setActionsSlot} className="flex shrink-0 items-center pr-2" /> : null}
+            {current.kind === 'question' ? (
+              <>
+                <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center px-1" />
+                <div ref={setActionsSlot} className="flex shrink-0 items-center pr-2" />
+              </>
+            ) : null}
           </div>
         )}
       </section>
