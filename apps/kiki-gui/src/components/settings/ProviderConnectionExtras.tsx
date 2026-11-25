@@ -159,11 +159,19 @@ export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: 
     setRevision(entity.revision);
     setIssueId(null);
   };
+  /**
+   * Until a read lands, the form still shows its own defaults, and a stored
+   * model source differs from them. That difference is not an edit, so the
+   * first read must land whatever the draft looks like; after that a draft
+   * outranks a newer read.
+   */
+  const unread = revision === '';
   useEffect(() => {
-    if (entity === undefined || dirty || saving || entity.revision === revision) return;
+    if (entity === undefined || saving) return;
+    if (!unread && (dirty || entity.revision === revision)) return;
     reset();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reset reads the same entity
-  }, [entity, dirty, saving, revision]);
+  }, [entity, unread, dirty, saving, revision]);
 
   if (query.isError) return <InlineError error={query.error} />;
   if (entity === undefined) return <Hint>{t('st.runtime.loading')}</Hint>;
