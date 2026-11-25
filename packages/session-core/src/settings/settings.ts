@@ -717,7 +717,7 @@ export function writeSettings(patch: Partial<DesktopSettings>): void {
   publishSettings(readSettings());
 }
 
-export type ComposerModelSource = 'server-default' | 'local-default' | 'session' | 'override';
+export type ComposerModelSource = 'server-default' | 'local-default' | 'session' | 'override' | 'profile';
 
 /** Local default is never an implicit session override — only an explicit pick or nav hand-off. */
 function presentModel(value: string | undefined): string | undefined {

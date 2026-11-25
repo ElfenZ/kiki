@@ -173,7 +173,7 @@ export const SPACE_SCOPED_STORAGE_KEYS = [
 ] as const;
 
 /** Key families whose suffix varies per workspace (`kiki.draft.new.<scopeId>`). */
-export const SPACE_SCOPED_KEY_PREFIXES = ['kiki.draft.new.'] as const;
+export const SPACE_SCOPED_KEY_PREFIXES = ['kiki.draft.new.', 'kiki.newSessionDefault:'] as const;
 
 /** Application-level preferences that stay shared across spaces. */
 export const GLOBAL_STORAGE_KEYS = [

@@ -131,6 +131,7 @@ import { matchesShortcutAction } from '../lib/shortcuts';
 import { useRemoteConnections } from '../lib/remoteConnections';
 import { useConnection } from '../state/connection';
 import { useModelPickerMemory } from '../lib/modelPickerMemory';
+import type { NewSessionDefaultControl } from '../lib/newSessionDefault';
 import { useProfileFilePreview } from '../lib/profileFilePreview';
 import { resolveProfileIcon } from '../lib/profileIcon';
 import { ImageTile, QuoteChip, SkillChip, TextTile } from './ContextChips';
@@ -411,6 +412,7 @@ export function Composer({
   model,
   defaultModel,
   serverDefaultModel,
+  newSessionDefault,
   modelSource,
   pendingModelSwitch,
   bindingSetting,
@@ -517,6 +519,7 @@ export function Composer({
   defaultModel: string | undefined;
   /** The server's configured default model (fresh sessions bind nothing). */
   serverDefaultModel: string | undefined;
+  newSessionDefault?: NewSessionDefaultControl;
   /** Where the effective model value comes from. */
   modelSource: ComposerModelSource;
   /**
@@ -3430,6 +3433,7 @@ export function Composer({
         <ComposerPanelOrigin className="flex min-w-0 max-w-full items-center [&>div]:min-w-0">
           <ProfileSelect
             choice={execution}
+            newSessionDefault={sessionId === undefined ? newSessionDefault : undefined}
             pending={executionPending || pendingRuntimeControls !== undefined}
             busy={busy}
             disabled={variant === 'subagent' && disabled}
@@ -3483,7 +3487,8 @@ export function Composer({
             defaultModel={validateFile ? selectionDefaultModel : (normalizedServerDefaultModel ?? normalizedDefaultModel)}
             boundModel={normalizedDefaultModel}
             modelShortLabel={modelShortLabel}
-            modelSource={modelSource}
+            modelSource={validateFile && filePreviewQuery.data?.profile.pinned_model_alias !== undefined && normalizedModel === undefined
+              ? 'profile' : modelSource}
             currentEffort={statusEffort}
             efforts={externalExecution ? executorEfforts : efforts}
             onChangeModel={(next) => {

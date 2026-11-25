@@ -538,12 +538,13 @@ function NewSessionPageContent({
           onChange={state.updateDraft}
           model={state.modelOverride}
           defaultModel={undefined}
-          serverDefaultModel={state.inheritedDefault}
+          serverDefaultModel={state.profileModel ?? state.inheritedDefault}
           modelSource={state.modelSource}
           agentProfile={state.agentProfile}
           onChangeAgentProfile={state.setAgentProfile}
           execution={state.execution}
           onChangeExecution={state.setExecution}
+          newSessionDefault={state.newSessionDefault}
           personaPick={personaPick}
           permissionMode={state.permissionMode}
           planMode={state.planMode}
@@ -583,10 +584,10 @@ function NewSessionPageContent({
       state.agentProfile,
       state.setAgentProfile,
       personaPick,
-      state.inheritedDefault,
+      state.inheritedDefault, state.profileModel,
       state.modelSource,
       state.execution,
-      state.setExecution,
+      state.setExecution, state.newSessionDefault,
       state.cancelCreation,
       state.permissionMode,
       state.planMode,
