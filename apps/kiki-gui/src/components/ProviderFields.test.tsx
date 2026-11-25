@@ -861,6 +861,30 @@ describe('ProviderEditor save channel', () => {
     expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'vendor/model:v2', display_name: 'Edited draft', protocol: 'openai_responses', max_context_size: 1048576, support_efforts: ['low', 'high'] }));
   });
 
+  it('only restores stored models while their removal remains a draft', async () => {
+    const provider = { ...COLON_PROVIDER, default_model: undefined };
+    listProviders.mockResolvedValue({ items: [provider] });
+    listModels.mockResolvedValue({ items: FAST_MODELS });
+    deleteModel.mockImplementation(async () => { listModels.mockResolvedValue({ items: [] }); });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    const editor = container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
+    await act(async () => { editor.open = true; });
+    const stored = () => editor.querySelector<HTMLElement>('[data-selected-stored-row="fast"]');
+    const restore = () => [...editor.querySelectorAll<HTMLLabelElement>('[data-provider-model-candidates] label')]
+      .find((option) => option.textContent?.includes('vendor/model:v1'))?.querySelector('input');
+    const remove = async () => { await act(async () => { stored()!.querySelector<HTMLButtonElement>(':scope > button')!.click(); }); };
+    await remove();
+    expect(stored()).toBeNull();
+    await act(async () => { restore()!.click(); });
+    expect(stored()).not.toBeNull();
+    expect(deleteModel).not.toHaveBeenCalled();
+    await remove();
+    await act(async () => { buttonByText(editor, 'Save provider').click(); });
+    expect(deleteModel).toHaveBeenCalledExactlyOnceWith('fast', { baseRevision: 'fast-rev-1' });
+    expect(stored()).toBeNull();
+    expect(restore()).toBeUndefined();
+  });
+
   it('intersects marked efforts and keeps unset fields through a partially saved batch and a fresh open', async () => {
     const first = { ...FAST_MODELS[0]!, support_efforts: ['low', 'high'], default_effort: 'high', max_output_size: 4096 };
     const second = { ...first, id: 'other-alias', remote_id: 'vendor/other', display_name: 'Other', max_context_size: 96000, support_efforts: ['medium', 'high'], max_output_size: 8192 };

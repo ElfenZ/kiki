@@ -844,6 +844,12 @@ export interface StoredModelListControls {
   readonly onRemove: (modelId: string) => void;
 }
 
+interface RemovedModelRow {
+  readonly model: ProviderModelDraft;
+  readonly protocol: ModelProtocolChoice;
+  readonly wasDefault: boolean;
+}
+
 function modelSelectionKey(model: ProviderModelDraft): string {
   return model.id === '' ? `draft:${model.remoteId}` : `stored:${model.id}`;
 }
@@ -859,6 +865,7 @@ export function ProviderFields({
   refreshProviderId,
   baselineBaseUrl,
   baselineType,
+  baselineModels,
   catalogModels = [],
   modelProtocols,
   onModelProtocolsChange,
@@ -890,6 +897,7 @@ export function ProviderFields({
    * still match the values this form holds.
    */
   baselineBaseUrl?: string;
+  baselineModels?: readonly ProviderModelDraft[];
   baselineType?: ProviderDraft['type'];
   /**
    * Model-picker options. A saved provider passes its configured models plus
@@ -939,7 +947,22 @@ export function ProviderFields({
   const [candidateQuery, setCandidateQuery] = useState('');
   const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
   const [activeDraftIndex, setActiveDraftIndex] = useState(() => draft.models.findIndex((model) => model.remoteId === ''));
-  const [removedRows, setRemovedRows] = useState<ReadonlyMap<string, readonly { model: ProviderModelDraft; protocol: ModelProtocolChoice; wasDefault: boolean }[]>>(new Map());
+  const [removedRows, setRemovedRows] = useState<ReadonlyMap<string, readonly RemovedModelRow[]>>(new Map());
+  useEffect(() => {
+    if (baselineModels === undefined) return;
+    const storedIds = new Set(baselineModels.map((model) => model.id));
+    setRemovedRows((previous) => {
+      let next: Map<string, readonly RemovedModelRow[]> | undefined;
+      for (const [remoteId, rows] of previous) {
+        const restorable = rows.filter(({ model }) => model.id === '' || storedIds.has(model.id));
+        if (restorable.length === rows.length) continue;
+        next ??= new Map(previous);
+        if (restorable.length === 0) next.delete(remoteId);
+        else next.set(remoteId, restorable);
+      }
+      return next ?? previous;
+    });
+  }, [baselineModels]);
   useEffect(() => { setLocalSuggestions([]); }, [draft.baseUrl, draft.apiKey, draft.type]);
   const savedTargetMatches = (baselineBaseUrl === undefined || baselineBaseUrl === draft.baseUrl)
     && (baselineType === undefined || baselineType === draft.type);
@@ -1995,6 +2018,7 @@ export function ProviderEditor({
             hasStoredKey={provider.has_api_key}
             baselineApiKey={baseline.apiKey}
             baselineBaseUrl={baseline.baseUrl}
+            baselineModels={baseline.models}
             baselineType={baseline.type}
             apiKeyEnv={provider.api_key_env}
             revealKey={provider.has_api_key || provider.api_key_env !== undefined ? revealKey : undefined}
