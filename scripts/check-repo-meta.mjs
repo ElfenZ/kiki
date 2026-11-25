@@ -994,6 +994,7 @@ const GUI_RUNTIME_CSS_VAR_PREFIXES = [
 
 const GUI_ALLOWED_PORTAL_FILES = new Set([
   'apps/kiki-gui/src/components/agent-workspace/AgentWorkspace.tsx',
+  'apps/kiki-gui/src/components/Interactions.tsx',
   'apps/kiki-gui/src/components/mediaPreview.tsx',
   'apps/kiki-gui/src/components/NewSessionPage.tsx',
   'apps/kiki-gui/src/components/preview/PreviewHeaderSlot.tsx',
