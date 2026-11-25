@@ -95,6 +95,7 @@ import {
   type AnthropicThreadTrackerOptions,
   type PreparedAnthropicThreadRequest,
 } from './anthropic-threads';
+import { toAnthropicInputSchema } from './anthropicToolSchema';
 import {
   assertAnthropicBreakpointsValid,
   planAndApplyAnthropicMessageBreakpoints,
@@ -464,7 +465,7 @@ function convertTool(tool: Tool): AnthropicToolParam {
   return {
     name: tool.name,
     description: tool.description,
-    input_schema: tool.parameters as AnthropicTool['input_schema'],
+    input_schema: toAnthropicInputSchema(tool.parameters) as AnthropicTool['input_schema'],
   };
 }
 

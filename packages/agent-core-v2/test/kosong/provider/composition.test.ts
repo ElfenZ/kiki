@@ -79,6 +79,7 @@ import {
 import '#/kosong/provider/providers/kimi/kimi.contrib';
 import { KimiFiles } from '#/kosong/provider/providers/kimi/kimi-files';
 import '#/kosong/provider/providers/standard.contrib';
+import { compileToolArgsValidator, validateToolArgs } from '#/tool/args-validator';
 
 registerProviderDefinition({
   id: 'header-vendor',
@@ -233,6 +234,109 @@ describe('native web tool provider schemas', () => {
       expect(parameters?.['properties']).toHaveProperty('job_id');
       expect(parameters?.['properties']).toHaveProperty('execution');
     }
+  });
+});
+
+async function captureAnthropicToolSchemas(
+  parameters: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const tool = { name: 'Fixture', description: 'Fixture tool', parameters };
+  const request = await captureRejectedFetch(() =>
+    new AnthropicChatProvider({
+      model: 'fixture-model',
+      apiKey: 'fixture-key',
+      baseUrl: 'https://example.test/v1',
+    }).generate('', [tool], []),
+  );
+  const body = (await request.json()) as {
+    tools: { input_schema: Record<string, unknown> }[];
+  };
+  return body.tools[0]!.input_schema;
+}
+
+describe('anthropic tool input schemas', () => {
+  it('flattens a discriminated union into one object schema', async () => {
+    const parameters = {
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      oneOf: [
+        {
+          type: 'object',
+          properties: { action: { type: 'string', const: 'create' }, prompt: { type: 'string' } },
+          required: ['action', 'prompt'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: { action: { type: 'string', const: 'list' } },
+          required: ['action'],
+          additionalProperties: false,
+        },
+        {
+          type: 'object',
+          properties: { action: { type: 'string', const: 'delete' }, id: { type: 'string' } },
+          required: ['action', 'id'],
+          additionalProperties: false,
+        },
+      ],
+      type: 'object',
+    };
+    const schema = await captureAnthropicToolSchemas(parameters);
+
+    for (const key of ['oneOf', 'anyOf', 'allOf']) expect(schema).not.toHaveProperty(key);
+    expect(schema['type']).toBe('object');
+    expect(schema['additionalProperties']).toBe(false);
+    expect(schema['required']).toEqual(['action']);
+    expect(schema['properties']).toEqual({
+      action: { type: 'string', enum: ['create', 'list', 'delete'] },
+      prompt: { type: 'string' },
+      id: { type: 'string' },
+    });
+    const validateOriginal = compileToolArgsValidator(parameters);
+    expect(validateToolArgs(validateOriginal, { action: 'create', prompt: 'fixture' })).toBeNull();
+    expect(validateToolArgs(validateOriginal, { action: 'list' })).toBeNull();
+    expect(validateToolArgs(validateOriginal, { action: 'delete', id: 'fixture' })).toBeNull();
+    expect(validateToolArgs(validateOriginal, { action: 'create', id: 'fixture' })).not.toBeNull();
+  });
+
+  it('drops constraint-only alternatives and keeps the object schema', async () => {
+    const properties = { skill: { type: 'string' }, path: { type: 'string' } };
+    const schema = await captureAnthropicToolSchemas({
+      type: 'object',
+      properties,
+      additionalProperties: false,
+      oneOf: [{ required: ['skill'] }, { required: ['path'] }],
+    });
+
+    expect(schema).toEqual({ type: 'object', properties, additionalProperties: false });
+  });
+
+  it('flattens conditional constraints without losing properties', async () => {
+    const properties = { session_id: { type: 'string' }, kind: { type: 'string' } };
+    const conditional = JSON.parse('{"if":{"required":["kind"]},"then":{"required":["session_id"]}}') as Record<string, unknown>;
+    const schema = await captureAnthropicToolSchemas({
+      $schema: 'http://json-schema.org/draft-07/schema#',
+      type: 'object',
+      properties,
+      additionalProperties: false,
+      allOf: [conditional],
+    });
+
+    for (const key of ['oneOf', 'anyOf', 'allOf']) expect(schema).not.toHaveProperty(key);
+    expect(schema).toMatchObject({ type: 'object', properties, additionalProperties: false });
+  });
+
+  it('leaves the tool schema the executor validates untouched', async () => {
+    const parameters = {
+      type: 'object',
+      properties: { skill: { type: 'string' }, path: { type: 'string' } },
+      additionalProperties: false,
+      oneOf: [{ required: ['skill'] }, { required: ['path'] }],
+    };
+    const original = structuredClone(parameters);
+
+    await captureAnthropicToolSchemas(parameters);
+
+    expect(parameters).toEqual(original);
   });
 });
 
