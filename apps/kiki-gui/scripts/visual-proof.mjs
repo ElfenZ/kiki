@@ -8963,6 +8963,8 @@ const ENTRY_EXTRA = {
   // Two engines' own facts, read from the one fixture that carries both.
   'codex-claude-engine-facts': { fixture: 'external-main' },
   'workspace-history': { fixture: 'sidebar-organize' },
+  typography: { fixture: 'context-ring' },
+  'font-room-tradeoffs': { fixture: 'room-thread-rows' },
 };
 
 /** Walk order. `responsive` shrinks the viewport, so it stays last. */
