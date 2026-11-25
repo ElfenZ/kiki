@@ -882,3 +882,22 @@ describe('unacknowledged submissions', () => {
     clearComposerState('sess-audio');
   });
 });
+
+describe('restorePromptToDraft generated context', () => {
+  beforeEach(() => {
+    resetDraftMemoryForTests();
+    resetComposerMemoryForTests();
+  });
+
+  it('restores user text while removing only generated context spans', () => {
+    const userText = 'retry /s/session_user';
+    const generated = '\n\n<thread_refs>generated</thread_refs>';
+    const text = userText + generated;
+    restorePromptToDraft('s1', [{
+      type: 'text',
+      text,
+      presentation: { spans: [{ start: userText.length, end: text.length, kind: 'context' }] },
+    }]);
+    expect(readDraft('s1')).toBe(userText);
+  });
+});
