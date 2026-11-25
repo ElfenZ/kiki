@@ -58,7 +58,7 @@
    *   section-ink   group and section headings: neutral, one step off ink.
    *                 Structure reads from size and spacing, not a third hue.
    * All text roles hold ≥4.5:1 on canvas, paper, panel and their own wash. */
-  --color-section-ink: #4b453e;
+  --color-section-ink: #3D3833;
   --color-selected: #dfe8f0;
   --color-selected-ink: #1d4d6d;
   --color-attention: #b33a12;
@@ -99,11 +99,10 @@
   --color-primary-foreground: #FFFFFF;
   --color-sidebar: #fbfaf6;
 
-  /* Fraunces/Space Grotesk/JetBrains Mono carry no CJK glyphs — the fallback
-   * stacks keep the Latin identity and land Chinese on deliberate Song-style
-   * serif (display) and system sans (body/mono) faces. */
-  --font-display: 'Newsreader Variable', 'Newsreader', Georgia, 'Songti SC', 'Noto Serif SC', 'SimSun', serif;
-  --font-sans: 'Instrument Sans Variable', 'Instrument Sans', 'PingFang SC', 'Noto Sans SC', 'Hiragino Sans GB', ui-sans-serif, system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+  /* Interface headings share the interface family by default; a skin may
+   * override --font-display with its explicit heading family. */
+  --font-display: var(--font-sans);
+  --font-sans: 'Instrument Sans Variable', 'Instrument Sans', ui-sans-serif, system-ui, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', monospace;
   /* Mono text is copied and typed back: JetBrains Mono's contextual
    * alternates fuse `--`, `->`, `!=` into one glyph (`--short` read as
@@ -170,7 +169,7 @@
   --color-amber-rule: #96783F;
   --color-success: #9AC6AE;
   --color-danger: #F1A29A;
-  --color-section-ink: #C1C5C5;
+  --color-section-ink: #CDCFCD;
   --color-selected: #24323B;
   --color-selected-ink: #A3CBDE;
   --color-attention: #F4AE8D;

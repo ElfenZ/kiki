@@ -47,6 +47,8 @@ import { createPluginImportWalker } from './visual-proof-plugin-import.mjs';
 import { createExternalMainWalker } from './visual-proof-external-main.mjs';
 import { createAntigravityBridgeWalker } from './visual-proof-antigravity-bridge.mjs';
 import { createSteerWalker } from './visual-proof-steer.mjs';
+import { createTypographyWalker } from './visual-proof-typography.mjs';
+import { createFontRoomTradeoffsWalker } from './visual-proof-font-room-tradeoffs.mjs';
 import { en as EN_DICTIONARY } from '@kiki/session-core/i18n/en';
 import { zh as ZH_DICTIONARY } from '@kiki/session-core/i18n/zh';
 
@@ -76,6 +78,8 @@ const MATRIX = {
   'composer-modes': ['theme', 'width'],
   'composer-caret': ['width'],
   'context-ring': ['width'],
+  typography: ['theme', 'width'],
+  'font-room-tradeoffs': ['theme', 'width'],
   'subagent-context-meter': ['width'],
   'context-compact': ['theme', 'width'],
   'models-page': ['theme', 'width'],
@@ -6974,6 +6978,20 @@ async function scenarioSteer() {
   await walk();
 }
 
+async function scenarioTypography() {
+  const walk = createTypographyWalker({
+    page, shot, selectSession, webUrl: WEB_URL, fixtureUrl: () => fixtureUrl(), fixtureToken: FIXTURE_TOKEN,
+  });
+  await walk();
+}
+
+async function scenarioFontRoomTradeoffs() {
+  const walk = createFontRoomTradeoffsWalker({
+    page, shot, webUrl: WEB_URL, fixtureUrl: () => fixtureUrl(), fixtureToken: FIXTURE_TOKEN, view: job().view,
+  });
+  await walk();
+}
+
 /** Settings › Models & providers (scripts/visual-proof-models-page.mjs). */
 const modelsPageWalker = () => createModelsPageWalker({
   page, shot, resizeViewport, setProofTheme, view: job().view,
@@ -9027,6 +9045,8 @@ const BODIES = [
   ['thread-relations', scenarioThreadRelations],
   ['activity-inbox', scenarioActivityInbox],
   ['context-ring', scenarioContextRing],
+  ['typography', scenarioTypography],
+  ['font-room-tradeoffs', scenarioFontRoomTradeoffs],
   ['subagent-context-meter', scenarioSubagentContextMeter],
   ['context-compact', scenarioContextCompact],
   ['models-page', scenarioModelsPage],

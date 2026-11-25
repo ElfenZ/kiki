@@ -1894,6 +1894,7 @@ export const stCoreZh = {
   'st.skin.folder': '主题文件夹',
   'st.skin.folderHint': '放进皮肤文件后重新加载列表。',
   'st.skin.font': '界面字体',
+  'st.skin.fontHint': '界面、菜单与按钮的字体；标题默认跟随，皮肤指定的标题字体优先。',
   'st.skin.fontMono': '代码字体',
   'st.skin.fontSkin': '跟随皮肤',
   'st.skin.fontSkinNamed': '跟随皮肤 · {face}',

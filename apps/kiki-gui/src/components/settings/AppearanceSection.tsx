@@ -454,6 +454,7 @@ export function AppearanceSection() {
             <FontRoleField
               role="sans"
               label={t('st.skin.font')}
+              help={t('st.skin.fontHint')}
               presets={fontPresets(FONT_CHOICES, '--font-sans')}
               presetValue={sans.preset}
               custom={sans.custom}

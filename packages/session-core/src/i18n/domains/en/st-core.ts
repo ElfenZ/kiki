@@ -1894,6 +1894,7 @@ export const stCoreEn = {
   'st.skin.folder': 'Themes folder',
   'st.skin.folderHint': 'Drop skin files in, then reload the list.',
   'st.skin.font': 'Interface font',
+  'st.skin.fontHint': 'Type used for the interface, menus, buttons and headings unless the skin specifies a heading font.',
   'st.skin.fontMono': 'Code font',
   'st.skin.fontSkin': 'From the skin',
   'st.skin.fontSkinNamed': 'From the skin · {face}',
