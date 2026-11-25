@@ -124,7 +124,7 @@ import {
 import { useLayerHistory } from '../lib/layerHistory';
 import { MODAL_ESCAPE_ATTRIBUTE } from './Dialog';
 import { useSeatFileDrop } from './seatFileDrop';
-import { isCoarsePointer, useCoarsePointer } from '../lib/layoutHooks';
+import { isCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
 import { pastedMediaType } from '../lib/pastedFiles';
 import { pushToast } from '../lib/toasts';
 import { matchesShortcutAction } from '../lib/shortcuts';
@@ -857,9 +857,8 @@ export function Composer({
     settingsSnapshot,
     settingsServerSnapshot,
   ).sendShortcut;
-  // Phone contract: the IME's Enter is the newline key (sending belongs to
-  // the button), and the input text stays ≥16px so iOS never zooms on focus.
-  const coarsePointer = useCoarsePointer();
+  // On a narrow touch screen, plain Enter stays available for a newline.
+  const phoneMode = usePhoneMode();
   // Mirror the controlled `value` locally and coalesce plain prose typing
   // updates behind a short trailing timer + `startDraftTransition` so
   // CodeMirror paints each keystroke immediately without blocking rAF on a
@@ -3240,13 +3239,6 @@ export function Composer({
       undoEdit();
       return;
     }
-    if (messageEditing) {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
-        event.preventDefault();
-        send();
-      }
-      return;
-    }
     // History recall lives strictly below the menu branches: an open slash or
     // mention menu keeps owning ↑/↓ exactly as before.
     if (
@@ -3261,7 +3253,7 @@ export function Composer({
     }
     // An open menu always owns plain Enter (accept the row), even when the
     // send shortcut is ⌘/Ctrl+Enter.
-    if (menu !== null && menuRowCount > 0 && event.key === 'Enter' && !event.shiftKey) {
+    if (!messageEditing && menu !== null && menuRowCount > 0 && event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       send();
       return;
@@ -3281,14 +3273,14 @@ export function Composer({
       },
       sendShortcut,
     );
-    if (coarsePointer && enterAction === 'send') {
-      // A software keyboard's Enter is the newline key; only ⌘/Ctrl+Enter
-      // (a hardware keyboard on a tablet) still sends from the keyboard.
+    if (phoneMode && enterAction === 'send' && !event.ctrlKey && !event.metaKey) {
+      // An unmodified phone Return is the newline key. Wider touch screens
+      // still follow the saved shortcut, as does a modified hardware chord.
       return;
     }
     if (enterAction === 'send' || enterAction === 'send-now') {
       event.preventDefault();
-      send(enterAction === 'send-now' && busy);
+      send(!messageEditing && enterAction === 'send-now' && busy);
     }
   };
 
@@ -3915,9 +3907,9 @@ export function Composer({
                     <Icon name="edit" />
                   </span>
                   <p className="min-w-0 flex-1 truncate text-[11.5px] leading-snug text-amber-ink">
-                    {/* A touch keyboard's Enter is the newline key, so the hint
+                    {/* A phone keyboard's Enter is the newline key, so the hint
                         names no keys there; ✓ and ✕ are right beside it. */}
-                    {t(coarsePointer ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
+                    {t(phoneMode ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
                   </p>
                   <button
                     type="button"
@@ -4203,7 +4195,7 @@ export function Composer({
               references={overlayTokens}
               skillSpans={skillSpans}
               label={t('composer.inputAria')}
-              enterKeyHint={coarsePointer ? 'enter' : undefined}
+              enterKeyHint={phoneMode || sendShortcut === 'cmd-enter' ? 'enter' : undefined}
               onCompositionStart={() => {
                 composingRef.current = true;
                 pushUndoSnapshot({ text: liveTextRef.current, cursor: textareaRef.current?.selectionStart ?? lastCursorRef.current });
@@ -4843,7 +4835,7 @@ function SlashMenuBody({
   onHoverRow: (index: number) => void;
 }) {
   const { t } = useI18n();
-  const coarsePointer = useCoarsePointer();
+  const phoneMode = usePhoneMode();
   const pickerScale = getPickerScaleConfig();
   const rootRef = useRef<HTMLDivElement>(null);
   const [scrollEl, setScrollEl] = useState<HTMLElement | null>(null);
@@ -5025,8 +5017,8 @@ function SlashMenuBody({
       )}
       {items.length === 0 ? (
         <p className="px-3 py-2 text-[13px] text-ink-faint">
-          {/* On touch Enter is a newline; the line goes out from the send button. */}
-          {t(coarsePointer ? 'composer.slash.emptyTouch' : 'composer.slash.empty')}
+          {/* On phones plain Enter is a newline; the send button submits. */}
+          {t(phoneMode ? 'composer.slash.emptyTouch' : 'composer.slash.empty')}
         </p>
       ) : null}
       {skillsFailed && hasSession ? (

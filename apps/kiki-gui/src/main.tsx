@@ -10,6 +10,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 
 import { HostProvider, hostAdapter } from './host';
 import { installAppShellCredentialListener } from './lib/appShell';
+import { installInputModality } from './lib/inputModality';
 import { installDocumentVisibilityMotionGuard } from './lib/motion';
 import { initializeSpaceStorage, activeSpace } from './lib/spaceStorage';
 import { placeHrefForSpaceKey } from './lib/placeRoutes';
@@ -70,6 +71,7 @@ async function start(): Promise<void> {
   // for the one exchange below, and never written anywhere.
   await redeemWebAccessLink();
   installAppShellCredentialListener();
+  installInputModality();
   // Dev-only palette comparison (`?tokens=a|b|c|p923`). Read before the
   // connection module loads, since it scrubs the deep-link query; a
   // production build drops this branch and the stylesheet with it.
