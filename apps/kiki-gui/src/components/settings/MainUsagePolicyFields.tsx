@@ -86,7 +86,7 @@ export interface UsagePolicyView {
 export type SharedUsageEdit = Readonly<Partial<Record<UsagePolicyField, string>>>;
 
 export function MainUsagePolicyFields({
-  modelId, view, efforts, onSharedChange, onChange, sharedIssue = null, compactionControl, compactionTrack, disabled = false,
+  modelId, view, efforts, allowThinkingOff, onSharedChange, onChange, sharedIssue = null, compactionControl, compactionTrack, disabled = false,
 }: {
   modelId: string;
   view: UsagePolicyView;
@@ -94,6 +94,7 @@ export function MainUsagePolicyFields({
   sharedIssue?: { field: UsagePolicyField; text: string } | null;
   /** The efforts this model supports, in display order. */
   efforts: readonly string[];
+  allowThinkingOff: boolean;
   onSharedChange: (next: SharedUsageEdit) => void;
   onChange: (next: UsagePolicyDraft) => void;
   /** The shared compaction field, with its presets. */
@@ -106,7 +107,7 @@ export function MainUsagePolicyFields({
     <div data-main-usage-policy={modelId} className="grid min-w-0 gap-x-5 gap-y-4 sm:grid-cols-2" data-usage-fields>
       {ROW_ORDER.map((field) => (
         <div key={field} className={field === 'auto_compact' ? 'min-w-0 sm:col-span-2' : 'min-w-0'}>
-          <UsageRow field={field} modelId={modelId} view={view} efforts={efforts} disabled={disabled}
+          <UsageRow field={field} modelId={modelId} view={view} efforts={efforts} allowThinkingOff={allowThinkingOff} disabled={disabled}
             onSharedChange={onSharedChange} onChange={onChange}
             sharedIssue={sharedIssue?.field === field ? sharedIssue.text : undefined}
             sharedControl={field === 'auto_compact' ? compactionControl : undefined}
@@ -117,13 +118,14 @@ export function MainUsagePolicyFields({
   );
 }
 function UsageRow({
-  field, modelId, view, efforts, onSharedChange, onChange, sharedIssue, sharedControl, below, disabled,
+  field, modelId, view, efforts, allowThinkingOff, onSharedChange, onChange, sharedIssue, sharedControl, below, disabled,
 }: {
   sharedIssue?: string;
   field: UsagePolicyField;
   modelId: string;
   view: UsagePolicyView;
   efforts: readonly string[];
+  allowThinkingOff: boolean;
   onSharedChange: (next: SharedUsageEdit) => void;
   onChange: (next: UsagePolicyDraft) => void;
   sharedControl?: React.ReactNode;
@@ -170,7 +172,7 @@ function UsageRow({
       </div>
       <div data-usage-shared={field} className="min-w-0">
         {sharedControl ?? <SharedControl field={field} id={fieldId} label={label} value={shared}
-          efforts={efforts} disabled={disabled} invalid={sharedIssue !== undefined} onSharedChange={onSharedChange} />}
+          efforts={efforts} allowThinkingOff={allowThinkingOff} disabled={disabled} invalid={sharedIssue !== undefined} onSharedChange={onSharedChange} />}
       </div>
       {sharedIssue === undefined ? null : (
         <p role="alert" className="text-[12px] text-danger" data-usage-shared-issue={field}>{sharedIssue}</p>
@@ -182,7 +184,7 @@ function UsageRow({
         <div className="space-y-2">
           {USAGE_POSITIONS.map((position) => (
             <IdentityLine key={position} field={field} position={position} modelId={modelId} label={label}
-              view={view} efforts={efforts} disabled={disabled} onChange={onChange} />
+              view={view} efforts={efforts} allowThinkingOff={allowThinkingOff} disabled={disabled} onChange={onChange} />
           ))}
         </div>
       </AnchoredPopover>
@@ -190,13 +192,14 @@ function UsageRow({
   );
 }
 
-function SharedControl({ field, id, label, value, efforts, disabled, invalid, onSharedChange }: {
+function SharedControl({ field, id, label, value, efforts, allowThinkingOff, disabled, invalid, onSharedChange }: {
   field: UsagePolicyField;
   invalid: boolean;
   id: string;
   label: string;
   value: string;
   efforts: readonly string[];
+  allowThinkingOff: boolean;
   disabled: boolean;
   onSharedChange: (next: SharedUsageEdit) => void;
 }) {
@@ -218,8 +221,7 @@ function SharedControl({ field, id, label, value, efforts, disabled, invalid, on
       onChange={(next) => { onSharedChange({ [field]: next === 'unset' ? '' : next }); }}
       choices={[
         { value: 'unset', label: t('st.usagePolicy.unset') },
-        ...effortChoices(efforts, value, t),
-        { value: 'off', label: t('st.usagePolicy.off') },
+        ...effortChoices(efforts, value, allowThinkingOff, t),
       ]} />;
   }
   return <UsageTextInput id={id} field={field} label={label} value={value} invalid={invalid}
@@ -231,13 +233,14 @@ function SharedControl({ field, id, label, value, efforts, disabled, invalid, on
  * which the placeholder or the inherit option names. The restore verb sits at
  * the end of the line so every identity puts it in the same place.
  */
-function IdentityLine({ field, position, modelId, label, view, efforts, disabled, onChange }: {
+function IdentityLine({ field, position, modelId, label, view, efforts, allowThinkingOff, disabled, onChange }: {
   field: UsagePolicyField;
   position: UsagePosition;
   modelId: string;
   label: string;
   view: UsagePolicyView;
   efforts: readonly string[];
+  allowThinkingOff: boolean;
   disabled: boolean;
   onChange: (next: UsagePolicyDraft) => void;
 }) {
@@ -276,8 +279,7 @@ function IdentityLine({ field, position, modelId, label, view, efforts, disabled
       onChange={(next) => { put(setUsageText(branch, field, next === 'inherit' ? '' : next)); }}
       choices={[
         { value: 'inherit', label: inheritLabel },
-        ...effortChoices(efforts, current === 'off' ? '' : current, t),
-        { value: 'off', label: t('st.usagePolicy.off') },
+        ...effortChoices(efforts, current, allowThinkingOff, t),
       ]} />;
   } else {
     control = <UsageTextInput id={id} field={field} label={aria} value={current} invalid={invalid}
@@ -316,9 +318,10 @@ function IdentityLine({ field, position, modelId, label, view, efforts, disabled
 }
 
 /** The model's efforts as picker choices, keeping a stored value that is not among them. */
-function effortChoices(efforts: readonly string[], current: string, t: (key: I18nKey) => string) {
+function effortChoices(efforts: readonly string[], current: string, allowThinkingOff: boolean, t: (key: I18nKey) => string) {
   const list = efforts.filter((level) => level !== 'off');
   if (current !== '' && current !== 'off' && !list.includes(current)) list.push(current);
+  if (allowThinkingOff || current === 'off') list.push('off');
   return list.map((level) => ({ value: level, label: level === 'off' ? t('st.usagePolicy.off') : effortLabel(level, t) }));
 }
 

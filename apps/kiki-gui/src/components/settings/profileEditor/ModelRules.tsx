@@ -73,18 +73,21 @@ export function ModelCell({ id, values, onChange, models, disabled, any = false 
   </div>;
 }
 
+const RULE_EFFORTS = ['off', ...EFFORTS] as const;
+
 /**
  * Effort levels as a toggle row. A set (`ordered` off) is stored in the fixed
  * level order; a preference list keeps the order it was written in and appends.
  */
-export function EffortCell({ values, onChange, disabled, dataAttr, any = false, ordered = false, label }: {
+export function EffortCell({ values, onChange, disabled, dataAttr, any = false, ordered = false, label, supportsOff }: {
   values: readonly string[]; onChange: (next: string[]) => void; disabled: boolean; dataAttr: string; any?: boolean;
-  ordered?: boolean; label: string;
+  ordered?: boolean; label: string; supportsOff: boolean;
 }) {
   const { t } = useI18n();
-  const add = (level: string) => ordered ? [...values, level] : EFFORTS.filter((value) => value === level || values.includes(value));
+  const add = (level: string) => ordered ? [...values, level] : RULE_EFFORTS.filter((value) => value === level || values.includes(value));
+  const levels = supportsOff ? RULE_EFFORTS : EFFORTS;
   return <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label={label}>
-    {EFFORTS.map((level) => {
+    {levels.map((level) => {
       const on = values.includes(level);
       return <button key={level} type="button" aria-pressed={on} disabled={disabled} {...{ [dataAttr]: level }}
         onClick={() => onChange(on ? values.filter((value) => value !== level) : add(level))}

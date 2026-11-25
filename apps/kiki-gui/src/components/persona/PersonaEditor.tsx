@@ -27,7 +27,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { PersonaSnapshot, PersonaSummary, WorkspaceCatalogEntry } from '@kiki/protocol';
 import { errorText } from '@kiki/session-core/i18n';
-import { resolveCatalogModel, sortThinkingEffortsForDisplay } from '@kiki/session-core/settings';
+import { catalogModelSupportsEffort, modelThinkingEffortsForDisplay, resolveCatalogModel } from '@kiki/session-core/settings';
 
 import { useHost } from '../../host';
 import { useI18n } from '../../i18n';
@@ -43,6 +43,7 @@ import { Icon } from '../icons';
 import { ModelPicker } from '../ModelPicker';
 import { SearchableSelect, POPOVER_SURFACE_CLASS, type SearchableSelectOption } from '../SearchableSelect';
 import { AdvancedDetails, SettingField } from '../settings/fields';
+import { effortLabel } from '../settings/profileEditor/profileDraft';
 import { ScopeTag, SettingsPageScopeContext } from '../settings/SectionCard';
 import { SettingHelp } from '../settings/SettingHelp';
 import { FieldIssue, FORM_LABEL, FORM_SELECT_TRIGGER, SettingsDraftFooter, SettingsSegmented, SettingsSelect } from '../settings/SettingsPrimitives';
@@ -278,9 +279,14 @@ function PersonaForm({
   ], [profilesQuery.data, t]);
   const models = modelsQuery.data?.items ?? [];
   const selectedModel = draft.modelAlias === '' ? undefined : resolveCatalogModel(models, draft.modelAlias);
+  const efforts = modelThinkingEffortsForDisplay(
+    selectedModel?.support_efforts,
+    selectedModel !== undefined && catalogModelSupportsEffort(selectedModel, 'off'),
+  );
+  if (draft.thinkingEffort !== '' && !efforts.includes(draft.thinkingEffort)) efforts.push(draft.thinkingEffort);
   const effortOptions: SearchableSelectOption[] = [
     { value: '', label: t('persona.effortFollow') },
-    ...sortThinkingEffortsForDisplay(selectedModel?.support_efforts ?? []).map((effort) => ({ value: effort, label: effort })),
+    ...efforts.map((effort) => ({ value: effort, label: effortLabel(effort, t) })),
   ];
 
   const saveMutation = useMutation({

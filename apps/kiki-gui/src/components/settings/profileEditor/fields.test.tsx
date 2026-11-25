@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { I18nProvider } from '../../../i18n';
 import { AliasChips, EffortPicker, ModelPicker } from './fields';
+import { EffortCell } from './ModelRules';
 
 vi.mock('../../../state/connection', () => ({
   useConnection: () => ({ client: {} }),
@@ -49,6 +50,33 @@ describe('EffortPicker display order', () => {
     const { container } = await render('Vendor-Pin', ['high', 'Vendor-ULTRA', 'low']);
     expect(values(container)).toEqual(['', 'low', 'Vendor-ULTRA', 'high', 'Vendor-Pin']);
     expect(container.querySelector('[role="option"][data-option-value="Vendor-Pin"]')?.getAttribute('aria-selected')).toBe('true');
+  });
+});
+
+describe('rule matrix effort toggles', () => {
+  it.each([
+    { ordered: false, expected: ['off', 'low', 'high'] },
+    { ordered: true, expected: ['high', 'low', 'off'] },
+  ])('offers Off only when supported and preserves ordered=$ordered storage', async ({ ordered, expected }) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mounted.push(root);
+    const onChange = vi.fn();
+    const renderCell = (supportsOff: boolean, values: string[]) => act(async () => {
+      root.render(<I18nProvider><EffortCell values={values} disabled={false} dataAttr="data-effort" label="Effort"
+        ordered={ordered} supportsOff={supportsOff} onChange={onChange} /></I18nProvider>);
+    });
+    const off = () => container.querySelector<HTMLButtonElement>('[data-effort="off"]');
+    await renderCell(false, ['high', 'low']);
+    expect(off()).toBeNull();
+    await renderCell(true, ['high', 'low']);
+    expect(off()?.getAttribute('aria-pressed')).toBe('false');
+    await act(async () => { off()!.click(); });
+    expect(onChange).toHaveBeenLastCalledWith(expected);
+    await renderCell(false, expected);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-effort="max"]')!.click(); });
+    expect(onChange).toHaveBeenLastCalledWith([...expected, 'max']);
   });
 });
 

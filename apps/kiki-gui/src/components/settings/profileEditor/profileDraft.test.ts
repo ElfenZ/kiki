@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { updateNamedAgentProfileRequestSchema, type NamedAgentProfile } from '@kiki/protocol';
 
-import { allowedSubagentsOpen, canSpawnDraft, draftFromProfile, openAllowedSubagents, patchBody, toggleKikiContext } from './profileDraft';
+import { allowedSubagentsOpen, canSpawnDraft, draftFromProfile, modelRulesSupportOff, openAllowedSubagents, patchBody, toggleKikiContext } from './profileDraft';
 
 function parsePatchBody(...args: Parameters<typeof patchBody>): ReturnType<typeof patchBody> {
   const body = patchBody(...args);
@@ -296,6 +296,30 @@ describe('profile draft kiki_context', () => {
 
 
 describe('profile draft model menu and advice', () => {
+  it('offers off only if a catalog model in the rule scope supports it', () => {
+    const models = [
+      { id: 'fixture/toggleable', remote_id: 'toggleable', provider_id: 'fixture', max_context_size: 1000, capabilities: ['thinking'] },
+      { id: 'fixture/always', remote_id: 'always', provider_id: 'fixture', max_context_size: 1000, effective_capabilities: ['always_thinking'] },
+    ];
+    expect(modelRulesSupportOff(models, [], [])).toBe(true);
+    expect(modelRulesSupportOff(models, ['toggleable', 'always'], [])).toBe(true);
+    expect(modelRulesSupportOff(models, ['always', 'unknown'], [])).toBe(false);
+    expect(modelRulesSupportOff(models, ['toggleable', 'always'], ['fixture/toggleable'])).toBe(false);
+    expect(modelRulesSupportOff([], [], [])).toBe(false);
+  });
+
+  it('round-trips off in effort rules without changing the stored order', () => {
+    const baseline = draftFromProfile(base);
+    const patch = parsePatchBody(base, baseline, {
+      ...baseline,
+      allowedEfforts: ['off', 'high'], preferredEfforts: ['high', 'off'],
+      spawnConstraints: { ...baseline.spawnConstraints, allowedEfforts: ['off'] },
+    });
+    expect(patch).toMatchObject({
+      allowed_efforts: ['off', 'high'], preferred_efforts: ['high', 'off'], spawn_constraints: { allowed_efforts: ['off'] },
+    });
+  });
+
   it('defaults the menu restriction to off, preserves untouched fields, and writes booleans on change', () => {
     const baseline = draftFromProfile(base);
     expect(baseline.restrictModelsToMenu).toBe(false);

@@ -84,6 +84,7 @@ import {
   projectedProfileModelRuleSource,
   resolveCatalogModel,
   resolveSelectedEffort,
+  modelThinkingEffortsForDisplay,
   sortThinkingEffortsForDisplay,
   settingsServerSnapshot,
   settingsSnapshot,
@@ -3291,6 +3292,7 @@ export function Composer({
   const effectiveModel = bindingSetting?.model ?? validatingModel;
   const statusModel = bindingSetting === undefined ? selectedModel : resolveCatalogModel(models, bindingSetting.model);
   const statusEffort = bindingSetting?.thinking === null ? statusModel?.default_effort : bindingSetting?.thinking ?? effort;
+  const allowThinkingOff = statusModel !== undefined && catalogModelSupportsEffort(statusModel, 'off');
   // The status line names the model by its catalog display name (the inherit
   // source and provider live in the picker and the tooltip).
   const modelShortLabel =
@@ -3591,6 +3593,7 @@ export function Composer({
             return onChangeModel(next);
           }}
           efforts={externalExecution ? executorEfforts : efforts}
+          allowThinkingOff={externalExecution || statusModel === undefined ? undefined : allowThinkingOff}
           effort={statusEffort}
           onChangeEffort={onChangeEffort}
           domainNote={modelDomainState === 'warning' ? t('selection.modelMenuWarning', { source: modelRuleSource }) : undefined}
@@ -5514,6 +5517,7 @@ function ModelChip({
   disabled = false,
   onChangeModel,
   efforts,
+  allowThinkingOff,
   effort,
   onChangeEffort,
   engineLabel,
@@ -5546,13 +5550,17 @@ function ModelChip({
   readonly onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
   readonly efforts: readonly string[] | undefined;
   readonly effort: string | undefined;
-  readonly onChangeEffort: (effort: string) => void;
+  readonly allowThinkingOff?: boolean;
+  readonly onChangeEffort: (effort: string | undefined) => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const memory = useModelPickerMemory(useConnection());
-  const displayEfforts = sortThinkingEffortsForDisplay(efforts ?? []);
-  const showEffort = displayEfforts.length > 0 && effort !== undefined;
+  const displayEfforts = allowThinkingOff === undefined
+    ? sortThinkingEffortsForDisplay(efforts ?? [])
+    : modelThinkingEffortsForDisplay(efforts, allowThinkingOff);
+  const showEffort = displayEfforts.length > 0;
+  const showEffortLabel = effort !== undefined && displayEfforts.includes(effort);
   const sourceTitle = t('composer.modelTitle', { source: t(`composer.modelProvenance.${modelSource}`) });
   // The trigger shows only the display name + effort; the tooltip carries the
   // full picture (raw id and where the choice came from).
@@ -5616,12 +5624,12 @@ function ModelChip({
       buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-full ${
         modelSource === 'override' ? STATUS_SEGMENT_SET : ''
       } disabled:cursor-not-allowed disabled:opacity-60`}
-      triggerIcon={<EffortGauge efforts={displayEfforts} effort={showEffort ? effort : undefined} />}
+      triggerIcon={<EffortGauge efforts={displayEfforts.filter((level) => level !== 'off')} effort={showEffortLabel ? effort : undefined} />}
       triggerLabel={shortLabel}
       triggerSuffix={
-        showEffort || domainNote !== undefined ? (
+        showEffortLabel || domainNote !== undefined ? (
           <>
-            {showEffort && effort !== undefined ? (
+            {showEffortLabel && effort !== undefined ? (
               <>
                 <span aria-hidden className="shrink-0 text-ink-faint/60 @max-[24rem]/toolbar:hidden">·</span>
                 <span data-effort-label className="shrink-0 text-ink-faint @max-[24rem]/toolbar:hidden">
@@ -5666,6 +5674,13 @@ function ModelChip({
               aria-label={t('composer.effortTitle')}
               className="mt-1 flex flex-wrap items-center gap-0.5 rounded-md bg-paper p-0.5"
             >
+              {executorLabel === undefined ? (
+                <button type="button" role="radio" aria-checked={effort === undefined} data-effort=""
+                  disabled={disabled} onClick={() => { onChangeEffort(undefined); }}
+                  className="rounded-[5px] px-2 py-0.5 text-[12px] text-ink-soft focus-visible:ring-2 focus-visible:ring-selected-ink/40">
+                  {t('composer.execution.defaultEffort')}
+                </button>
+              ) : null}
               {displayEfforts.map((level) => (
                 <button
                   key={level}

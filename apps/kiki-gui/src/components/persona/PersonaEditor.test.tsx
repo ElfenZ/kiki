@@ -139,10 +139,37 @@ describe('PersonaEditor thinking effort display order', () => {
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="思考强度"]')!;
     await act(async () => { trigger.click(); });
     const rows = [...document.body.querySelectorAll('[role="option"]')];
-    expect(rows.map((row) => row.getAttribute('data-option-value'))).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max', 'Vendor-ULTRA']);
+    expect(rows.map((row) => row.getAttribute('data-option-value'))).toEqual(['', 'off', 'low', 'medium', 'high', 'xhigh', 'max', 'Vendor-ULTRA']);
+    expect(rows[1]?.textContent).toBe('关闭');
     expect(rows.filter((row) => row.getAttribute('aria-selected') === 'true').map((row) => row.getAttribute('data-option-value'))).toEqual(['high']);
     expect(putPersona).not.toHaveBeenCalled();
     expect(support_efforts).toEqual(['high', 'max', 'low', 'medium', 'xhigh', 'Vendor-ULTRA']);
+  });
+
+  it.each(['', 'off', 'max'])('filters Off on always-on models while retaining a saved value (%s)', async (thinkingEffort) => {
+    listModels.mockResolvedValue({ items: [{
+      id: 'example-model', provider_id: 'example', remote_id: 'example-model',
+      capabilities: ['thinking', 'always_thinking'], support_efforts: ['off', 'high', 'low'],
+    }] });
+    listWorkspaceCatalog.mockResolvedValue({ items: WORKSPACES });
+    getPersona.mockResolvedValue(snapshot({ id: 'example', name: 'Example', description: 'Example persona', modelAlias: 'example-model', thinkingEffort }));
+    const container = await render('example');
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="思考强度"]')!.click(); });
+    const rows = [...document.body.querySelectorAll('[role="option"]')];
+    expect(rows.map((row) => row.getAttribute('data-option-value')))
+      .toEqual(thinkingEffort === '' ? ['', 'low', 'high'] : ['', 'low', 'high', thinkingEffort]);
+    expect(rows.filter((row) => row.getAttribute('aria-selected') === 'true').map((row) => row.getAttribute('data-option-value')))
+      .toEqual([thinkingEffort]);
+  });
+
+  it('offers only model inheritance when no model is selected', async () => {
+    listModels.mockResolvedValue({ items: [{ id: 'example-model', provider_id: 'example', remote_id: 'example-model', support_efforts: ['high'] }] });
+    listWorkspaceCatalog.mockResolvedValue({ items: WORKSPACES });
+    getPersona.mockResolvedValue(snapshot({ id: 'example', name: 'Example', description: 'Example persona' }));
+    const container = await render('example');
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="思考强度"]')!;
+    expect(trigger.textContent).toBe('跟随模型');
+    expect(trigger.disabled).toBe(true);
   });
 });
 

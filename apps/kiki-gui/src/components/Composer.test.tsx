@@ -2005,6 +2005,28 @@ describe('Composer goal mode', () => {
 });
 
 describe('Composer model chip', () => {
+  it.each([
+    { efforts: ['high', 'low'], capabilities: ['thinking'], off: true },
+    { efforts: ['high', 'low'], capabilities: ['always_thinking'], off: false },
+    { efforts: [], capabilities: ['thinking'], off: false },
+  ])('offers native Off only with named levels on a model that can stop thinking ($capabilities, $efforts)', async ({ efforts, capabilities, off }) => {
+    const id = 'fixture/kiki-pro';
+    listModels.mockResolvedValue({ items: [{ id, remote_id: 'kiki-pro', provider_id: 'fixture', max_context_size: 128000, support_efforts: efforts, capabilities }] });
+    const onChangeEffort = vi.fn();
+    const { container } = await renderComposer({ model: id, effort: off ? 'off' : undefined, execution: { executor: 'native', profile: undefined, overrides: undefined }, onChangeExecution: vi.fn(), onChangeEffort });
+    await click(container.querySelector('[data-execution-trigger]')!);
+    const offOption = container.querySelector('[data-execution-effort="off"]');
+    expect(offOption !== null).toBe(off);
+    if (off) {
+      expect(offOption?.getAttribute('aria-checked')).toBe('true');
+      await click(offOption!);
+      await click(container.querySelector('[data-execution-effort=""]')!);
+      expect(onChangeEffort.mock.calls).toEqual([['off'], [undefined]]);
+    } else if (efforts.length === 0) {
+      expect(container.querySelector('[data-model-effort-controls]')).toBeNull();
+    }
+  });
+
   it('checks the model the session runs instead of a stale execution override', async () => {
     localStorage.removeItem('kiki.modelPicker');
     const items = [

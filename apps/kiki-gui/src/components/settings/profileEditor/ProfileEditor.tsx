@@ -31,7 +31,7 @@ import { ModelMenuField } from './ModelMenuField';
 import { EffortCell, ModelCell, RuleMatrix } from './ModelRules';
 import { modelMenuDraftPatch, useModelMenuPreview } from './useModelMenuPreview';
 import {
-  changedFields, draftFromProfile, draftProblems, EMPTY_SPAWN_CONSTRAINTS, isExternalExecutor, kikiSubagentsApplicable, patchBody, spawnConstraintsSet,
+  changedFields, draftFromProfile, draftProblems, EMPTY_SPAWN_CONSTRAINTS, isExternalExecutor, kikiSubagentsApplicable, modelRulesSupportOff, patchBody, spawnConstraintsSet,
   type ProfileDraft, type SpawnConstraintsDraft, type ToolFieldMode, type ToolFieldValue,
 } from './profileDraft';
 import { RawPanel } from './RawPanel';
@@ -232,6 +232,8 @@ export function ProfileEditor({ profile, writable, profiles, models, diagnostics
     ?? (promptDeliveries?.includes('replace') && !promptDeliveries.includes('append') ? 'replace'
       : promptDeliveries?.includes('append') ? 'append' : 'preamble');
   const spawn = draft.spawnConstraints;
+  const selfSupportsOff = modelRulesSupportOff(profileModels, draft.allowedModels, draft.denyModels);
+  const spawnSupportsOff = modelRulesSupportOff(profileModels, spawn.allowedModels, spawn.denyModels);
   const setSpawn = (patch: Partial<SpawnConstraintsDraft>) => set('spawnConstraints', { ...spawn, ...patch });
   const kikiContextOn = [...(draft.allowKikiSubagents ? [t('st.kikiContext.short.subagents')] : []),
     ...(draft.kikiContext ?? []).map((group) => t(`st.kikiContext.short.${group}` as I18nKey))];
@@ -287,8 +289,8 @@ export function ProfileEditor({ profile, writable, profiles, models, diagnostics
       block: <div data-profile-field="denyModels"><ModelCell id="deny-models" values={draft.denyModels} models={profileModels} disabled={disabled} onChange={(next) => set('denyModels', next)} /></div>,
     } },
     { id: 'efforts', label: t('st.profiles.effort'), cells: {
-      allow: <div data-profile-field="allowedEfforts"><EffortCell label={`${t('st.profiles.effort')} · ${t('st.profiles.ruleAllow')}`} values={draft.allowedEfforts} disabled={disabled} dataAttr="data-allowed-effort" onChange={(next) => set('allowedEfforts', next)} /></div>,
-      prefer: <div data-profile-field="preferredEfforts"><EffortCell ordered label={`${t('st.profiles.effort')} · ${t('st.profiles.rulePrefer')}`} values={draft.preferredEfforts} disabled={disabled} dataAttr="data-preferred-effort" onChange={(next) => set('preferredEfforts', next)} /></div>,
+      allow: <div data-profile-field="allowedEfforts"><EffortCell supportsOff={selfSupportsOff} label={`${t('st.profiles.effort')} · ${t('st.profiles.ruleAllow')}`} values={draft.allowedEfforts} disabled={disabled} dataAttr="data-allowed-effort" onChange={(next) => set('allowedEfforts', next)} /></div>,
+      prefer: <div data-profile-field="preferredEfforts"><EffortCell ordered supportsOff={selfSupportsOff} label={`${t('st.profiles.effort')} · ${t('st.profiles.rulePrefer')}`} values={draft.preferredEfforts} disabled={disabled} dataAttr="data-preferred-effort" onChange={(next) => set('preferredEfforts', next)} /></div>,
     } },
   ]} />;
 
@@ -381,7 +383,7 @@ export function ProfileEditor({ profile, writable, profiles, models, diagnostics
         block: <div data-profile-field="spawnDenyModels"><ModelCell id="spawn-deny-models" values={spawn.denyModels} models={profileModels} disabled={disabled} onChange={(next) => setSpawn({ denyModels: next })} /></div>,
       } },
       { id: 'efforts', label: t('st.profiles.effort'), cells: {
-        allow: <div data-profile-field="spawnAllowedEfforts"><EffortCell label={`${t('st.profiles.rulesSpawn')} · ${t('st.profiles.effort')}`} values={spawn.allowedEfforts} disabled={disabled} dataAttr="data-spawn-effort" onChange={(next) => setSpawn({ allowedEfforts: next })} /></div>,
+        allow: <div data-profile-field="spawnAllowedEfforts"><EffortCell supportsOff={spawnSupportsOff} label={`${t('st.profiles.rulesSpawn')} · ${t('st.profiles.effort')}`} values={spawn.allowedEfforts} disabled={disabled} dataAttr="data-spawn-effort" onChange={(next) => setSpawn({ allowedEfforts: next })} /></div>,
       } },
       { id: 'tools', label: t('st.profiles.tools'), cells: {
         block: <div data-profile-field="spawnDisallowedTools"><textarea id="spawn-disallowed-tools" aria-label={`${t('st.profiles.rulesSpawn')} · ${t('st.profiles.ruleBlock')} · ${t('st.profiles.tools')}`}

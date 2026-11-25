@@ -1,3 +1,4 @@
+import { modelThinkingEffortsForDisplay } from './thinkingEffort';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -35,6 +36,17 @@ const validDraft: SubagentGovernanceDraft = {
 };
 
 describe('thinking effort display order', () => {
+  it('adds Off only to display choices for eligible models with named efforts', () => {
+    const raw = Object.freeze(['high', 'low']);
+    expect(modelThinkingEffortsForDisplay(raw, true)).toEqual(['off', 'low', 'high']);
+    expect(modelThinkingEffortsForDisplay(raw, false)).toEqual(['low', 'high']);
+    expect(modelThinkingEffortsForDisplay(undefined, true)).toEqual([]);
+    expect(modelThinkingEffortsForDisplay([], true)).toEqual([]);
+    expect(modelThinkingEffortsForDisplay(['off', 'on'], true)).toEqual(['off', 'on']);
+    expect(modelThinkingEffortsForDisplay(['off', 'on'], false)).toEqual(['on']);
+    expect(resolveSelectedEffort(raw, undefined, undefined)).toBe('high');
+  });
+
   it('orders common tiers on a new array without changing fallback or explicit selection', () => {
     const raw = Object.freeze(['high', 'max', 'low', 'medium', 'xhigh']);
     expect(sortThinkingEffortsForDisplay(raw)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);

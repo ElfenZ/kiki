@@ -1,5 +1,6 @@
 import type { I18nKey } from '@kiki/session-core/i18n';
-import { parseNamedAgentTools } from '@kiki/session-core/settings';
+import { catalogModelSupportsEffort, parseNamedAgentTools, resolveCatalogModel } from '@kiki/session-core/settings';
+import type { ModelCatalogItem } from '@kiki/protocol';
 import type { NamedAgentProfile, UpdateNamedAgentProfileRequest } from '../../../lib/client';
 import type { KikiContextGroup } from '../../harness/kikiContext';
 import { modelPromptBody, modelPromptDraft, modelPromptIdentityBody, modelPromptProblem, promptIdentityBody, promptIdentityDraft, promptIdentityProblem, promptOverridesBody, promptOverridesDraft, promptOverridesProblem, type ModelPromptDraft, type PromptIdentityDraft, type PromptOverridesDraft } from '../promptIdentityDraft';
@@ -296,8 +297,16 @@ export function spawnConstraintsBody(value: SpawnConstraintsDraft): UpdateNamedA
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
+export function modelRulesSupportOff(models: readonly ModelCatalogItem[], allowed: readonly string[], denied: readonly string[]): boolean {
+  const resolve = (alias: string) => resolveCatalogModel(models, alias);
+  const blocked = new Set(denied.map(resolve));
+  const candidates = allowed.length === 0 ? models : allowed.map(resolve);
+  return candidates.some((model) => model !== undefined && !blocked.has(model) && catalogModelSupportsEffort(model, 'off'));
+}
+
 /** The i18n key naming an effort level; unknown values have none and print raw. */
 export function effortLabelKey(level: string): I18nKey | null {
+  if (level === 'off') return 'composer.effort.off';
   return (EFFORTS as readonly string[]).includes(level) ? `composer.effort.${level}` as I18nKey : null;
 }
 

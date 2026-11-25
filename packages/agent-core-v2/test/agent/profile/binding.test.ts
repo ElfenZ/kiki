@@ -2451,6 +2451,22 @@ describe('AgentProfileService.bind', () => {
     await ctx.expectResumeMatches();
   });
 
+  it('matches a model default of off against role and spawn effort rules', async () => {
+    const configured = resumeProfile({ allowedEfforts: ['off', 'high'], preferredEfforts: ['off'] });
+    const options = nativeResumeOptions();
+    options.initialConfig.models[RESUME_OLD_MODEL].defaultEffort = 'off';
+    ctx = createTestAgent(options, hostEnvironmentServices(homeDir, hostPathClass),
+      sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(configured)));
+    const svc = ctx.get(IAgentProfileService);
+    const request = { profile: configured.name, delegationPosition: 'sub' } as const;
+    await expect(svc.bind({ ...request, spawnPolicy: { allowedEfforts: ['high'] } })).rejects.toMatchObject({
+      code: ErrorCodes.PROFILE_CONSTRAINT_VIOLATION,
+      details: { ruleSource: 'caller-spawn-constraints.allowed_efforts', effectiveValue: 'off' },
+    });
+    await svc.bind({ ...request, spawnPolicy: { allowedEfforts: ['off'], preferredEfforts: ['off'] } });
+    expect(svc.data()).toMatchObject({ effectiveThinkingLevel: 'off', bindingAdvisories: [] });
+  });
+
   it('rejects forced effort outside a hard allowlist instead of softening the host value', async () => {
     const configured = resumeProfile({ allowedEfforts: ['low'] });
     const options = nativeResumeOptions();

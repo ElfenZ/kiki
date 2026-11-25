@@ -759,12 +759,19 @@ describe('GET /api/agents (shared default server partition)', () => {
     expect((await createProfile({ name: 'team-lead', description: 'Lead', prompt: 'Lead the team.' })).code).toBe(0);
     const patchedLead = await patchJson('/api/agents/team-lead', {
       workspace_id: workspaceId, scope: 'user', main: true, restrict_models_to_menu: true,
-      allowed_models: ['fixture/a'], allowed_efforts: ['max'], can_spawn_subagents: true, preferred_subagents: ['explore'], deny_subagents: ['blocked'],
+      allowed_models: ['fixture/a'], allowed_efforts: ['off', 'max'], preferred_efforts: ['max', 'off'],
+      spawn_constraints: { allowed_efforts: ['off'] }, can_spawn_subagents: true, preferred_subagents: ['explore'], deny_subagents: ['blocked'],
       allowed_subagents: ['explore', { name: 'reviewer', model_alias: 'fixture/b', thinking_effort: 'high' }],
       model_profiles: [{ alias: 'fixture/a', when: 'long tasks', thinking_effort: 'max' }],
     });
     expect(patchedLead.code).toBe(0);
-    expect(patchedLead.data).toMatchObject({ main: true, restrict_models_to_menu: true, allowed_models: ['fixture/a'], preferred_subagents: ['explore'], deny_subagents: ['blocked'] });
+    expect(patchedLead.data).toMatchObject({ main: true, restrict_models_to_menu: true, allowed_models: ['fixture/a'], allowed_efforts: ['off', 'max'], preferred_efforts: ['max', 'off'], spawn_constraints: { allowed_efforts: ['off'] }, preferred_subagents: ['explore'], deny_subagents: ['blocked'] });
+    const savedLead = await readFile(join(home, 'agents', 'team-lead.md'), 'utf8');
+    expect(savedLead).toContain(`
+allowed_efforts:
+  - off
+  - max
+`);
 
     const listShipped = async () => listShippedAgentProfilesResponseSchema.parse((await getJson('/api/agents/shipped')).data).items;
     const managed = (await listShipped()).filter((i) => i.managed);

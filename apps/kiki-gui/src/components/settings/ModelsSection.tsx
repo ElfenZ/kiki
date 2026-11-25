@@ -2264,6 +2264,7 @@ function ModelCatalogRowEditor({
               modelId={entity.id}
               view={usageView}
               efforts={efforts}
+              allowThinkingOff={entity.capabilities?.includes('always_thinking') !== true}
               onSharedChange={applySharedUsageEdit}
               onChange={(next) => { setUsage(next); setUsageIssue(null); }}
               sharedIssue={engineIssue?.field === 'contextBudget' ? { field: 'context_budget', text: engineIssue.text } : null}

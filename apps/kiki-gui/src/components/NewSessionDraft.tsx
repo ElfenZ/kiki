@@ -52,6 +52,7 @@ import {
   composerDefaultsForProfile,
   projectedProfileModelState,
   readSettings,
+  catalogModelSupportsEffort,
   resolveCatalogModel,
   resolveEffectiveModel,
   resolveModelSource,
@@ -889,7 +890,7 @@ export function useNewSessionDraft({
     || (nativeExecution && !(fromFile && execution.executor !== NATIVE_EXECUTOR) && (
       modelProjectionState === 'blocked'
       || (modelsQuery.isSuccess && effectiveModel !== undefined && catalogItem === undefined)
-      || (effectiveEffort !== undefined && catalogItem !== undefined && !supportedEfforts?.includes(effectiveEffort))
+      || (effectiveEffort !== undefined && catalogItem !== undefined && (effectiveEffort === 'off' ? !catalogModelSupportsEffort(catalogItem, 'off') : !supportedEfforts?.includes(effectiveEffort)))
     ));
 
   const unresolvedPersona = selectedPersonaId !== undefined && persona?.definition.id !== selectedPersonaId;
