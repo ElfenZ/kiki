@@ -444,6 +444,8 @@ export const capabilitiesEn = {
   'cap.page.tabs': 'Capability type',
   'cap.page.title': 'Capabilities',
   'cap.page.toolsLead': 'Everything the agent can call on this server, by where it comes from.',
+  'cap.panel.filePreviewInvalidResult': 'The server did not resolve a preview file.',
+  'cap.panel.filePreviewUnavailable': 'File preview is unavailable here.',
   'cap.panel.loading': 'Loading the panel…',
   'cap.panel.noSession': 'Open a session to use this panel',
   'cap.panel.open': 'Open panel',
