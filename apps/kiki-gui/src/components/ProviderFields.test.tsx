@@ -861,6 +861,52 @@ describe('ProviderEditor save channel', () => {
     expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'vendor/model:v2', display_name: 'Edited draft', protocol: 'openai_responses', max_context_size: 1048576, support_efforts: ['low', 'high'] }));
   });
 
+  it('intersects marked efforts and keeps unset fields through a partially saved batch and a fresh open', async () => {
+    const first = { ...FAST_MODELS[0]!, support_efforts: ['low', 'high'], default_effort: 'high', max_output_size: 4096 };
+    const second = { ...first, id: 'other-alias', remote_id: 'vendor/other', display_name: 'Other', max_context_size: 96000, support_efforts: ['medium', 'high'], max_output_size: 8192 };
+    const saved = new Map([first, second].map((model) => [model.id, model]));
+    listProviders.mockResolvedValue({ items: [COLON_PROVIDER] });
+    listModels.mockImplementation(async () => ({ items: [...saved.values()] }));
+    getModel.mockImplementation(async (id: string) => ({ ...saved.get(id), revision: `${id}-rev-1` }));
+    let rejectSecond: (error: Error) => void = () => {};
+    const secondWrite = new Promise<never>((_, reject) => { rejectSecond = reject; });
+    updateModel.mockImplementation(async (id: string, patch: { max_context_size: number }) => {
+      if (id === second.id) return secondWrite;
+      const model = { ...saved.get(id)!, max_context_size: patch.max_context_size };
+      saved.set(id, model);
+      return { ...model, revision: `${id}-rev-2` };
+    });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    const provider = container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
+    await act(async () => { provider.open = true; });
+    await act(async () => {
+      for (const input of provider.querySelectorAll<HTMLInputElement>('[data-selected-stored-row] input[type="checkbox"]')) input.click();
+    });
+    const batch = provider.querySelector<HTMLDetailsElement>('[data-model-batch-edit]')!;
+    await act(async () => { batch.open = true; });
+    expect([...batch.querySelector('select')!.options].map((option) => option.value)).toEqual(['', 'high']);
+    expect([...batch.querySelectorAll('select')[1]!.options].map((option) => option.value)).toEqual(['', 'inherit', 'openai']);
+    await act(async () => { setInputValue(batch.querySelector<HTMLInputElement>('input[type="number"]')!, '128000'); });
+    await act(async () => { buttonByText(batch, 'Apply to selected drafts').click(); });
+    await act(async () => { buttonByText(provider, 'Save provider').click(); });
+    expect(provider.textContent).toContain('Saving model changes: 1 of 2');
+    expect(updateModel.mock.calls).toEqual([
+      ['fast', { max_context_size: 128000, base_revision: 'fast-rev-1' }],
+      ['other-alias', { max_context_size: 128000, base_revision: 'other-alias-rev-1' }],
+    ]);
+    await act(async () => { rejectSecond(new Error('second write refused')); });
+    expect(provider.textContent).toContain('Saved 1 of 2 model changes. Pending edits remain.');
+    expect(provider.textContent).toContain('second write refused');
+    expect(buttonByText(provider, 'Save provider').disabled).toBe(false);
+    const reopened = await renderSurface(<ConnectionsTab />);
+    const reopenedProvider = reopened.container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
+    await act(async () => { reopenedProvider.open = true; });
+    expect(reopenedProvider.querySelector('[data-selected-stored-row="fast"]')?.textContent).toContain('128.0k');
+    expect(reopenedProvider.querySelector('[data-selected-stored-row="other-alias"]')?.textContent).toContain('96.0k');
+    expect(saved.get(first.id)).toEqual({ ...first, max_context_size: 128000 });
+    expect(saved.get(second.id)).toEqual(second);
+  });
+
   it('fills known parameters when a directory model is selected', async () => {
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
     await act(async () => { buttonByText(container, 'Add model').click(); });

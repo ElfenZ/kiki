@@ -49,11 +49,20 @@ export const enDomains = {
 } as const;
 
 export const en = {
+  'modelPicker.applyDraft': 'Apply to selected drafts',
+  'modelPicker.batchEdit': 'Edit common fields · {count} models',
+  'modelPicker.batchHint': 'Only filled fields change. Restricting available thinking levels keeps the current default. Protocol choices preserve the effective format.',
   'modelPicker.candidates': 'Available models',
+  'modelPicker.context': 'Context window (tokens)',
+  'modelPicker.effort': 'Restrict thinking levels to',
+  'modelPicker.inherit': 'Follow provider',
+  'modelPicker.partial': 'Saved {done} of {total} model changes. Pending edits remain. {detail}',
+  'modelPicker.progress': 'Saving model changes: {done} of {total}',
   'modelPicker.removeAll': 'Remove all',
   'modelPicker.removeSelected': 'Remove selected',
   'modelPicker.selected': 'Selected models',
   'modelPicker.selectVisible': 'Select visible models',
+  'modelPicker.unchanged': 'Keep unchanged',
   ...agentPanelEn,
   ...capabilitiesEn,
   ...commonEn,

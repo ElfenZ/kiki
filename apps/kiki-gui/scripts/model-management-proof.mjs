@@ -21,11 +21,14 @@ try {
     if (await page.locator('[data-select-panel] input').inputValue() !== 'Model 2.') throw new Error('Search did not receive typing after open');
     if (width > 639) {
       const sidebarSource = (name) => page.locator(`[data-select-panel] button[aria-label="${name}"]`);
+      await sidebarSource('XTD').locator('[data-source-count]').filter({ hasText: /^0$/ }).waitFor();
       if (await sidebarSource('UM-CC').locator('[data-source-count]').innerText() !== '12') throw new Error('Source hit count missing');
       if (await sidebarSource('XTD').locator('[data-source-count]').innerText() !== '0') throw new Error('Zero-hit source missing');
       if (!(await sidebarSource('CheapRouter-enterprise-region-East').innerText()).includes('…East')) throw new Error('Subset prefix not shortened');
     }
-    if (await page.locator('[data-execution-model]:not([data-execution-model=""])').count() !== 12) throw new Error('Search did not cross providers');
+    const searchHits = '[data-execution-model]:not([data-execution-model=""])';
+    await page.waitForFunction((selector) => document.querySelectorAll(selector).length === 12, searchHits);
+    if (await page.locator(searchHits).count() !== 12) throw new Error('Search did not cross providers');
     await page.keyboard.press('Escape');
     if (await page.locator('[data-select-panel] input').inputValue() !== '') throw new Error('Escape did not clear the query');
     await page.setViewportSize({ width, height: 999 });
@@ -35,7 +38,7 @@ try {
     if (box === null || box.x < 0 || box.x + box.width > width + 1 || box.y < 0 || box.y + box.height > 1000) throw new Error(`Menu exceeds viewport: ${JSON.stringify(box)}`);
     await page.screenshot({ path: `${output}/${width}-${theme}-${locale}.png`, fullPage: false, animations: 'disabled' });
     await page.keyboard.press('Escape');
-    const manager = page.locator('[data-provider-model-manager]');
+    const manager = page.locator('[data-provider-model-manager]').first();
     const candidateSearch = manager.locator('input[type=search]');
     await candidateSearch.fill('model-1');
     if (await manager.locator('[data-provider-model-candidates] input[type=checkbox]').count() !== 3) throw new Error('Candidate search did not scope the visible result');
@@ -67,6 +70,23 @@ try {
       if (await manager.locator('[data-selected-draft-row]').count() !== 11) throw new Error('Restoring a filtered row did not restore exactly one row');
       await page.screenshot({ path: `${output}/restored-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
     }
+    const persisted = page.locator('[data-proof-partial]');
+    const marked = persisted.locator('[data-selected-stored-row] input[type=checkbox]');
+    await marked.nth(0).check();
+    await marked.nth(1).check();
+    const batch = persisted.locator('[data-model-batch-edit]');
+    await batch.locator('summary').click();
+    const effortValues = await batch.locator('select').first().locator('option').evaluateAll((options) => options.map((option) => option.value));
+    if (effortValues.join(',') !== ',high') throw new Error(`Wrong common thinking levels: ${effortValues.join(',')}`);
+    await batch.locator('input[type=number]').fill('256000');
+    await persisted.screenshot({ path: `${output}/batch-${width}-${theme}-${locale}.png`, animations: 'disabled' });
+    await batch.locator('[data-model-batch-apply]').press('Space');
+    const save = persisted.locator('[data-provider-save]');
+    if (!(await save.isEnabled())) throw new Error(`Provider save unavailable after Apply (${width}, ${theme}, ${locale}): ${await persisted.innerText()}\n${errors.join('\n')}`);
+    await save.press('Space');
+    const partial = locale === 'zh' ? '已保存 1 / 2 项模型变更' : 'Saved 1 of 2 model changes';
+    await persisted.getByText(partial, { exact: false }).waitFor();
+    await persisted.screenshot({ path: `${output}/partial-${width}-${theme}-${locale}.png`, animations: 'disabled' });
     if (errors.length) throw new Error(errors.join('\n'));
     results.push({ width, theme, locale, search: true, bounds: box, candidates: 12, oneHeight, twelveHeight });
     await page.close();

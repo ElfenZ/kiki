@@ -49,11 +49,20 @@ export const zhDomains = {
 } as const;
 
 export const zh = {
+  'modelPicker.applyDraft': '应用到选中草稿',
+  'modelPicker.batchEdit': '批量编辑共同字段 · {count} 个模型',
+  'modelPicker.batchHint': '仅修改填写的字段。限制可用档位会保留当前默认档位，协议选项会保留当前生效格式。',
   'modelPicker.candidates': '候选模型',
+  'modelPicker.context': '上下文窗口（token）',
+  'modelPicker.effort': '将可用思考档位限制为',
+  'modelPicker.inherit': '跟随供应商',
+  'modelPicker.partial': '已保存 {done} / {total} 项模型变更。待保存的修改仍在。{detail}',
+  'modelPicker.progress': '正在保存模型变更：{done} / {total}',
   'modelPicker.removeAll': '全部移除',
   'modelPicker.removeSelected': '移除选中',
   'modelPicker.selected': '已选模型',
   'modelPicker.selectVisible': '全选可见模型',
+  'modelPicker.unchanged': '保持不变',
   ...agentPanelZh,
   ...capabilitiesZh,
   ...commonZh,

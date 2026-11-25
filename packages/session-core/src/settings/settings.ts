@@ -1632,6 +1632,13 @@ export const DEFAULT_MODEL_CAPABILITIES = ['thinking', 'tool_use'] as const;
  */
 export const DEFAULT_MODEL_SUPPORT_EFFORTS = ['low', 'high'] as const;
 
+export function commonProviderModelEfforts(models: readonly ProviderModelDraft[]): string[] {
+  const first = models[0];
+  if (first === undefined) return [];
+  const available = models.slice(1).map((model) => new Set(model.supportEfforts));
+  return [...new Set(first.supportEfforts)].filter((effort) => available.every((levels) => levels.has(effort)));
+}
+
 export function providerModelDraftFromCatalog(
   model: ModelCatalogItem | GetModelResponse,
 ): ProviderModelDraft {

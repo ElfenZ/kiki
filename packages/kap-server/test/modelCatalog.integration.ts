@@ -166,6 +166,7 @@ describe('server-v2 /api model/provider catalog', () => {
       const created = await postJson<Record<string, unknown>>('/api/models', {
         id, provider_id, remote_id: 'shared-model', display_name: 'Shared Model',
         pricing_model: 'shared-canonical', max_context_size, max_input_size,
+        max_output_size: 8192, support_efforts: ['low', 'high'], default_effort: 'high',
       });
       expect(created.body.code).toBe(0);
       expect(created.body.data).toMatchObject({ id, provider_id, max_context_size, max_input_size });
@@ -189,6 +190,12 @@ describe('server-v2 /api model/provider catalog', () => {
     const saved = await response.json() as Envelope<Record<string, unknown>>;
     expect(saved.code).toBe(0);
     expect(saved.data).toMatchObject({ id: firstId, max_context_size: 300_000, max_input_size: 529_400, auto_compact: 200_000 });
+    const refused = await fetch(`${base}${secondPath}`, {
+      method: 'PATCH',
+      headers: authHeaders(server as RunningServer, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ base_revision: 'stale-revision', max_context_size: 300_000 }),
+    } as never);
+    expect((await refused.json() as Envelope<unknown>).code).not.toBe(0);
     expect((await getJson<Record<string, unknown>>(firstPath)).body.data).toEqual(saved.data);
     expect((await getJson<Record<string, unknown>>(secondPath)).body.data).toEqual(second);
     expect(catalog.get(firstId)).toMatchObject({ id: firstId, maxContextSize: 300_000, maxInputSize: 300_000, autoCompact: 200_000 });
@@ -196,7 +203,10 @@ describe('server-v2 /api model/provider catalog', () => {
     await server!.close();
     server = undefined;
     await boot();
-    expect((await getJson<Record<string, unknown>>(firstPath)).body.data).toMatchObject({ id: firstId, max_context_size: 300_000, max_input_size: 529_400, auto_compact: 200_000 });
+    expect((await getJson<Record<string, unknown>>(firstPath)).body.data).toMatchObject({
+      id: firstId, remote_id: 'shared-model', max_context_size: 300_000, max_input_size: 529_400, auto_compact: 200_000,
+      max_output_size: 8192, support_efforts: ['low', 'high'], default_effort: 'high',
+    });
     expect((await getJson<Record<string, unknown>>(secondPath)).body.data).toEqual(second);
   });
 

@@ -38,6 +38,7 @@ import { AccountConnectionPanel } from './AccountConnectionPanel';
 import { accountState, accountStateKey } from './accountSignInState';
 import {
   DECISION_PROTOCOLS,
+  commonProviderModelEfforts,
   humanizeMs,
   isProviderDraftDirty,
   KNOWN_CAPABILITIES,
@@ -100,6 +101,8 @@ import { NewDecisionConnection, ProviderDecisionCapabilitiesEditor } from './set
 import { ModelProtocolField } from './settings/ModelProtocolField';
 import {
   alignProtocolChoices,
+  MODEL_PROTOCOLS,
+  MODEL_PROTOCOL_LABEL,
   protocolChoiceFrom,
   protocolCreateField,
   protocolPatchField,
@@ -955,6 +958,43 @@ export function ProviderFields({
   const selectedIds = new Set(draft.models.filter((model) => model.remoteId !== '').map((model) => model.remoteId));
   const selectedVisible = candidates.filter((model) => selectedIds.has(model.remoteId) && !removedRows.has(model.remoteId)).length;
   const markedRows = draft.models.filter((model) => marked.has(modelSelectionKey(model)));
+  const [batchContext, setBatchContext] = useState('');
+  const [batchEffort, setBatchEffort] = useState('');
+  const [batchProtocol, setBatchProtocol] = useState('');
+  const commonEfforts = commonProviderModelEfforts(markedRows);
+  const preservesDefault = (effort: string) => markedRows.every((model) => model.defaultEffort === undefined || model.defaultEffort === effort);
+  const providerProtocol = MODEL_PROTOCOLS.find((protocol) => protocol === draft.type);
+  const formats = new Set(draft.models.flatMap((model, index) => {
+    if (!marked.has(modelSelectionKey(model))) return [];
+    const choice = modelProtocols[index] ?? 'inherit';
+    return [choice === 'inherit' ? providerProtocol : choice];
+  }));
+  const commonProtocol = formats.size === 1 ? [...formats][0] : undefined;
+  const compatibleProtocols: readonly ModelProtocolChoice[] = commonProtocol === undefined
+    ? []
+    : commonProtocol === providerProtocol ? ['inherit', commonProtocol] : [commonProtocol];
+  const chosenProtocol = compatibleProtocols.find((choice) => choice === batchProtocol);
+  const parsedContext = batchContext === '' ? undefined : Number(batchContext);
+  const invalidBatch = (parsedContext !== undefined && (!Number.isSafeInteger(parsedContext) || parsedContext <= 0))
+    || (batchEffort !== '' && (!commonEfforts.includes(batchEffort) || !preservesDefault(batchEffort)))
+    || (batchProtocol !== '' && chosenProtocol === undefined);
+  const applyBatch = () => {
+    if (invalidBatch || markedRows.length === 0) return;
+    onChange({ ...draft, models: draft.models.map((model) => {
+      if (!marked.has(modelSelectionKey(model))) return model;
+      return {
+        ...model,
+        maxContextSize: parsedContext ?? model.maxContextSize,
+        supportEfforts: batchEffort === '' ? model.supportEfforts : [batchEffort],
+      };
+    }) });
+    if (chosenProtocol !== undefined) {
+      onModelProtocolsChange(draft.models.map((model, index) => marked.has(modelSelectionKey(model)) ? chosenProtocol : modelProtocols[index] ?? 'inherit'));
+    }
+    setBatchContext('');
+    setBatchEffort('');
+    setBatchProtocol('');
+  };
   const markModel = (key: string, checked: boolean) => {
     setMarked((previous) => {
       const next = new Set(previous);
@@ -1360,6 +1400,35 @@ export function ProviderFields({
             </div>
           </section>
         </div>
+        {markedRows.length > 0 ? (
+          <details className="rounded-lg border border-hairline p-3" data-model-batch-edit>
+            <summary className="cursor-pointer text-[13px] text-ink">{t('modelPicker.batchEdit', { count: markedRows.length })}</summary>
+            <p className="my-2 text-[12px] text-ink-faint">{t('modelPicker.batchHint')}</p>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className={FORM_LABEL}>
+                {t('modelPicker.context')}
+                <input type="number" min={1} step={1} value={batchContext} className={INPUT} placeholder={t('modelPicker.unchanged')} onChange={(event) => { setBatchContext(event.target.value); }} />
+              </label>
+              <label className={FORM_LABEL}>
+                {t('modelPicker.effort')}
+                <select className={INPUT} value={batchEffort} onChange={(event) => { setBatchEffort(event.target.value); }}>
+                  <option value="">{t('modelPicker.unchanged')}</option>
+                  {commonEfforts.map((effort) => <option key={effort} value={effort} disabled={!preservesDefault(effort)}>{effort}</option>)}
+                </select>
+              </label>
+              <label className={FORM_LABEL}>
+                {t('st.providers.protocol')}
+                <select className={INPUT} value={batchProtocol} onChange={(event) => { setBatchProtocol(event.target.value); }}>
+                  <option value="">{t('modelPicker.unchanged')}</option>
+                  {compatibleProtocols.map((choice) => <option key={choice} value={choice}>{choice === 'inherit' ? t('modelPicker.inherit') : t(MODEL_PROTOCOL_LABEL[choice])}</option>)}
+                </select>
+              </label>
+            </div>
+            <button type="button" data-model-batch-apply className={`${SECONDARY_BUTTON} mt-3`} disabled={invalidBatch || (batchContext === '' && batchEffort === '' && batchProtocol === '')} onClick={applyBatch}>
+              {t('modelPicker.applyDraft')}
+            </button>
+          </details>
+        ) : null}
       </div>
       {decisionCapabilitiesExtra}
       <AdvancedDisclosure
@@ -1659,6 +1728,19 @@ export function ProviderEditor({
     setSaving(true);
     setFeedback(null);
     let mutationSucceeded = false;
+    let completed = 0;
+    const beforeById = new Map(baseline.models.map((model) => [model.id, model]));
+    const keptIds = new Set(next.models.map((model) => model.id));
+    const total = next.models.filter((row, index) => {
+      if (row.id === '') return true;
+      const before = beforeById.get(row.id);
+      return before !== undefined && (modelPatchBody(row, before) !== null
+        || (modelProtocols[index] ?? 'inherit') !== (modelProtocolsBaseline.get(row.id) ?? 'inherit'));
+    }).length + baseline.models.filter((row) => row.id !== '' && !keptIds.has(row.id)).length;
+    const reportProgress = (done: number) => {
+      if (total > 0) setFeedback({ tone: 'info', text: t('modelPicker.progress', { done, total }) });
+    };
+    reportProgress(completed);
     try {
       let normalized = next;
       let savedBaseline = baseline;
@@ -1671,6 +1753,7 @@ export function ProviderEditor({
           ...protocolCreateField(modelProtocols[index] ?? 'inherit'),
         });
         mutationSucceeded = true;
+        reportProgress(++completed);
         revisionMap.set(created.id, created.revision);
         savedProtocols.set(created.id, modelProtocols[index] ?? 'inherit');
         const savedRow = { ...row, id: created.id };
@@ -1701,6 +1784,7 @@ export function ProviderEditor({
           base_revision: baseRevision,
         });
         mutationSucceeded = true;
+        reportProgress(++completed);
         revisionMap.set(row.id, updated.revision);
         savedProtocols.set(row.id, modelProtocols[index] ?? 'inherit');
         savedBaseline = {
@@ -1717,6 +1801,7 @@ export function ProviderEditor({
         const baseRevision = revisionMap.get(row.id) ?? (await client.getModel(row.id)).revision;
         await client.deleteModel(row.id, { baseRevision });
         mutationSucceeded = true;
+        reportProgress(++completed);
         revisionMap.delete(row.id);
         savedProtocols.delete(row.id);
         savedBaseline = { ...savedBaseline, models: savedBaseline.models.filter((model) => model.id !== row.id) };
@@ -1743,7 +1828,8 @@ export function ProviderEditor({
       await onSaved();
       setFeedback({ tone: 'success', text: t('st.providers.savedEcho', { id: provider.id }) });
     } catch (error) {
-      setFeedback({ tone: 'error', text: errorText(locale, error) });
+      const detail = errorText(locale, error);
+      setFeedback({ tone: 'error', text: completed === 0 ? detail : t('modelPicker.partial', { done: completed, total, detail }) });
       if (mutationSucceeded) await onSaved().catch(() => {});
     } finally {
       setSaving(false);
@@ -1937,7 +2023,7 @@ export function ProviderEditor({
           />
         </fieldset>
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className={PRIMARY_BUTTON} disabled={saving || revisions === null || !dirty} onClick={() => void save()}>
+          <button type="button" data-provider-save className={PRIMARY_BUTTON} disabled={saving || revisions === null || !dirty} onClick={() => void save()}>
             {saving ? t('common.saving') : t('st.providers.save')}
           </button>
           {dirty ? <span className="text-[12px] text-ink-faint">{t('st.tools.unsaved')}</span> : null}
