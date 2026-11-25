@@ -88,7 +88,7 @@ import { pushToast } from '../lib/toasts';
 import { useWorktreeAvailability, workspaceGitState } from '../lib/worktrees';
 import { useConnection } from '../state/connection';
 import { sshApi } from '../lib/ssh';
-import { ApiError } from '../lib/client';
+import { ApiError, isSessionNotFoundMessage } from '../lib/client';
 import { useProfileFilePreview } from '../lib/profileFilePreview';
 import { profileThinkingDefault } from '../lib/profileThinking';
 
@@ -1036,6 +1036,11 @@ export function useNewSessionDraft({
     setCreationNotice(null);
     setError(null);
   }, [intentScope, scopeIntentKey]);
+  const archiveCreationIntent = useCallback((previous: PersistedCreationIntent) => {
+    writePersistedCreationIntent(`${scopeIntentKey}:previous:${previous.creationId}`, previous, intentScope.storage);
+    writePersistedCreationIntent(`${scopeIntentKey}:previous`, previous, intentScope.storage);
+    setHasPreviousCreation(true);
+  }, [intentScope, scopeIntentKey]);
   const [checkingCreation, setCheckingCreation] = useState(false);
   const checkCreation = useCallback(async () => {
     const pending = createdForRetry.current;
@@ -1044,29 +1049,43 @@ export function useNewSessionDraft({
     try {
       const receipt = await client.getSessionCreation(pending.creationId);
       if (!intentScope.active || createdForRetry.current?.creationId !== pending.creationId) return;
-      // An accepted session whose conversation already holds messages has been
-      // opened; the recovery entry is done, not a notice to keep showing.
-      if (receipt.status === 'completed' && (receipt.session?.message_count ?? 0) > 0) {
-        dismissCreationIntent();
-        return undefined;
+      let live: 'messages' | 'empty' | 'gone' | undefined;
+      const sessionId = pending.status === 'accepted' ? pending.sessionId : receipt.session?.id ?? receipt.session_id;
+      if (receipt.status === 'completed' || pending.status === 'accepted') {
+        const sessionReader = (client as typeof client & { getSession?: (id: string) => Promise<{ message_count?: number }> }).getSession;
+        if (typeof sessionReader !== 'function') {
+          live = (receipt.session?.message_count ?? 0) > 0 ? 'messages' : 'empty';
+        } else {
+          for (let attempt = 0; live === undefined; attempt += 1) {
+            try {
+              const session = await sessionReader(sessionId);
+              live = (session.message_count ?? 0) > 0 ? 'messages' : 'empty';
+            } catch (error) {
+              if (!(error instanceof Error) || !isSessionNotFoundMessage(error.message) || attempt > 0) throw error;
+              await new Promise<void>((resolve) => { setTimeout(resolve, 40); });
+              live = 'gone';
+            }
+          }
+        }
+        if (live === 'messages') {
+          dismissCreationIntent();
+          return 'cleared' as const;
+        }
       }
       const next: PersistedCreationIntent = {
         ...pending,
-        // A completed receipt confirms acceptance; anything else cannot undo a
-        // session the server already created, so an accepted intent never
-        // downgrades back to unknown.
         status: receipt.status === 'completed' ? 'accepted'
           : pending.status === 'accepted' || pending.status === 'conflict' ? pending.status : 'unknown',
         evidence: receipt.status,
-        sessionId: pending.status === 'accepted' ? pending.sessionId : receipt.session?.id ?? receipt.session_id,
+        sessionId,
         error: receipt.failure?.message,
       };
       createdForRetry.current = next;
       writePersistedCreationIntent(scopeIntentKey, next, intentScope.storage);
-      setCreatedSessionId(next.status === 'accepted' ? next.sessionId : undefined);
+      setCreatedSessionId(next.status === 'accepted' || next.status === 'unknown' ? next.sessionId : undefined);
       setCreationNotice(noticeForIntent(next));
       setError(next.error ?? null);
-      return next;
+      return { intent: next, empty: live === 'empty' };
     } catch (cause) {
       if (intentScope.active) setError(errorText(locale, cause));
     } finally { if (intentScope.active) setCheckingCreation(false); }
@@ -1089,7 +1108,7 @@ export function useNewSessionDraft({
     initialIntentIdRef.current = initialIntent.creationId;
     void checkCreation();
   }, [initialIntent, checkCreation]);
-  const createThenNavigate = useCallback((handoff: {
+  const createThenNavigate = useCallback(async (handoff: {
     initialPrompt?: string;
     initialPresentation?: import('@kiki/transcript').TextPresentation;
     initialAttachments?: readonly ComposerAttachment[];
@@ -1141,10 +1160,28 @@ export function useNewSessionDraft({
     // second trigger while this is in flight is ignored, and a failed create
     // releases the latch for retry.
     const bodyKey = JSON.stringify([draftScopeId, bodyWithoutCreation]);
-    const retry = createdForRetry.current;
-    if (retry !== undefined && recovery === undefined && (retry.bodyKey !== bodyKey || retry.status !== 'accepted')) {
+    let retry = createdForRetry.current;
+    const submittedDraft = draftRef.current;
+    if (retry !== undefined && recovery === undefined) {
       setCreationNotice(noticeForIntent(retry));
-      return checkCreation().then(() => undefined);
+      const checked = await checkCreation();
+      if (!intentScope.active || creationIntent.current !== undefined || draftRef.current !== submittedDraft) return;
+      if (checked === 'cleared') retry = undefined;
+      else if (checked !== undefined && checked !== 'cleared' && checked.empty && checked.intent.status === 'accepted' && createdForRetry.current === checked.intent) {
+        const frozen = checked.intent.handoff;
+        const sameDraft = checked.intent.bodyKey === bodyKey && frozen !== undefined && JSON.stringify([
+          frozen.initialPrompt, frozen.initialPresentation, frozen.initialAttachments ?? [],
+          frozen.initialSkill, frozen.initialSkills ?? [], checked.intent.sshHosts ?? [], frozen.goalObjective ?? '',
+        ]) === JSON.stringify([
+          handoff.initialPrompt, handoff.initialPresentation, handoff.initialAttachments ?? [],
+          handoff.initialSkill, handoff.initialSkills ?? [], handoff.sshHosts ?? [], handoff.goalObjectiveOverride ?? context.goalObjective,
+        ]);
+        if (sameDraft) return creationActions.current.resume(true);
+        archiveCreationIntent(checked.intent);
+        dismissCreationIntent();
+        retry = undefined;
+      } else if (checked !== undefined) return;
+      else if (retry?.status === 'conflict') return;
     }
     if (retry?.status === 'conflict') return;
 
@@ -1172,7 +1209,6 @@ export function useNewSessionDraft({
     const intent: CreationWait = { cancelled: false };
     const stoppedWaiting = new Promise<void>((resolve) => { intent.stopWaiting = resolve; });
     creationIntent.current = intent;
-    const submittedDraft = draftRef.current;
     if (trimmedCwd === '') {
       const explicitId = (context.workspaceId !== '' && context.workspaceId !== AUTO_WORKSPACE_ID) ? context.workspaceId : undefined;
       setWorkspaceId(explicitId ?? context.effectiveWorkspace?.id ?? AUTO_WORKSPACE_ID);
@@ -1187,7 +1223,10 @@ export function useNewSessionDraft({
     };
     const saveOutcome = () => {
       if (intentScope.active && createdForRetry.current?.creationId !== creationId) {
-        if (outcome !== undefined) writePersistedCreationIntent(`${scopeIntentKey}:previous:${creationId}`, outcome, intentScope.storage);
+        const archiveKey = `${scopeIntentKey}:previous:${creationId}`;
+        if (outcome !== undefined && (outcome.status === 'accepted' || readPersistedCreationIntent(archiveKey, intentScope.storage)?.status !== 'accepted')) {
+          writePersistedCreationIntent(archiveKey, outcome, intentScope.storage);
+        }
         return;
       }
       const saved = readPersistedCreationIntent(scopeIntentKey, intentScope.storage);
@@ -1245,7 +1284,8 @@ export function useNewSessionDraft({
         // SessionView can safely recover the initial prompt and attachments from Draft(session.id).
         const recoveryText = handoff.initialSkill !== undefined
           ? (handoff.initialSkill.userInput ?? `/${handoff.initialSkill.name}${handoff.initialSkill.args === '' ? '' : ` ${handoff.initialSkill.args}`}`)
-          : handoff.initialPrompt;
+          : handoff.initialPrompt === undefined ? undefined
+            : stripThreadRefContext(handoff.initialPrompt, handoff.initialPresentation);
         if (recoveryText !== undefined && recoveryText !== '') {
           writeDraft(session.id, recoveryText);
           flushDrafts();
@@ -1302,6 +1342,7 @@ export function useNewSessionDraft({
           try {
             runNewSessionHandoff({
               text: handoff.initialPrompt,
+              presentation: handoff.initialPresentation,
               navigate: () => {
                 if (intent.cancelled) { finish(false); return; }
                 void Promise.resolve().then(() => navigateToSession(() => { finish(false); })).then(() => {
@@ -1343,7 +1384,9 @@ export function useNewSessionDraft({
           outcome = retry === undefined ? undefined : { ...retry, error: message };
         }
         saveOutcome();
-        if (!intentScope.active || (createdForRetry.current !== undefined && createdForRetry.current.creationId !== creationId)) return;
+        const current = createdForRetry.current;
+        if (!intentScope.active || current?.creationId !== creationId
+          || (current.status === 'accepted' && outcome?.status !== 'accepted')) return;
         setBusy(false);
         setError(message);
         setCreatedSessionId(outcome?.status === 'accepted' || outcome?.status === 'unknown' ? outcome.sessionId : undefined);
@@ -1357,7 +1400,7 @@ export function useNewSessionDraft({
         if (intent.cancelled) setCreationNotice(noticeForIntent(createdForRetry.current));
       });
     return Promise.race([operation, stoppedWaiting]);
-  }, [checkCreation, client, connectionId, draftKey, draftScopeId, intentScope, locale, router, scopeId, scopeIntentKey, spaceKey, sshLabel, navigate, noticeForIntent, queryClient, t]);
+  }, [archiveCreationIntent, checkCreation, client, connectionId, dismissCreationIntent, draftKey, draftScopeId, intentScope, locale, router, scopeId, scopeIntentKey, spaceKey, sshLabel, navigate, noticeForIntent, queryClient, t]);
   creationActions.current.resume = (openOnly) => {
     const retry = createdForRetry.current;
     if (retry === undefined) return;
@@ -1366,9 +1409,9 @@ export function useNewSessionDraft({
   const retryCreation = useCallback(async () => {
     const pending = createdForRetry.current;
     if (pending === undefined) return;
-    const receipt = pending.status === 'accepted' ? pending : await checkCreation();
-    if (!intentScope.active || receipt === undefined) return;
-    if (receipt.status === 'accepted' || receipt.evidence === 'missing') return creationActions.current.resume();
+    const checked = pending.status === 'accepted' ? { intent: pending } : await checkCreation();
+    if (!intentScope.active || checked === undefined || checked === 'cleared' || createdForRetry.current !== checked.intent) return;
+    if (checked.intent.status === 'accepted' || checked.intent.evidence === 'missing') return creationActions.current.resume();
   }, [checkCreation, intentScope]);
   const startNewCreation = useCallback(() => {
     if (creationIntent.current !== undefined) return;
@@ -1376,13 +1419,9 @@ export function useNewSessionDraft({
     // Only an unconfirmed attempt is worth restoring later. An accepted one
     // already exists as a session; keeping it as "previous" left a permanent
     // restore entry after the conversation had been opened.
-    if (previous !== undefined && previous.status !== 'accepted') {
-      writePersistedCreationIntent(`${scopeIntentKey}:previous:${previous.creationId}`, previous, intentScope.storage);
-      writePersistedCreationIntent(`${scopeIntentKey}:previous`, previous, intentScope.storage);
-      setHasPreviousCreation(true);
-    }
+    if (previous !== undefined && previous.status !== 'accepted') archiveCreationIntent(previous);
     dismissCreationIntent();
-  }, [dismissCreationIntent, intentScope, scopeIntentKey]);
+  }, [archiveCreationIntent, dismissCreationIntent]);
   const restorePreviousCreation = useCallback(() => {
     if (creationIntent.current !== undefined) return;
     const archived = readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage);
