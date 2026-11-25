@@ -2042,7 +2042,7 @@ export class AgentProfileService extends Disposable implements IAgentProfileServ
       thinkingEffortAdjusted: resetThinking ? false : undefined,
       personaOverrides: previous.personaId === undefined ? undefined : {
         ...previous.personaOverrides, model: alias,
-        thinking: resetThinking ? undefined : requestedThinking ?? previous.personaOverrides?.thinking,
+        thinking: requestedThinking === null ? undefined : requestedThinking ?? previous.personaOverrides?.thinking,
       },
     }, record);
     if (resetThinking && config.execution !== undefined) {
