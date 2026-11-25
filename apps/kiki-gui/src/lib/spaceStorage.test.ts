@@ -662,6 +662,17 @@ describe('model picker device memory', () => {
       expect(views.get('a')!.limit).toBe(3);
       expect(views.get('b')!.recent).toEqual([]);
       expect(views.get('b')!.limit).toBe(10);
+
+      configureSpaceStorage({ homeId: 'example-home' });
+      await act(async () => { root.render(createElement(Probe, { key: 'other-space', id: 'a' })); });
+      expect(views.get('a')!.recent).toEqual([]);
+      expect(views.get('a')!.limit).toBe(10);
+      await act(async () => { views.get('a')!.record('other/model'); });
+
+      configureSpaceStorage(null);
+      await act(async () => { root.render(createElement(Probe, { key: 'reopened', id: 'a' })); });
+      expect(views.get('a')!.recent).toEqual(['provider/model']);
+      expect(views.get('a')!.limit).toBe(3);
     } finally { await act(async () => { root.unmount(); }); }
   });
   it('defaults to ten, bounds the preference, and retains only thirty unique nonempty ids', () => {

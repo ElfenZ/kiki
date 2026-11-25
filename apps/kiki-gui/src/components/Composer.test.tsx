@@ -2107,18 +2107,22 @@ describe('Composer model chip', () => {
     expect(onChangeModel).toHaveBeenLastCalledWith(expected);
   });
 
-  it.each(['success', 'rejected'] as const)('records native execution picks only after %s completion', async (outcome) => {
+  it.each(['success', 'rejected', 'blocked'] as const)('records native execution picks only after acceptance (%s)', async (outcome) => {
     localStorage.removeItem('kiki.modelPicker');
     listModels.mockResolvedValue(catalog);
-    let complete!: () => void;
+    let complete!: (accepted: boolean) => void;
     let reject!: (error: Error) => void;
-    const onChangeModel = vi.fn(() => new Promise<void>((resolve, fail) => { complete = resolve; reject = fail; }));
+    const onChangeModel = vi.fn(() => new Promise<boolean>((resolve, fail) => { complete = resolve; reject = fail; }));
     const { container } = await renderComposer({ model: 'fixture/kiki-pro', execution: { executor: 'native', profile: undefined, overrides: undefined }, onChangeExecution: vi.fn(), onChangeModel });
     for (let index = 0; index < 5; index += 1) await settle();
     await click(container.querySelector('[data-execution-trigger]')!);
     await click(container.querySelector('[data-execution-model="fixture/kiki-air"]')!);
     expect(localStorage.getItem('kiki.modelPicker')).toBeNull();
-    await act(async () => { if (outcome === 'success') complete(); else reject(new Error('refused')); });
+    await act(async () => {
+      if (outcome === 'rejected') reject(new Error('refused'));
+      else complete(outcome === 'success');
+    });
+    expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe(outcome === 'success' ? 'false' : 'true');
     if (outcome === 'success') expect(localStorage.getItem('kiki.modelPicker')).toContain('fixture/kiki-air');
     else expect(localStorage.getItem('kiki.modelPicker')).toBeNull();
   });
