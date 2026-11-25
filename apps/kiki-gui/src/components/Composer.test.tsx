@@ -4450,6 +4450,17 @@ describe('Composer queue edit mode', () => {
     expect(onActivateSkill).not.toHaveBeenCalled();
   });
 
+  it('follows the Ctrl/⌘+Enter send setting while editing', async () => {
+    writeSettings({ sendShortcut: 'cmd-enter' });
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: 'edited text', messageEditing: true, onSend });
+    const area = composerInput(container);
+    await pressKey(area, { key: 'Enter' });
+    expect(onSend).not.toHaveBeenCalled();
+    await pressKey(area, { key: 'Enter', ctrlKey: true });
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
   it('ends a message edit from a quiet X beside Send, not from a row below', async () => {
     const onSend = vi.fn(async () => {});
     const onQueueEditCancel = vi.fn();
