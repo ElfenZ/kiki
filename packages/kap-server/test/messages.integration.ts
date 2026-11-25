@@ -6,6 +6,8 @@ import {
   AGENT_WIRE_RECORD_KEY,
   IAgentContextMemoryService,
   IAgentExecutionService,
+  IAgentGoalService,
+  IEventDispatcher,
   IAgentLLMRequesterService,
   IAgentLoopService,
   IAgentTaskService,
@@ -36,6 +38,7 @@ import {
   type WireRecord,
 } from '@kiki/agent-core-v2';
 import type { Model } from '@kiki/agent-core-v2/kosong/model/catalog';
+import { GoalUpdate } from '@kiki/agent-core-v2/agent/goal/goalOps';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createKlient } from '@kiki/klient/http';
 import { WebSocket } from 'ws';
@@ -1990,6 +1993,55 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       await waitForTerminal(main);
     }
   }, 25_000);
+
+  it.each(['unchanged', 'edited', 'exhausted', 'rejected'] as const)('only restores the paused Goal after an accepted rewrite with unchanged control and available budget: %s', async (scenario) => {
+    const { id, main, submitted } = await createTerminalPrompt('original prompt');
+    const goals = main.accessor.get(IAgentGoalService);
+    const original = await goals.createGoal({ objective: 'Original objective' });
+    await goals.updateGoal({ goalId: original.goalId, budgetLimits: { tokenBudget: 100 } });
+    const reconcile = TranscriptService.prototype.reconcileAfterRewrite;
+    const afterCommit = vi.spyOn(TranscriptService.prototype, 'reconcileAfterRewrite').mockImplementationOnce(async function (this: TranscriptService, sessionId) {
+      expect(goals.getGoal().goal?.status).toBe('paused');
+      if (scenario === 'edited') await goals.updateGoal({ goalId: original.goalId, objective: 'User changed the objective' });
+      if (scenario === 'exhausted') {
+        await main.accessor.get(IEventDispatcher).dispatch(new GoalUpdate({ tokensUsed: 100 }));
+      }
+      return reconcile.call(this, sessionId);
+    });
+    try {
+      const target = scenario === 'rejected' ? 'missing_target' : submitted.data.user_message_id;
+      const path = `/api/sessions/${id}/messages/${target}:edit`;
+      const body = {
+        operation_id: `goal-rewrite-${scenario}`,
+        expected_cursor: await stableCursor(id),
+        content: [{ type: 'text', text: 'replacement' }],
+      };
+      if (scenario === 'unchanged') modelRequestMode = 'pending';
+      const result = await postJson<PromptWire>(path, body);
+      if (scenario === 'rejected') {
+        expect(result.code, JSON.stringify(result)).not.toBe(0);
+        expect(result.details).toMatchObject({ goal_paused: true });
+        expect(afterCommit).not.toHaveBeenCalled();
+        expect(goals.getGoal().goal).toMatchObject({ goalId: original.goalId, status: 'paused' });
+      } else {
+        expect(result.code, JSON.stringify(result)).toBe(0);
+        const pendingGoal = goals.getGoal().goal;
+        const retry = await postJson<PromptWire>(path, body);
+        expect(retry.code).toBe(0);
+        expect(retry.data).toEqual(result.data);
+        expect(afterCommit).toHaveBeenCalledTimes(1);
+        expect(goals.getGoal().goal).toMatchObject({ controlRevision: pendingGoal?.controlRevision });
+        if (scenario === 'unchanged') expect(pendingGoal).toMatchObject({ goalId: original.goalId, status: 'active' });
+        if (scenario === 'edited') expect(pendingGoal).toMatchObject({ status: 'paused', objective: 'User changed the objective' });
+        if (scenario === 'exhausted') expect(pendingGoal).toMatchObject({ status: 'paused', budget: { overBudget: true } });
+      }
+    } finally {
+      afterCommit.mockRestore();
+      if (goals.getGoal().goal?.status === 'active') await goals.pauseGoal();
+      main.accessor.get(IAgentLoopService).cancel();
+      await waitForTerminal(main);
+    }
+  });
 
   it('regenerates after aborting a real pending assistant turn', async () => {
     modelRequestMode = 'pending';

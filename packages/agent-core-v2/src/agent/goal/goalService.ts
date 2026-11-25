@@ -710,6 +710,19 @@ export class AgentGoalService extends Disposable implements IAgentGoalService {
     return this.workAdmission.run('goal-resume', () => this.resumeGoalAdmitted(input, actor));
   }
 
+  resumeGoalAfterRewrite(paused: GoalSnapshot): Promise<void> {
+    return this.workAdmission.run('goal-resume', async () => {
+      this.assertSupportedAgent();
+      const state = this.goalState;
+      if (state === null || state.status !== 'paused' || state.statusActor !== 'system' || state.goalId !== paused.goalId) return;
+      const current = this.toSnapshot(state);
+      if (current.controlRevision !== paused.controlRevision || current.budget.overBudget ||
+          current.budget.tokenBudget !== paused.budget.tokenBudget || current.budget.turnBudget !== paused.budget.turnBudget ||
+          current.budget.wallClockBudgetMs !== paused.budget.wallClockBudgetMs) return;
+      this.applyLifecycle(state, 'active', 'Message rewrite accepted', 'system');
+    });
+  }
+
   private async resumeGoalAdmitted(input: ResumeGoalInput = {}, actor: GoalActor = 'user'): Promise<GoalSnapshot> {
     this.assertSupportedAgent();
     const state = this.requireState();

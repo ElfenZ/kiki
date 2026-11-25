@@ -184,5 +184,10 @@ export function sessionActionErrorMessage(error: unknown): string {
 /** Localized detail for an action failure: dictionary copy, else the raw message. */
 export function sessionActionErrorText(locale: Locale, error: unknown): string {
   const key = sessionActionErrorKey(error);
-  return key === null ? sessionActionErrorMessage(error) : translate(locale, key);
+  const message = key === null ? sessionActionErrorMessage(error) : translate(locale, key);
+  const details = error instanceof ApiError ? error.details : undefined;
+  if (typeof details === 'object' && details !== null && 'goal_paused' in details && details.goal_paused === true) {
+    return `${message} ${translate(locale, 'error.rewriteGoalPaused')}`;
+  }
+  return message;
 }

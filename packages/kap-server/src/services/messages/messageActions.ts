@@ -33,6 +33,7 @@ import {
   type PromptHandle,
   type Scope,
 } from '@kiki/agent-core-v2';
+import type { GoalSnapshot } from '@kiki/agent-core-v2/agent/goal/types';
 import { validatePromptRuntimeControls } from '@kiki/agent-core-v2/agent/prompt/runtimeControls';
 
 import { type EditMessageRequest, type RegenerateMessageRequest, type PromptExecutionOverrides, type PromptSubmission } from '@kiki/protocol';
@@ -94,6 +95,7 @@ async function rewriteMessage(
   const fingerprint = actionFingerprint(action, targetMessageId, body);
   const prompt = agent.accessor.get(IAgentPromptService);
   const lease = await session.accessor.get(ISessionHistoryMutationService).acquire();
+  let pausedGoal: GoalSnapshot | undefined;
   try {
     const receipt = await promptRetryFor(prompt).lookup(id, fingerprint);
     if (receipt !== undefined) return await replayHandle(prompt, id, receipt);
@@ -102,7 +104,7 @@ async function rewriteMessage(
     await assertCursor(deps.broadcaster, session.id, body.expected_cursor);
     const execution = await prepareExecutionOverrides(agent, body);
     validatePromptRuntimeControls(agent.accessor, execution);
-    await quiesceSession(session);
+    await quiesceSession(session, (paused) => { pausedGoal = paused; });
     assertSessionIdle(session);
     const entries = await loadMessageHistoryEntries(deps.core, session.id);
     const target = requireTarget(entries, session.id, targetMessageId);
@@ -125,17 +127,39 @@ async function rewriteMessage(
       execution, deferredDisabledTools: body.disabled_tools,
       historyMutationLease: lease, alreadyMaterialized: true,
       commitHistoryRewrite: async (record) => {
-        await agent.accessor.get(IAgentConversationUndoService).undo(turns, lease, record);
-        await updateLastPrompt(deps.core, session, replacement);
-        await deps.transcriptService.reconcileAfterRewrite(session.id);
-        deps.broadcaster.refreshTranscriptAfterHistoryRewrite(session.id);
-        const cursor = await deps.broadcaster.publishHistoryRewritten(session.id, action, targetMessageId);
-        deps.broadcaster.broadcastHistoryResync(session.id, cursor);
+        try {
+          await agent.accessor.get(IAgentConversationUndoService).undo(turns, lease, record);
+          await updateLastPrompt(deps.core, session, replacement);
+          await deps.transcriptService.reconcileAfterRewrite(session.id);
+          deps.broadcaster.refreshTranscriptAfterHistoryRewrite(session.id);
+          const cursor = await deps.broadcaster.publishHistoryRewritten(session.id, action, targetMessageId);
+          deps.broadcaster.broadcastHistoryResync(session.id, cursor);
+        } finally {
+          if (pausedGoal !== undefined) {
+            try {
+              if (await promptRetryFor(prompt).lookup(id, fingerprint) !== undefined) {
+                await agent.accessor.get(IAgentGoalService).resumeGoalAfterRewrite(pausedGoal);
+              }
+            } catch (error) {
+              session.accessor.get(ILogService).warn('message rewrite goal not resumed', {
+                sessionId: session.id, code: error instanceof Error2 ? error.code : undefined,
+              });
+            }
+          }
+        }
       },
     });
     const accepted = await promptRetryFor(prompt).lookup(id, fingerprint);
     if (accepted === undefined) throw new Error2(ErrorCodes.INTERNAL, 'History rewrite receipt is missing.');
     return await replayHandle(prompt, id, accepted);
+  } catch (error) {
+    if (error instanceof Error2 && pausedGoal !== undefined) {
+      const current = agent.accessor.get(IAgentGoalService).getGoal().goal;
+      if (current?.goalId === pausedGoal.goalId && current.status === 'paused') {
+        throw new Error2(error.code, error.message, { cause: error, details: { ...error.details, goal_paused: true } });
+      }
+    }
+    throw error;
   } finally {
     lease.dispose();
   }
@@ -156,7 +180,7 @@ function actionFingerprint(action: string, target: string, body: EditMessageRequ
   return createHash('sha256').update(canonical).digest('hex');
 }
 
-async function quiesceSession(session: ISessionScopeHandle): Promise<void> {
+async function quiesceSession(session: ISessionScopeHandle, onGoalPaused: (paused: GoalSnapshot) => void): Promise<void> {
   const deadline = performance.now() + 15_000;
   let reason = 'queued_prompt';
   const wait = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -177,6 +201,7 @@ async function quiesceSession(session: ISessionScopeHandle): Promise<void> {
   const interactions = session.accessor.get(ISessionInteractionService);
   const activity = session.accessor.get(ISessionActivityView);
   const stoppedTasks = new Set<IAgentScopeHandle>();
+  let goalChecked = false;
   try {
     for (;;) {
       const agents = lifecycle.list();
@@ -191,12 +216,13 @@ async function quiesceSession(session: ISessionScopeHandle): Promise<void> {
       }
       reason = 'goal';
       const main = lifecycle.get('main');
-      if (main !== undefined) {
+      if (!goalChecked && main !== undefined) {
         const goal = main.accessor.get(IAgentGoalService);
         if (goal.getGoal().goal?.status === 'active') {
-          await wait(() => goal.pauseGoal({ reason: 'Message rewrite' }, 'system'));
+          onGoalPaused(await wait(() => goal.pauseGoal({ reason: 'Message rewrite' }, 'system')));
         }
       }
+      goalChecked = true;
       reason = 'stop_all';
       const newTaskOwners = agents.filter((agent) => !stoppedTasks.has(agent));
       for (const agent of newTaskOwners) {

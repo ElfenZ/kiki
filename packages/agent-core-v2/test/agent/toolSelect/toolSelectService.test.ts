@@ -232,6 +232,10 @@ class FakeLoopService implements IAgentLoopService {
     onDidFinishStep: new OrderedHookSlot<AfterStepContext>(),
   };
 
+  cancelPendingRequests(): void {
+    throw new Error('unused in this suite');
+  }
+
   cancelFromUser(): void {}
 
   async recoverPersistence(): Promise<boolean> { return true; }

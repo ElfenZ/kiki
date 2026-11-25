@@ -26,6 +26,7 @@ export interface IAgentGoalService {
   updateGoal(input: UpdateGoalInput, actor?: GoalActor): Promise<GoalSnapshot>;
   pauseGoal(input?: GoalReasonInput, actor?: GoalActor): Promise<GoalSnapshot>;
   resumeGoal(input?: ResumeGoalInput, actor?: GoalActor): Promise<GoalSnapshot>;
+  resumeGoalAfterRewrite(paused: GoalSnapshot): Promise<void>;
   cancelGoal(input?: GoalReasonInput, actor?: GoalActor): Promise<GoalSnapshot>;
   setBudgetLimits(
     input: { readonly budgetLimits: GoalBudgetLimits },
