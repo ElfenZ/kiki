@@ -199,8 +199,8 @@ export function ProvidersSection() {
         models={providerModels}
         defaultOpen={modelRequested || requestedDecision === provider.id || openRowRequest === provider.id}
         openFocusKeySignal={focusKeyRequest?.providerId === provider.id ? focusKeyRequest.nonce : 0}
-        modelList={(
-          <ProviderModelList providerId={provider.id} models={providerModels} />
+        modelList={(controls) => (
+          <ProviderModelList providerId={provider.id} models={providerModels} controls={controls} />
         )}
         managed={accountProviders.has(provider.id)}
         modelCount={providerModels.length}

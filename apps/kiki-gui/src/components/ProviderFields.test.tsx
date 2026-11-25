@@ -836,6 +836,31 @@ describe('ProviderEditor save channel', () => {
     expect(container.textContent).toContain('Server saved provider edge:gateway.');
   });
 
+  it('selects only visible candidates and restores removed drafts without losing edits', async () => {
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    const manager = container.querySelector('[data-provider-model-manager]')!;
+    const candidates = manager.querySelector('section')!;
+    const search = candidates.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const selectVisible = candidates.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => { setInputValue(search, 'model:v2'); });
+    expect(candidates.querySelectorAll('[data-provider-model-candidates] input')).toHaveLength(1);
+    await act(async () => { selectVisible.click(); });
+    expect(manager.querySelectorAll('[data-selected-draft-row]')).toHaveLength(1);
+    const selected = () => manager.querySelector<HTMLElement>('[data-selected-draft-row]')!;
+    await act(async () => { selected().querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(); });
+    await act(async () => { setInputValue(manager.querySelector<HTMLInputElement>('[data-selected-model-detail] input[aria-label$="display name"]')!, 'Edited draft'); });
+    await pickValue(manager.querySelector('[data-model-protocol-field]')!, 'data-model-protocol', 'openai_responses');
+    await act(async () => { selected().querySelector<HTMLInputElement>('input[type="checkbox"]')!.click(); });
+    await act(async () => { buttonByText(manager as HTMLElement, 'Remove selected').click(); });
+    expect(selected()).toBeNull();
+    expect(createModel).not.toHaveBeenCalled();
+    expect(deleteModel).not.toHaveBeenCalled();
+    await act(async () => { selectVisible.click(); });
+    expect(selected().textContent).toContain('Edited draft');
+    await act(async () => { buttonByText(container, 'Save provider').click(); });
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'vendor/model:v2', display_name: 'Edited draft', protocol: 'openai_responses', max_context_size: 1048576, support_efforts: ['low', 'high'] }));
+  });
+
   it('fills known parameters when a directory model is selected', async () => {
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
     await act(async () => { buttonByText(container, 'Add model').click(); });

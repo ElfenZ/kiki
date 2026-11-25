@@ -13,6 +13,7 @@
  */
 
 import { useState } from 'react';
+import type { CatalogProviderItem } from '@kiki/protocol';
 import type { DecisionConnectionPreset } from '@kiki/session-core/settings';
 
 import { useI18n } from '../i18n';
@@ -30,6 +31,7 @@ const CHOICE =
 
 export function ConnectionMethodPicker({
   onPickApi,
+  onPickCatalog,
   onPickDecision,
   onAccountChanged,
   onImported,
@@ -40,6 +42,7 @@ export function ConnectionMethodPicker({
   /** A protocol card (preset null) or a vendor preset was chosen. */
   onPickApi: (preset: ProviderPreset | null, protocol?: ProviderWireType) => void;
   onPickDecision?: (presetId: DecisionConnectionPreset['id']) => void;
+  onPickCatalog?: (item: CatalogProviderItem) => void;
   onAccountChanged?: () => Promise<void> | void;
   /** A directory pick wrote a connection; the page re-reads its lists. */
   onImported?: () => Promise<void> | void;
@@ -120,6 +123,7 @@ export function ConnectionMethodPicker({
             </div>
             {source === 'directory' ? (
               <CatalogImportPicker
+                onPick={onPickCatalog}
                 configuredIds={configuredIds ?? new Set<string>()}
                 onImported={async () => { await onImported?.(); }} />
             ) : (

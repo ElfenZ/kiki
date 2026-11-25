@@ -49,6 +49,11 @@ export const enDomains = {
 } as const;
 
 export const en = {
+  'modelPicker.candidates': 'Available models',
+  'modelPicker.removeAll': 'Remove all',
+  'modelPicker.removeSelected': 'Remove selected',
+  'modelPicker.selected': 'Selected models',
+  'modelPicker.selectVisible': 'Select visible models',
   ...agentPanelEn,
   ...capabilitiesEn,
   ...commonEn,

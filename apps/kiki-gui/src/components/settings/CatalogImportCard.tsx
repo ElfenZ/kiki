@@ -77,10 +77,12 @@ function catalogAddressRequired(item: CatalogProviderItem): boolean {
 export function CatalogImportPicker({
   configuredIds,
   onImported,
+  onPick,
 }: {
   /** Provider ids already configured: importing one of these updates it. */
   configuredIds: ReadonlySet<string>;
   onImported: () => Promise<void>;
+  onPick?: (item: CatalogProviderItem) => void;
 }) {
   const { client } = useConnection();
   const { t, tp, locale } = useI18n();
@@ -129,7 +131,10 @@ export function CatalogImportPicker({
               exists={configuredIds.has(item.id)}
               configuredIds={configuredIds}
               open={openId === item.id}
-              onOpen={() => { setOpenId(item.id); setResult(null); }}
+              onOpen={() => {
+                if (onPick !== undefined && !configuredIds.has(item.id)) { onPick(item); return; }
+                setOpenId(item.id); setResult(null);
+              }}
               onClose={() => { setOpenId(null); }}
               onImported={async (name, count) => {
                 setOpenId(null);

@@ -49,6 +49,11 @@ export const zhDomains = {
 } as const;
 
 export const zh = {
+  'modelPicker.candidates': '候选模型',
+  'modelPicker.removeAll': '全部移除',
+  'modelPicker.removeSelected': '移除选中',
+  'modelPicker.selected': '已选模型',
+  'modelPicker.selectVisible': '全选可见模型',
   ...agentPanelZh,
   ...capabilitiesZh,
   ...commonZh,

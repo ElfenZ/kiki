@@ -19,6 +19,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 
 import type {
   CatalogModelItem,
+  CatalogProviderItem,
   DiscoveredModel,
   GenerationParametersWire,
   GenerationParametersPatch,
@@ -51,6 +52,7 @@ import {
   PROVIDER_WIRE_TYPES,
   providerCreateBody,
   providerDraftFromCatalog,
+  providerTemplateFor,
   providerPatchBody,
   validateNewProviderDraft,
   validateProviderDraft,
@@ -595,6 +597,10 @@ function ModelDraftRow({
   onChange,
   onRemove,
   onSetDefault,
+  open,
+  onToggle,
+  marked,
+  onMark,
 }: {
   model: ProviderModelDraft;
   index: number;
@@ -608,10 +614,13 @@ function ModelDraftRow({
   onChange: (patch: Partial<ProviderModelDraft>) => void;
   onRemove: () => void;
   onSetDefault: () => void;
+  open: boolean;
+  onToggle: () => void;
+  marked: boolean;
+  onMark: (checked: boolean) => void;
 }) {
   const { t } = useI18n();
   const customProfiles = useCustomIdentityChoices();
-  const [open, setOpen] = useState(model.remoteId === '');
   const n = index + 1;
   const requestIdentitySummary = model.requestIdentityChoice === 'inherit'
     ? 'inherit'
@@ -650,8 +659,9 @@ function ModelDraftRow({
     });
   };
   return (
-    <div className="rounded-lg border border-hairline bg-panel p-3">
-      <div className="flex items-center gap-2">
+    <div className="min-w-0 rounded-lg border border-hairline bg-panel p-2" data-selected-draft-row={index}>
+      <div className="flex min-w-0 items-center gap-2">
+        <input type="checkbox" aria-label={model.displayName || model.remoteId || t('st.providers.addModel')} checked={marked} disabled={model.remoteId === ''} onChange={(event) => { onMark(event.target.checked); }} />
         <button
           type="button"
           aria-label={t('st.providers.defaultStarAria', { model: rowLabel || '…' })}
@@ -668,8 +678,8 @@ function ModelDraftRow({
           type="button"
           aria-label={t('st.providers.modelExpandAria', { n })}
           aria-expanded={open}
-          onClick={() => { setOpen((value) => !value); }}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          onClick={onToggle}
+          className="order-first flex min-w-0 flex-1 items-center gap-2 text-left"
         >
           {/* Name in the reading font; the wire id stays mono but quiet. */}
           <span className={`truncate text-[13px] ${model.remoteId === '' ? 'text-ink-faint' : 'font-medium text-ink'}`}>
@@ -706,7 +716,7 @@ function ModelDraftRow({
         </button>
       </div>
       {open ? (
-        <div className="mt-3 space-y-2 border-t border-hairline pt-3">
+        <div data-selected-model-detail className="mt-3 space-y-2 border-t border-hairline pt-3">
           {model.id !== '' ? (
             <p className="truncate font-mono text-[11px] text-ink-faint">{model.id}</p>
           ) : null}
@@ -824,6 +834,17 @@ function withProviderSecret(draft: ProviderDraft, next: SecretDraft, baselineApi
 
 // ---- shared field set (wizard + editor) ----
 
+export interface StoredModelListControls {
+  readonly ids: ReadonlySet<string>;
+  readonly marked: ReadonlySet<string>;
+  readonly onMark: (modelId: string, checked: boolean) => void;
+  readonly onRemove: (modelId: string) => void;
+}
+
+function modelSelectionKey(model: ProviderModelDraft): string {
+  return model.id === '' ? `draft:${model.remoteId}` : `stored:${model.id}`;
+}
+
 export function ProviderFields({
   draft,
   onChange,
@@ -895,7 +916,7 @@ export function ProviderFields({
    * editor. When set, the rows below are only the models this form will
    * create on Save; a stored model is never edited from here.
    */
-  storedModels?: React.ReactNode;
+  storedModels?: ((controls: StoredModelListControls) => React.ReactNode) | null;
 }) {
   const { t, locale } = useI18n();
   const { client } = useConnection();
@@ -912,12 +933,82 @@ export function ProviderFields({
   useEffect(() => { setKeyEditing(false); }, [baselineApiKey, hasStoredKey, apiKeyEnv, revealKey]);
   const queryClient = useQueryClient();
   const [localSuggestions, setLocalSuggestions] = useState<readonly ProviderModelCatalogChoice[]>([]);
+  const [candidateQuery, setCandidateQuery] = useState('');
+  const [marked, setMarked] = useState<ReadonlySet<string>>(new Set());
+  const [activeDraftIndex, setActiveDraftIndex] = useState(() => draft.models.findIndex((model) => model.remoteId === ''));
+  const [removedRows, setRemovedRows] = useState<ReadonlyMap<string, readonly { model: ProviderModelDraft; protocol: ModelProtocolChoice; wasDefault: boolean }[]>>(new Map());
   useEffect(() => { setLocalSuggestions([]); }, [draft.baseUrl, draft.apiKey, draft.type]);
+  const savedTargetMatches = (baselineBaseUrl === undefined || baselineBaseUrl === draft.baseUrl)
+    && (baselineType === undefined || baselineType === draft.type);
   const availableCatalogModels = useMemo(() => mergeModelCatalogChoices(
-    catalogModels,
+    catalogModels.filter((model) => model.source !== 'discovered' || savedTargetMatches),
     localSuggestions,
     draft.models.filter((model) => model.remoteId !== '').map(draftCatalogChoice),
-  ), [catalogModels, localSuggestions, draft.models]);
+    [...removedRows.values()].flatMap((rows) => rows.map(({ model }) => draftCatalogChoice(model))),
+  ), [catalogModels, localSuggestions, draft.models, removedRows, savedTargetMatches]);
+  const candidates = useMemo(() => {
+    const needle = candidateQuery.trim().toLowerCase();
+    return availableCatalogModels
+      .filter((model) => model.source !== 'configured' || removedRows.has(model.remoteId))
+      .filter((model) => `${model.remoteId} ${model.name ?? ''}`.toLowerCase().includes(needle));
+  }, [availableCatalogModels, candidateQuery, removedRows]);
+  const selectedIds = new Set(draft.models.filter((model) => model.remoteId !== '').map((model) => model.remoteId));
+  const selectedVisible = candidates.filter((model) => selectedIds.has(model.remoteId) && !removedRows.has(model.remoteId)).length;
+  const markedRows = draft.models.filter((model) => marked.has(modelSelectionKey(model)));
+  const markModel = (key: string, checked: boolean) => {
+    setMarked((previous) => {
+      const next = new Set(previous);
+      if (checked) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+  const addCandidates = (choices: readonly ProviderModelCatalogChoice[]) => {
+    const nextRemoved = new Map(removedRows);
+    const rows = choices.flatMap((choice) => {
+      const restored = nextRemoved.get(choice.remoteId);
+      if (restored !== undefined) {
+        nextRemoved.delete(choice.remoteId);
+        return restored;
+      }
+      if (selectedIds.has(choice.remoteId)) return [];
+      return [{ model: {
+        ...blankModel(), remoteId: choice.remoteId, displayName: choice.name ?? '',
+        maxContextSize: choice.maxContextSize || providerTemplateFor(draft.type).defaultContextSize,
+        maxOutputSize: choice.maxOutputSize, defaultEffort: choice.defaultEffort,
+        capabilities: [...choice.capabilities], supportEfforts: [...choice.supportEfforts],
+      }, protocol: 'inherit' as const, wasDefault: false }];
+    });
+    const keep = draft.models.flatMap((model, index) => model.remoteId === '' ? [] : [{ model, protocol: modelProtocols[index] ?? 'inherit' as const }]);
+    const restoredDefault = rows.find(({ wasDefault }) => wasDefault)?.model;
+    onChange({ ...draft, models: [...keep, ...rows].map(({ model }) => model),
+      defaultModel: draft.defaultModel !== '' || restoredDefault === undefined ? draft.defaultModel : restoredDefault.id || restoredDefault.remoteId });
+    onModelProtocolsChange([...keep, ...rows].map(({ protocol }) => protocol));
+    setRemovedRows(nextRemoved);
+    setActiveDraftIndex(-1);
+  };
+  const removeRows = (matches: (model: ProviderModelDraft, index: number) => boolean) => {
+    const removed = new Map(removedRows);
+    const keptModels: ProviderModelDraft[] = [];
+    const keptProtocols: ModelProtocolChoice[] = [];
+    let defaultModel = draft.defaultModel;
+    draft.models.forEach((model, index) => {
+      const protocol = modelProtocols[index] ?? 'inherit';
+      if (!matches(model, index)) {
+        keptModels.push(model);
+        keptProtocols.push(protocol);
+        return;
+      }
+      const wasDefault = defaultModel !== '' && (model.id || model.remoteId) === defaultModel;
+      if (wasDefault) defaultModel = '';
+      if (model.remoteId !== '') removed.set(model.remoteId, [...(removed.get(model.remoteId) ?? []), { model, protocol, wasDefault }]);
+    });
+    onChange({ ...draft, models: keptModels, defaultModel });
+    onModelProtocolsChange(keptProtocols);
+    setRemovedRows(removed);
+    setActiveDraftIndex(-1);
+    setMarked(new Set());
+  };
 
   const catalogByRemoteId = useMemo(() => {
     const map = new Map<string, ProviderModelCatalogChoice>();
@@ -1097,6 +1188,28 @@ export function ProviderFields({
   // every stored editor on the page gets its own, so labels stay unique.
   const scope = useId();
   const baseUrlId = idLocked || managed ? `${scope}-base-url` : 'provider-field-base-url';
+  const renderDraft = (model: ProviderModelDraft, index: number) => (
+    <ModelDraftRow
+      key={model.id || `new-${index}`}
+      model={model}
+      index={index}
+      open={activeDraftIndex === index}
+      onToggle={() => { setActiveDraftIndex(activeDraftIndex === index ? -1 : index); }}
+      marked={marked.has(modelSelectionKey(model))}
+      onMark={(checked) => { markModel(modelSelectionKey(model), checked); }}
+      isDefault={model.remoteId !== '' && (model.id || model.remoteId) === draft.defaultModel}
+      canRemove
+      catalogByRemoteId={catalogByRemoteId}
+      catalogOptions={catalogOptions}
+      protocol={modelProtocols[index] ?? 'inherit'}
+      onProtocolChange={(next) => {
+        onModelProtocolsChange(alignProtocolChoices(modelProtocols, draft.models.length).map((choice, choiceIndex) => choiceIndex === index ? next : choice));
+      }}
+      onChange={(patch) => { updateModel(index, patch); }}
+      onRemove={() => { removeRows((_, modelIndex) => modelIndex === index); }}
+      onSetDefault={() => { onChange({ ...draft, defaultModel: model.id || model.remoteId }); }}
+    />
+  );
 
   return (
     <div className="space-y-4">
@@ -1165,6 +1278,7 @@ export function ProviderFields({
             <span className="ml-1.5 font-normal text-ink-faint">{draft.models.filter((model) => model.remoteId !== '').length}</span>
           </p>
           <button type="button" className={SECONDARY_BUTTON} onClick={() => {
+            setActiveDraftIndex(draft.models.length);
             onChange({ ...draft, models: [...draft.models, blankModel()] });
             onModelProtocolsChange(alignProtocolChoices(modelProtocols, draft.models.length + 1));
           }}>{t('st.providers.addModel')}</button>
@@ -1182,111 +1296,70 @@ export function ProviderFields({
             />
           </div>
         ) : null}
-        {storedModels}
-        {storedModels !== undefined && draft.models.some((model) => model.id === '') ? (
-          <p className={`${FORM_LABEL} pt-2`} data-provider-new-models>{t('st.providerModels.newRows')}</p>
-        ) : null}
-        {virtualizeDraftRows ? (
-          <div
-            ref={setDraftScrollNode}
-            data-provider-draft-models-virtual
-            className="max-h-[min(520px,65vh)] overflow-y-auto pr-0.5"
-          >
-            <div style={{ height: draftVirtualizer.getTotalSize(), position: 'relative' }}>
-              {draftVirtualizer.getVirtualItems().map((vRow) => {
-                const entry = visibleDraftEntries[vRow.index];
-                if (entry === undefined) return null;
-                const { model, index } = entry;
-                return (
-                  <div
-                    key={vRow.key}
-                    data-index={vRow.index}
-                    ref={draftVirtualizer.measureElement}
-                    className="pb-2"
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      transform: `translateY(${vRow.start}px)`,
-                    }}
-                  >
-                    <ModelDraftRow
-                      model={model}
-                      index={index}
-                      isDefault={
-                        model.remoteId !== ''
-                        && (model.id === draft.defaultModel || model.remoteId === draft.defaultModel)
-                      }
-                      canRemove
-                      catalogByRemoteId={catalogByRemoteId}
-                      catalogOptions={catalogOptions}
-                      protocol={modelProtocols[index] ?? 'inherit'}
-                      onProtocolChange={(next) => {
-                        onModelProtocolsChange(modelProtocols.map((choice, choiceIndex) => choiceIndex === index ? next : choice));
-                      }}
-                      onChange={(patch) => { updateModel(index, patch); }}
-                      onRemove={() => {
-                        const models = draft.models.filter((_, modelIndex) => modelIndex !== index);
-                        const first = models[0];
-                        onChange({
-                          ...draft,
-                          models,
-                          defaultModel:
-                            model.id === draft.defaultModel || model.remoteId === draft.defaultModel
-                              ? (first === undefined ? '' : first.id || first.remoteId)
-                              : draft.defaultModel,
-                        });
-                        onModelProtocolsChange(alignProtocolChoices(
-                          modelProtocols.filter((_, choiceIndex) => choiceIndex !== index),
-                          models.length,
-                        ));
-                      }}
-                      onSetDefault={() => { onChange({ ...draft, defaultModel: model.id || model.remoteId }); }}
-                    />
-                  </div>
-                );
-              })}
+        <div data-provider-model-manager className="grid items-start gap-3 sm:grid-cols-2">
+          <section className="min-w-0 rounded-lg border border-hairline p-2">
+            <h4 className={FORM_LABEL}>{t('modelPicker.candidates')}</h4>
+            <input type="search" className={`${INPUT} my-2`} aria-label={t('modelPicker.candidates')} placeholder={t('select.search')} value={candidateQuery} onChange={(event) => { setCandidateQuery(event.target.value); }} />
+            <label className="flex items-center gap-2 pb-2 text-[12px] text-ink-soft">
+              <input type="checkbox" checked={candidates.length > 0 && selectedVisible === candidates.length}
+                ref={(node) => { if (node !== null) node.indeterminate = selectedVisible > 0 && selectedVisible < candidates.length; }}
+                disabled={candidates.length === 0} onChange={(event) => {
+                  if (event.target.checked) addCandidates(candidates);
+                  else {
+                    const visibleIds = new Set(candidates.map((model) => model.remoteId));
+                    removeRows((model) => visibleIds.has(model.remoteId));
+                  }
+                }} />{t('modelPicker.selectVisible')}
+            </label>
+            <div data-provider-model-candidates className="max-h-64 overflow-y-auto">
+              {candidates.length === 0 ? <p className="px-1 py-2 text-[12px] text-ink-faint">{t('st.providers.catalogEmpty')}</p> : null}
+              {candidates.map((model) => (
+                <label key={model.remoteId} className="flex min-w-0 items-start gap-2 rounded px-1 py-1.5 text-[12px] hover:bg-ink/5">
+                  <input type="checkbox" checked={selectedIds.has(model.remoteId) && !removedRows.has(model.remoteId)} onChange={(event) => {
+                    if (event.target.checked) addCandidates([model]);
+                    else removeRows((row) => row.remoteId === model.remoteId);
+                  }} />
+                  <span className="min-w-0 break-all" title={model.remoteId}>
+                    {model.name ?? model.remoteId}
+                    {model.name !== undefined && model.name !== model.remoteId ? <span className="block text-ink-faint">{model.remoteId}</span> : null}
+                  </span>
+                </label>
+              ))}
             </div>
-          </div>
-        ) : (
-          visibleDraftEntries.map(({ model, index }) => (
-            <ModelDraftRow
-              key={model.id || `new-${index}`}
-              model={model}
-              index={index}
-              isDefault={
-                model.remoteId !== ''
-                && (model.id === draft.defaultModel || model.remoteId === draft.defaultModel)
-              }
-              canRemove
-              catalogByRemoteId={catalogByRemoteId}
-              catalogOptions={catalogOptions}
-              protocol={modelProtocols[index] ?? 'inherit'}
-              onProtocolChange={(next) => {
-                onModelProtocolsChange(modelProtocols.map((choice, choiceIndex) => choiceIndex === index ? next : choice));
-              }}
-              onChange={(patch) => { updateModel(index, patch); }}
-              onRemove={() => {
-                const models = draft.models.filter((_, modelIndex) => modelIndex !== index);
-                const first = models[0];
-                onChange({
-                  ...draft,
-                  models,
-                  defaultModel:
-                    model.id === draft.defaultModel || model.remoteId === draft.defaultModel
-                      ? (first === undefined ? '' : first.id || first.remoteId)
-                      : draft.defaultModel,
-                });
-                onModelProtocolsChange(alignProtocolChoices(
-                  modelProtocols.filter((_, choiceIndex) => choiceIndex !== index),
-                  models.length,
-                ));
-              }}
-              onSetDefault={() => { onChange({ ...draft, defaultModel: model.id || model.remoteId }); }}
-            />
-          ))
-        )}
+          </section>
+          <section className="min-w-0 rounded-lg border border-hairline p-2">
+            <h4 className={FORM_LABEL}>{t('modelPicker.selected')} · {draft.models.filter((model) => model.remoteId !== '').length}</h4>
+            <div className="my-2 flex flex-wrap gap-2">
+              <button type="button" className={SECONDARY_BUTTON} disabled={markedRows.length === 0} onClick={() => { removeRows((model) => marked.has(modelSelectionKey(model))); }}>{t('modelPicker.removeSelected')}</button>
+              <button type="button" className={SECONDARY_BUTTON} disabled={draft.models.length === 0} onClick={() => { removeRows(() => true); }}>{t('modelPicker.removeAll')}</button>
+            </div>
+            <div data-selected-model-list className="max-h-64 space-y-2 overflow-y-auto">
+              {storedModels?.({ ids: new Set(draft.models.filter((model) => model.id !== '').map((model) => model.id)), marked,
+                onMark: (id, checked) => { markModel(`stored:${id}`, checked); },
+                onRemove: (id) => { removeRows((model) => model.id === id); },
+              })}
+              {storedModels !== undefined && visibleDraftEntries.length > 0 ? (
+                <p className={`${FORM_LABEL} pt-2`} data-provider-new-models>{t('st.providerModels.newRows')}</p>
+              ) : null}
+              {virtualizeDraftRows ? (
+                <div ref={setDraftScrollNode} data-provider-draft-models-virtual className="max-h-64 overflow-y-auto pr-0.5">
+                  <div style={{ height: draftVirtualizer.getTotalSize(), position: 'relative' }}>
+                    {draftVirtualizer.getVirtualItems().map((vRow) => {
+                      const entry = visibleDraftEntries[vRow.index];
+                      if (entry === undefined) return null;
+                      return (
+                        <div key={vRow.key} data-index={vRow.index} ref={draftVirtualizer.measureElement} className="pb-2"
+                          style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${vRow.start}px)` }}>
+                          {renderDraft(entry.model, entry.index)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : visibleDraftEntries.map(({ model, index }) => renderDraft(model, index))}
+            </div>
+          </section>
+        </div>
       </div>
       {decisionCapabilitiesExtra}
       <AdvancedDisclosure
@@ -1382,7 +1455,7 @@ export function ProviderEditor({
   /** Row density from the surrounding settings list; compact drops the second line. */
   density?: ListDensity;
   /** This connection's stored models, each opening the full model editor. */
-  modelList?: React.ReactNode;
+  modelList?: (controls: StoredModelListControls) => React.ReactNode;
   /** Open on arrival, for a link that names one of its models. */
   defaultOpen?: boolean;
   /** Incremented when Needs attention asks to open this row and focus its key input. */
@@ -1621,8 +1694,7 @@ export function ProviderEditor({
           savedProtocols.get(row.id) ?? 'inherit',
         );
         if (rowPatch === null && !('protocol' in protocolPatch)) continue;
-        const baseRevision = revisionMap.get(row.id);
-        if (baseRevision === undefined) throw new Error(`Missing revision for model ${row.id}`);
+        const baseRevision = revisionMap.get(row.id) ?? (await client.getModel(row.id)).revision;
         const updated = await client.updateModel(row.id, {
           ...rowPatch,
           ...protocolPatch,
@@ -1642,8 +1714,7 @@ export function ProviderEditor({
       for (const row of savedBaseline.models) {
         const kept = normalized.models.some((model) => model.id === row.id);
         if (kept || row.id === '') continue;
-        const baseRevision = revisionMap.get(row.id);
-        if (baseRevision === undefined) throw new Error(`Missing revision for model ${row.id}`);
+        const baseRevision = revisionMap.get(row.id) ?? (await client.getModel(row.id)).revision;
         await client.deleteModel(row.id, { baseRevision });
         mutationSucceeded = true;
         revisionMap.delete(row.id);
@@ -2128,8 +2199,21 @@ export function NewProviderWizard({
   };
 
   const [preset, setPreset] = useState<ProviderPreset | null>(null);
+  const [pickedCatalog, setPickedCatalog] = useState<CatalogProviderItem | null>(null);
+  const wizardCatalog = useMemo(() => pickedCatalog?.models.map(directoryCatalogChoice), [pickedCatalog]);
+  const chooseCatalog = (item: CatalogProviderItem) => {
+    if (item.rejected || item.wire_type === null) return;
+    setPreset(null);
+    setPickedCatalog(item);
+    setDraft({ ...blankProviderDraft(), id: item.id, type: item.wire_type, baseUrl: item.base_url ?? '', models: [] });
+    setModelProtocols([]);
+    setFieldIssue(null);
+    setFeedback(null);
+    setStep('form');
+  };
   const chooseTemplate = (picked: ProviderPreset | null, protocol?: ProviderDraft['type']) => {
     const nextDraft = draftForPreset(picked, protocol);
+    setPickedCatalog(null);
     setPreset(picked);
     setDraft(nextDraft);
     setModelProtocols(alignProtocolChoices(undefined, nextDraft.models.length));
@@ -2185,6 +2269,7 @@ export function NewProviderWizard({
       <div className="space-y-3">
         <ConnectionMethodPicker initialMethod={initialMethod}
           onPickApi={chooseTemplate}
+          onPickCatalog={chooseCatalog}
           onPickDecision={chooseDecision}
           onAccountChanged={onAccountChanged ?? onSaved}
           onImported={onImported}
@@ -2257,6 +2342,7 @@ export function NewProviderWizard({
       <ProviderFields
         draft={draft}
         onChange={editDraft}
+        catalogModels={wizardCatalog}
         hasStoredKey={false}
         fieldIssue={fieldIssue}
         modelProtocols={modelProtocols}

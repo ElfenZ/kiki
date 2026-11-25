@@ -29,7 +29,7 @@ function Mount() {
     <section className="relative flex h-[540px] items-end rounded-xl border border-hairline bg-paper p-4">
       <ExecutionSelect choice={{ executor: 'native', profile: undefined, overrides: undefined }} catalog={[]} profiles={[]} nativeLabel="Kiki" models={models} currentModel={model} onChange={() => {}} onChangeModel={(next) => { if (next) setModel(next); }} />
     </section>
-    <section className="mt-6 rounded-xl border border-hairline bg-panel p-4"><ProviderFields draft={draft} onChange={setDraft} hasStoredKey={false} modelProtocols={protocols} onModelProtocolsChange={setProtocols} /></section>
+    <section className="mt-6 rounded-xl border border-hairline bg-panel p-4"><ProviderFields draft={draft} onChange={setDraft} hasStoredKey={false} modelProtocols={protocols} onModelProtocolsChange={setProtocols} catalogModels={models.slice(0, 12).map((item) => ({ remoteId: item.remote_id, name: item.display_name, maxContextSize: item.max_context_size, capabilities: item.capabilities ?? [], supportEfforts: item.support_efforts ?? [], source: 'directory' }))} /></section>
   </main>;
 }
 createRoot(document.querySelector('#root')!).render(<QueryClientProvider client={queryClient}><ConnectionScope value={connection}><MemoryRouter><I18nProvider><Mount /></I18nProvider></MemoryRouter></ConnectionScope></QueryClientProvider>);

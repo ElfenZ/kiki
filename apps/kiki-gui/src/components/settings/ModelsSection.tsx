@@ -47,6 +47,7 @@ import {
   ContextStepper,
   ImagePolicyEditor,
   SavedGenerationParametersEditor,
+  type StoredModelListControls,
 } from '../ProviderFields';
 import { GlobalCompactionCard, ModelContextFields, CompactPointTrack, useModelCompactionTrack } from './ContextWindowSettings';
 import { CompactPointField } from './CompactPointField';
@@ -248,10 +249,11 @@ export const MODEL_QUERY_PARAM = 'model';
  *
  * The star sets the global new-session default.
  */
-export function ProviderModelList({ providerId, models }: {
+export function ProviderModelList({ providerId, models, controls }: {
   providerId: string;
   /** Every configured model; the list keeps this connection's own. */
   models: readonly ModelCatalogItem[];
+  controls?: StoredModelListControls;
 }) {
   const { client } = useConnection();
   const { t, locale } = useI18n();
@@ -267,10 +269,10 @@ export function ProviderModelList({ providerId, models }: {
   const defaultModel = configQuery.data?.default_model;
   const roles = useModelRoles();
   const own = useMemo(
-    () => models.filter((item) => item.provider_id === providerId)
+    () => models.filter((item) => item.provider_id === providerId && (controls === undefined || controls.ids.has(item.id)))
       .toSorted((a, b) => Number(b.id === defaultModel) - Number(a.id === defaultModel)
         || (a.display_name ?? a.id).localeCompare(b.display_name ?? b.id)),
-    [models, providerId, defaultModel],
+    [models, providerId, defaultModel, controls?.ids],
   );
   const isLarge = own.length > pickerScale.catalogVirtualizeThreshold;
   const ownHaystacks = useMemo(() => {
@@ -323,17 +325,21 @@ export function ProviderModelList({ providerId, models }: {
         <div className={isLarge ? 'max-h-[min(480px,60vh)] overflow-y-auto' : undefined} data-provider-models-scroll={isLarge ? '' : undefined}>
           <ListBody items={filteredOwn} keyOf={(item) => item.id} density="comfortable" label={t('st.providerModels.title')}
             renderRow={(item) => (
-              <ModelRow
-                item={item}
-                density="comfortable"
-                isDefault={item.id === defaultModel}
-                roles={roles.get(item.id)}
-                attention={false}
-                busy={busy}
-                open={item.id === detail.selected}
-                onSetDefault={() => void selectDefaultModel(item)}
-                onOpen={() => { detail.open(item.id); }}
-              />
+              <div className="flex min-w-0 items-center gap-2" data-selected-stored-row={controls === undefined ? undefined : item.id}>
+                {controls === undefined ? null : <input type="checkbox" aria-label={item.display_name ?? item.id} checked={controls.marked.has(`stored:${item.id}`)} onChange={(event) => { controls.onMark(item.id, event.target.checked); }} />}
+                <div className="min-w-0 flex-1"><ModelRow
+                  item={item}
+                  density="comfortable"
+                  isDefault={item.id === defaultModel}
+                  roles={roles.get(item.id)}
+                  attention={false}
+                  busy={busy}
+                  open={item.id === detail.selected}
+                  onSetDefault={() => void selectDefaultModel(item)}
+                  onOpen={() => { detail.open(item.id); }}
+                /></div>
+                {controls === undefined ? null : <button type="button" aria-label={t('st.providers.removeModel')} className="shrink-0 p-1 text-ink-faint" onClick={() => { controls.onRemove(item.id); }}><Icon name="close" size={14} /></button>}
+              </div>
             )} />
         </div>
       ) : own.length > 0 ? (

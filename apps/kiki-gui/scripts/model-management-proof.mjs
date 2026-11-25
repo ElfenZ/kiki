@@ -36,6 +36,12 @@ try {
     await page.screenshot({ path: `${output}/${width}-${theme}-${locale}.png`, fullPage: false, animations: 'disabled' });
     await page.keyboard.press('Escape');
     const manager = page.locator('[data-provider-model-manager]');
+    const candidateSearch = manager.locator('input[type=search]');
+    await candidateSearch.fill('model-1');
+    if (await manager.locator('[data-provider-model-candidates] input[type=checkbox]').count() !== 3) throw new Error('Candidate search did not scope the visible result');
+    await manager.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${output}/search-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
+    await candidateSearch.fill('');
     await manager.locator('section').first().locator('input[type=checkbox]').nth(1).check();
     const oneHeight = await manager.evaluate((node) => node.getBoundingClientRect().height);
     const all = manager.locator('section').first().locator('input[type=checkbox]').first();
@@ -48,7 +54,7 @@ try {
     await page.screenshot({ path: `${output}/selected-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
     if (width === 1440 && theme === 'light' && locale === 'zh') {
       const row = manager.locator('[data-selected-draft-row="4"]');
-      await row.locator('button').first().click();
+      await row.locator('button[aria-expanded]').click();
       if (await page.locator('[data-selected-model-detail]').count() !== 1) throw new Error('Expected one current draft editor');
       await page.locator('[data-selected-model-detail] input[aria-label]').first().fill('Edited model');
       await page.screenshot({ path: `${output}/selected-detail-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
@@ -56,6 +62,10 @@ try {
       await manager.getByRole('button', { name: '移除选中', exact: true }).click();
       if (await manager.locator('[data-selected-draft-row]').count() !== 10) throw new Error('Bulk removal failed');
       if (await page.locator('[data-selected-model-detail]').count() !== 0) throw new Error('Removed rows left a stale current editor');
+      await candidateSearch.fill('model-0');
+      await all.check();
+      if (await manager.locator('[data-selected-draft-row]').count() !== 11) throw new Error('Restoring a filtered row did not restore exactly one row');
+      await page.screenshot({ path: `${output}/restored-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
     }
     if (errors.length) throw new Error(errors.join('\n'));
     results.push({ width, theme, locale, search: true, bounds: box, candidates: 12, oneHeight, twelveHeight });
