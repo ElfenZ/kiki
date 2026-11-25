@@ -4781,6 +4781,61 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     expect(recorded[0]!.headers.get('anthropic-beta') ?? '').not.toContain('message-threads-2026-08-12');
   });
 
+  it.each([
+    { configuredUrl: 'https://proxy.example.test', clientUrl: 'https://api.anthropic.com/', threaded: true },
+    { configuredUrl: 'https://api.anthropic.com', clientUrl: 'https://api.anthropic.com.example.test', threaded: false },
+    { configuredUrl: 'https://api.anthropic.com', clientUrl: 'https://api.anthropic.com/gateway', threaded: false },
+    { configuredUrl: 'https://api.anthropic.com', clientUrl: 'http://api.anthropic.com', threaded: false },
+  ])('uses the actual SDK endpoint $clientUrl across turns and tool results', async ({ configuredUrl, clientUrl, threaded }) => {
+    const recorded = stubAnthropicFetch([
+      () => okStreamResponse('msg_first', 'Hello'),
+      () => okStreamResponse('msg_tool', '', {
+        stopReason: 'tool_use', toolUse: { id: 'toolu_lookup', name: 'lookup', inputJson: '{"q":"fixture"}' },
+      }),
+      () => okStreamResponse('msg_final', 'Done'),
+    ]);
+    const provider = new AnthropicChatProvider({
+      model: 'claude-sonnet-4-6', apiKey: 'YOUR_API_KEY', baseUrl: configuredUrl,
+      anthropicMessageThreads: { mode: 'auto' },
+      clientFactory: () => new Anthropic({ apiKey: 'YOUR_API_KEY', baseURL: clientUrl, maxRetries: 0 }),
+    });
+    const options = { threadScopeKey: 'sess-endpoint\0main' };
+    const history = [userMsg('Original question')];
+    const initial = await generate(provider, 'Use the tool.', [sampleTool], history, undefined, options);
+    history.push(initial.message, userMsg('Look up a fact'));
+    const tool = await generate(provider, 'Use the tool.', [sampleTool], history, undefined, options);
+    history.push(tool.message, {
+      role: 'tool', content: [{ type: 'text', text: 'Fixture result' }],
+      toolCallId: tool.message.toolCalls[0]!.id, toolCalls: [],
+    });
+    await generate(provider, 'Use the tool.', [sampleTool], history, undefined, options);
+
+    expect(recorded).toHaveLength(3);
+    const [first, second, last] = recorded;
+    const result = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_lookup' }] };
+    if (threaded) {
+      expect(first!.body['thread']).toEqual({ type: 'create' });
+      expect(second!.body['thread']).toEqual({ type: 'continue', previous_message_id: 'msg_first' });
+      expect(last!.body['thread']).toEqual({ type: 'continue', previous_message_id: 'msg_tool' });
+      expect(last!.body['messages']).toMatchObject([result]);
+    } else {
+      for (const request of recorded) {
+        expect(request.body).not.toHaveProperty('thread');
+        expect(request.headers.get('anthropic-beta') ?? '').not.toContain('message-threads-2026-08-12');
+      }
+      expect(last!.body).toMatchObject({
+        system: first!.body['system'], tools: first!.body['tools'],
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'Original question' }] },
+          { role: 'assistant', content: [{ type: 'text', text: 'Hello' }] },
+          { role: 'user', content: [{ type: 'text', text: 'Look up a fact' }] },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_lookup', name: 'lookup', input: { q: 'fixture' } }] },
+          result,
+        ],
+      });
+    }
+  });
+
   it('creates a thread on turn 1, continues with delta messages omitting system/tools on turn 2, and preserves createBetas', async () => {
     const recorded = stubAnthropicFetch([
       () => okStreamResponse('msg_1', 'First reply'),
@@ -4789,7 +4844,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
 
@@ -4834,7 +4889,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
 
@@ -4879,7 +4934,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
 
@@ -4922,7 +4977,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
     const scope = { threadScopeKey: 'sess-nocommit\0main' };
@@ -4973,7 +5028,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
     const history: Message[] = [userMsg('Long task')];
@@ -5006,7 +5061,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
       const provider = new AnthropicChatProvider({
         model: 'claude-sonnet-4-6',
         apiKey: 'YOUR_API_KEY',
-        baseUrl: 'https://api.example.test',
+        baseUrl: 'https://api.anthropic.com',
         anthropicMessageThreads: { mode: 'auto' },
       });
       const history: Message[] = [userMsg('One')];
@@ -5040,7 +5095,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
     const history: Message[] = [userMsg('U1')];
@@ -5089,7 +5144,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
       const provider = new AnthropicChatProvider({
         model: 'claude-sonnet-4-6',
         apiKey: 'YOUR_API_KEY',
-        baseUrl: 'https://proxy.example.test',
+        baseUrl: 'https://api.anthropic.com',
         anthropicMessageThreads: { mode: 'auto' },
         threadTrackerOptions: { unsupportedTtlMs: 60_000, now: () => nowMs },
       });
@@ -5128,7 +5183,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const disabled = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       defaultMaxTokens: 1024,
       stream: false,
       anthropicMessageThreads: { mode: 'off' },
@@ -5142,7 +5197,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const betaProvider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       defaultMaxTokens: 1024,
       stream: false,
       betaApi: true,
@@ -5186,7 +5241,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
 
@@ -5300,7 +5355,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://api.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
 
@@ -5331,7 +5386,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
 
   it('composes dcz dictionary compression cleanly across create, continue, 404 thread_not_found replay, and subsequent continue', async () => {
     const DCZ_MAGIC = Buffer.from([0x5e, 0x2a, 0x4d, 0x18, 0x20, 0x00, 0x00, 0x00]);
-    const baseUrl = 'https://api.example.test';
+    const baseUrl = 'https://api.anthropic.com';
     const dictionaries = new Map<string, Buffer>();
     const observed: Array<{
       encoding: string | null;
@@ -5491,7 +5546,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
       undefined,
     ],
   ] as const)(
-    'disables threads and retries full unthreaded history when a proxy ignores thread on step 1 and fails step 2 continue with %s',
+    'disables threads and retries full unthreaded history when the endpoint ignores thread on step 1 and fails step 2 continue with %s',
     async (_label, errorMessage, errorCode) => {
       const recorded = stubAnthropicFetch([
         () =>
@@ -5506,7 +5561,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
       const provider = new AnthropicChatProvider({
         model: 'claude-sonnet-4-6',
         apiKey: 'YOUR_API_KEY',
-        baseUrl: 'https://proxy.example.test',
+        baseUrl: 'https://api.anthropic.com',
         anthropicMessageThreads: { mode: 'auto' },
       });
 
@@ -5555,7 +5610,7 @@ describe('Anthropic Message Threads (message-threads-2026-08-12)', () => {
     const provider = new AnthropicChatProvider({
       model: 'claude-sonnet-4-6',
       apiKey: 'YOUR_API_KEY',
-      baseUrl: 'https://proxy.example.test',
+      baseUrl: 'https://api.anthropic.com',
       anthropicMessageThreads: { mode: 'auto' },
     });
     await expect(
