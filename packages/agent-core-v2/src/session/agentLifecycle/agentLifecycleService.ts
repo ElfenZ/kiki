@@ -702,6 +702,7 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
       modelAlias: data.modelAlias,
       thinkingEffort: data.thinkingLevel,
       thinkingEffortExplicit: data.thinkingEffortExplicit,
+      thinkingEffortUserSelected: data.thinkingEffortUserSelected,
       executorId: data.executorId,
       executorProtocol: data.executorProtocol,
     };

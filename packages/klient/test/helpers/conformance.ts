@@ -1190,8 +1190,9 @@ export function defineKlientConformance(
         await expect(session.agent(child.id).setEffort('off')).resolves.toEqual({ effort: 'off' });
         expect(lifecycle.get(child.id)).toBeDefined();
         await lifecycle.remove(child.id);
-        await expect(session.agent(child.id).setModel(targetModel)).resolves.toMatchObject({
+        await expect(session.agent(child.id).setModel(targetModel, { carryThinkingEffort: true })).resolves.toMatchObject({
           model: targetModel,
+          thinking: 'off',
         });
         expect(lifecycle.get(child.id)).toBeDefined();
         await expect(session.agent(child.id).getModel()).resolves.toBe(targetModel);
