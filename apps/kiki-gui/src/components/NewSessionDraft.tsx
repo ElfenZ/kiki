@@ -45,6 +45,7 @@ import {
   sendsLegacyControl,
   NATIVE_EXECUTOR,
   profileExecutor,
+  stripThreadRefContext,
   type ExecutionChoice,
 } from '@kiki/session-core/composer';
 import { sortWorkspacesByPinnedThenRecency, sortWorkspacesByRecency } from '@kiki/session-core/sessions';
@@ -1167,7 +1168,7 @@ export function useNewSessionDraft({
       const checked = await checkCreation();
       if (!intentScope.active || creationIntent.current !== undefined || draftRef.current !== submittedDraft) return;
       if (checked === 'cleared') retry = undefined;
-      else if (checked !== undefined && checked !== 'cleared' && checked.empty && checked.intent.status === 'accepted' && createdForRetry.current === checked.intent) {
+      else if (checked !== undefined && checked.empty && checked.intent.status === 'accepted' && createdForRetry.current === checked.intent) {
         const frozen = checked.intent.handoff;
         const sameDraft = checked.intent.bodyKey === bodyKey && frozen !== undefined && JSON.stringify([
           frozen.initialPrompt, frozen.initialPresentation, frozen.initialAttachments ?? [],
