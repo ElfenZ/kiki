@@ -153,9 +153,9 @@ async function downloadAndInstallChrome(home: string, report: BrowserResourceRep
     report('verify');
     const files = Object.fromEntries(await Promise.all(['chrome.exe', 'chrome.dll'].map(async (name) => [name, await digest(join(extracted, 'chrome-win64', name))])));
     await writeFile(join(extracted, 'installed.json'), JSON.stringify({ version, files }));
-    await grantChromeSandboxAccess(extracted, signal);
     signal?.throwIfAborted();
     await promoteResourcePath(extracted, paths.chromeDirectory);
+    await grantChromeSandboxAccess(paths.chromeDirectory, signal);
   } finally { await rm(staging, { recursive: true, force: true }); }
 }
 
