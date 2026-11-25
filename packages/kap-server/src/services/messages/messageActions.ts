@@ -7,11 +7,16 @@ import {
   IAgentBlobService,
   IAgentContextMemoryService,
   IAgentConversationUndoService,
+  IAgentExecutionService,
   IAgentFullCompactionService,
+  IAgentGoalService,
   IAgentLifecycleService,
+  IAgentLoopService,
   IAgentProfileService,
   IAgentPromptService,
+  IAgentTaskService,
   IEventService,
+  ILogService,
   ISessionActivityView,
   ISessionHistoryMutationService,
   ISessionInteractionService,
@@ -95,6 +100,9 @@ async function rewriteMessage(
     if (prompt.lookup(id) !== undefined) throw new Error2(ErrorCodes.PROMPT_ID_CONFLICT, 'This operation ID is already in use.');
     await ensurePromptAuthReady(session, agent.accessor, body);
     await assertCursor(deps.broadcaster, session.id, body.expected_cursor);
+    const execution = await prepareExecutionOverrides(agent, body);
+    validatePromptRuntimeControls(agent.accessor, execution);
+    await quiesceSession(session);
     assertSessionIdle(session);
     const entries = await loadMessageHistoryEntries(deps.core, session.id);
     const target = requireTarget(entries, session.id, targetMessageId);
@@ -104,8 +112,6 @@ async function rewriteMessage(
     const original = await locateLiveUser(agent, userEntry);
     const turns = undoCountFrom(agent, original);
     const userMessageId = original.id ?? userEntry.message.id;
-    const execution = await prepareExecutionOverrides(agent, body);
-    validatePromptRuntimeControls(agent.accessor, execution);
     const nextOrigin = resolvedContent !== undefined &&
       (original.origin?.kind === 'skill_activation' || original.origin?.kind === 'plugin_command')
       ? { kind: 'user' as const }
@@ -148,6 +154,82 @@ function actionFingerprint(action: string, target: string, body: EditMessageRequ
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).toSorted(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) : value);
   return createHash('sha256').update(canonical).digest('hex');
+}
+
+async function quiesceSession(session: ISessionScopeHandle): Promise<void> {
+  const deadline = performance.now() + 15_000;
+  let reason = 'queued_prompt';
+  const wait = async <T>(work: () => Promise<T>): Promise<T> => {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw new Error('Session cleanup timed out');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([work(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Session cleanup timed out')), Math.ceil(remaining));
+      })]);
+      if (performance.now() >= deadline) throw new Error('Session cleanup timed out');
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const lifecycle = session.accessor.get(IAgentLifecycleService);
+  const interactions = session.accessor.get(ISessionInteractionService);
+  const activity = session.accessor.get(ISessionActivityView);
+  const stoppedTasks = new Set<IAgentScopeHandle>();
+  try {
+    for (;;) {
+      const agents = lifecycle.list();
+      reason = 'queued_prompt';
+      for (const agent of agents) {
+        const prompt = agent.accessor.get(IAgentPromptService);
+        const { pending, launching } = prompt.list();
+        const ids = new Set(pending.map(({ id }) => id));
+        if (launching !== undefined) ids.add(launching.id);
+        for (const id of ids) await wait(() => prompt.abortQueued(id));
+        agent.accessor.get(IAgentLoopService).cancelPendingRequests();
+      }
+      reason = 'goal';
+      const main = lifecycle.get('main');
+      if (main !== undefined) {
+        const goal = main.accessor.get(IAgentGoalService);
+        if (goal.getGoal().goal?.status === 'active') {
+          await wait(() => goal.pauseGoal({ reason: 'Message rewrite' }, 'system'));
+        }
+      }
+      reason = 'stop_all';
+      const newTaskOwners = agents.filter((agent) => !stoppedTasks.has(agent));
+      for (const agent of newTaskOwners) {
+        const tasks = agent.accessor.get(IAgentTaskService);
+        for (const { taskId } of tasks.list(false)) await wait(() => tasks.suppressTerminalNotification(taskId));
+      }
+      for (const agent of agents) {
+        const loop = agent.accessor.get(IAgentLoopService);
+        loop.cancel();
+        agent.accessor.get(IAgentExecutionService).cancel();
+        agent.accessor.get(IAgentFullCompactionService).cancel();
+      }
+      for (const interaction of interactions.listPending()) {
+        interactions.respond(interaction.id, { cancelled: true, reason: 'turn_ended' });
+      }
+      if (newTaskOwners.length > 0) {
+        await wait(() => Promise.all(newTaskOwners.map((agent) => agent.accessor.get(IAgentTaskService).stopAll('Message rewrite'))));
+        for (const agent of newTaskOwners) stoppedTasks.add(agent);
+      }
+      reason = 'active_turn';
+      await wait(() => Promise.all(agents.map((agent) => agent.accessor.get(IAgentLoopService).settled({ rejectOnPersistenceFailure: true }))));
+      const compacting = agents.some((agent) => agent.accessor.get(IAgentFullCompactionService).compacting !== null);
+      if (!compacting && interactions.listPending().length === 0 && !activity.state().busy) return;
+      reason = compacting ? 'compaction'
+        : interactions.listPending().length > 0 ? 'pending_interaction'
+          : agents.some((agent) => ['starting', 'running', 'cancelling'].includes(agent.accessor.get(IAgentExecutionService).status().state))
+            ? 'external_execution' : 'background_work';
+      await wait(() => new Promise<void>((resolve) => { setTimeout(resolve, 25); }));
+    }
+  } catch (cause) {
+    session.accessor.get(ILogService).warn('message rewrite cleanup failed', { sessionId: session.id, reason });
+    throw new Error2(ErrorCodes.SESSION_BUSY, 'Session cleanup did not finish.', { cause, details: { reason, cleanup: true } });
+  }
 }
 
 export function assertSessionIdle(session: ISessionScopeHandle): void {

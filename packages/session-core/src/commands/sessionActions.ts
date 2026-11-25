@@ -142,6 +142,9 @@ export function sessionActionErrorKey(error: unknown): I18nKey | null {
       case API_CODES.COMPACTION_UNABLE:
         return 'error.nothingToCompact';
       case API_CODES.SESSION_BUSY:
+        if (typeof error.details === 'object' && error.details !== null && 'cleanup' in error.details && error.details.cleanup === true) {
+          return 'error.rewriteCleanup';
+        }
         if (reason === 'pending_interaction') return 'error.sessionBusyInteraction';
         if (reason === 'compaction') return 'error.sessionBusyCompaction';
         if (reason === 'queued_prompt') return 'error.sessionBusyQueued';

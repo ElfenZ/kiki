@@ -189,6 +189,7 @@ export interface IAgentLoopService {
   recoverPersistence(options?: { readonly throwOnFailure?: boolean }): Promise<boolean>;
 
   cancel(turnId?: number, reason?: unknown): boolean;
+  cancelPendingRequests(reason?: unknown): void;
 
   cancelFromUser(turnId?: number): void;
 

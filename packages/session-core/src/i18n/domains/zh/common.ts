@@ -341,6 +341,7 @@ export const commonZh = {
   'error.sessionBusyCompaction': '正在压缩上下文 — 请等压缩完成后再试。',
   'error.sessionBusyInteraction': '请先处理待确认的审批或提问，再编辑或重跑。',
   'error.sessionBusyQueued': '队列中还有待发送消息 — 请等它们完成或清空后再试。',
+  'error.rewriteCleanup': '未能停止会话中的全部工作，消息历史未改动。请等工作结束后再试。',
   'error.sessionCursorMismatch': '会话已在别处更新 — 请查看最新状态后重试。',
   'error.undoCheckpointLost': '这条消息的回退检查点已不可用，无法重跑。',
   'error.undoCompactionBoundary': '这条消息位于上下文压缩边界之前，无法回退重跑。',

@@ -1090,7 +1090,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     ]);
   });
 
-  it('rejects history actions while a human interaction is pending', async () => {
+  it('cancels a pending interaction before editing history', async () => {
     const id = await createSession();
     await seedMainAgentMessages(id, [
       { id: 'busy_user', role: 'user', content: [{ type: 'text', text: 'prompt' }], toolCalls: [], origin: { kind: 'user' } },
@@ -1106,8 +1106,8 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       content: [{ type: 'text', text: 'replacement' }],
       expected_cursor: await cursor(id),
     });
-    expect(result.code).toBe(40901);
-    expect(result.details).toMatchObject({ reason: 'pending_interaction' });
+    expect(result.code, JSON.stringify(result)).toBe(0);
+    expect(session.accessor.get(ISessionInteractionService).listPending()).toEqual([]);
   });
 
   it('returns SESSION_UNDO_UNAVAILABLE across a compaction boundary', async () => {
@@ -1929,6 +1929,67 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       reconcile.mockRestore();
     }
   });
+
+  async function startRunningRewriteFixture(gate?: Promise<void>) {
+    const id = await createSession();
+    const session = getLiveSessionById(server!.core.accessor, id)!;
+    const main = await ensureMainAgent(session);
+    await main.accessor.get(IAgentProfileService).bind({ profile: 'agent', model: 'stub', thinking: 'high' });
+    const ready = new Promise<void>((resolve) => { modelRequestStarted = resolve; });
+    modelRequestMode = 'pending';
+    modelRequestGate = gate;
+    const submitted = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
+      content: [{ type: 'text', text: 'interrupt me' }],
+    });
+    expect(submitted.code, JSON.stringify(submitted)).toBe(0);
+    await ready;
+    if (gate === undefined) modelRequestMode = 'complete';
+    return { id, main, submitted };
+  }
+
+  it.each(['edit', 'regenerate'] as const)('stops running and queued work to %s exactly once across concurrent retries', async (action) => {
+    const { id, main, submitted } = await startRunningRewriteFixture();
+    const queued = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
+      content: [{ type: 'text', text: 'queued work to discard' }],
+    });
+    expect(queued.data).toMatchObject({ status: 'queued' });
+    const path = `/api/sessions/${id}/messages/${submitted.data.user_message_id}:${action}`;
+    const body = {
+      operation_id: `running-${action}`,
+      expected_cursor: await stableCursor(id),
+      ...(action === 'edit' ? { content: [{ type: 'text', text: 'replacement' }] } : {}),
+    };
+    const [first, retry] = await Promise.all([postJson<PromptWire>(path, body), postJson<PromptWire>(path, body)]);
+    expect(first.code, JSON.stringify(first)).toBe(0);
+    expect(retry.code, JSON.stringify(retry)).toBe(0);
+    expect(retry.data).toEqual(first.data);
+    expect(first.data.user_message_id).toBe(submitted.data.user_message_id);
+    await waitForTerminal(main);
+    expect(modelRequestCount).toBe(2);
+    const wire = await readMainWireRecords(main);
+    expect(wire.filter((record) => record.type === 'context.undo')).toHaveLength(1);
+  });
+
+  it('leaves history intact when rewrite cleanup cannot stop within 15 seconds', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const { id, main, submitted } = await startRunningRewriteFixture(gate);
+    try {
+      const expected_cursor = await stableCursor(id);
+      const started = performance.now();
+      const rejected = await postJson(`/api/sessions/${id}/messages/${submitted.data.user_message_id}:edit`, {
+        operation_id: 'running-timeout', expected_cursor, content: [{ type: 'text', text: 'must not be written' }],
+      });
+      expect(rejected.code, JSON.stringify(rejected)).toBe(40901);
+      expect(rejected.details).toMatchObject({ reason: 'active_turn', cleanup: true });
+      expect(performance.now() - started).toBeGreaterThanOrEqual(14_900);
+      expect((await readMainWireRecords(main)).filter((record) => record.type === 'context.undo')).toEqual([]);
+    } finally {
+      modelRequestMode = 'complete';
+      release();
+      await waitForTerminal(main);
+    }
+  }, 25_000);
 
   it('regenerates after aborting a real pending assistant turn', async () => {
     modelRequestMode = 'pending';

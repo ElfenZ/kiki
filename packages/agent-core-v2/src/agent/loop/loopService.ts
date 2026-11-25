@@ -404,16 +404,8 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     clearTimeout(this.persistenceRecoveryTimer);
     this.persistenceRecoveryTimer = undefined;
     const reason = abortError('Agent loop disposed');
-    for (const job of this.pendingTurns.slice()) this.cancel(job.turn.id, reason);
+    this.cancelPendingRequests(reason);
     this.activeTurnJob?.turn.cancel(reason);
-    for (const request of this.standaloneStepQueue.drain()) {
-      request.abort();
-      this.rejectAssignment(request, reason);
-    }
-    for (const { request } of this.heldAdmissions.splice(0)) {
-      request.abort();
-      this.rejectAssignment(request, reason);
-    }
     this.maybeSettle();
     return super.dispose();
   }
@@ -537,6 +529,21 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
       this.cancelActiveTurn(turnId, cancellation) ||
       (turnId !== undefined && this.cancelQueuedTurn(turnId, cancellation))
     );
+  }
+
+  cancelPendingRequests(reason: unknown = userCancellationReason()): void {
+    if (this.pendingTurns.length === 0 && !this.standaloneStepQueue.hasPendingRequests() && this.heldAdmissions.length === 0) return;
+    for (const job of this.pendingTurns.slice()) this.cancelQueuedTurn(job.turn.id, reason);
+    for (const request of this.standaloneStepQueue.drain()) {
+      request.abort();
+      this.rejectAssignment(request, reason);
+    }
+    for (const { request } of this.heldAdmissions.splice(0)) {
+      request.abort();
+      this.rejectAssignment(request, reason);
+    }
+    this.workChanged.fire();
+    this.maybeSettle();
   }
 
   cancelFromUser(turnId?: number): void {

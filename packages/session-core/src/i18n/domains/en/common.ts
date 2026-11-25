@@ -341,6 +341,7 @@ export const commonEn = {
   'error.sessionBusyCompaction': 'Context compaction is running — try again once it finishes.',
   'error.sessionBusyInteraction': 'Resolve the pending approval or question before editing or re-running.',
   'error.sessionBusyQueued': 'Wait for queued prompts to finish or clear them before editing or re-running.',
+  'error.rewriteCleanup': 'Some session work could not be stopped. Message history was not changed. Try again once the work finishes.',
   'error.sessionCursorMismatch': 'This session was updated elsewhere — review the latest state, then try again.',
   'error.undoCheckpointLost': 'The rollback checkpoint for this message is no longer available.',
   'error.undoCompactionBoundary': 'This message is before a context compaction boundary and cannot be rolled back.',
