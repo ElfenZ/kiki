@@ -5486,7 +5486,7 @@ function ExternalModelChoice({ choice, engineLabel, executorResponse, executorRe
         density="compact"
         placement="above"
         hideChevron
-        panelClassName="composer-floating-panel w-80"
+        panelClassName="composer-floating-panel w-80 max-h-[min(var(--available-height,28rem),28rem)]"
         panelFooter={panelFooter}
         buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-full ${model === undefined ? '' : STATUS_SEGMENT_SET}`}
       />

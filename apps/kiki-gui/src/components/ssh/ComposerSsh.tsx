@@ -7,8 +7,8 @@
  *     pinned Mesh resources/tunnels, `resident` returns `null`. The ＋ menu's
  *     SSH view remains available whenever native SSH is enabled.
  *   - Single calm external capsule: `>_ <primaryLabel> +N ▾` opening upward
- *     via `@base-ui/react/popover` (`side="top"`) with one inner scroll
- *     container (`max-h-[min(320px,52vh)] overflow-y-auto`).
+ *     via `@base-ui/react/popover` (`side="top"`). SSH rows scroll separately
+ *     from the host actions below them.
  *   - SSH panel: shows each host with an operable Toggle switch and independent
  *     connection state mark. Joining a host does not initiate a TCP connection.
  *   - Mesh section: shown only when this session holds pinned Mesh resources or
@@ -251,8 +251,8 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
   ];
 
   const renderPanel = (close: (refocus?: boolean) => void) => (
-    <div data-composer-ssh-panel>
-      <p className="px-3 pt-1.5 pb-1 text-[12px] font-medium text-ink-faint">{t('composer.ssh.heading')}</p>
+    <div data-composer-ssh-panel className="flex min-h-0 flex-1 flex-col">
+      <p className="shrink-0 px-3 pt-1.5 pb-1 text-[12px] font-medium text-ink-faint">{t('composer.ssh.heading')}</p>
       {hostsQuery.isLoading ? (
         <p className="px-3 py-1.5 text-[12px] text-ink-faint">{t('composer.ssh.loading')}</p>
       ) : hostsQuery.isError ? (
@@ -260,7 +260,7 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
       ) : hosts.length === 0 ? (
         <p data-composer-ssh-empty className="px-3 py-1.5 text-[12px] leading-4 text-ink-faint">{t('composer.ssh.empty')}</p>
       ) : (
-        <div className="divide-y divide-hairline/40">
+        <div className="min-h-0 max-h-64 overflow-y-auto overscroll-contain divide-y divide-hairline/40">
           {hosts.map((host) => {
             const on = joinedIds.has(host.id);
             const target = sshTargetLabel(host);
@@ -326,7 +326,7 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
           })}
         </div>
       )}
-      <div className="mt-1 border-t border-hairline pt-1">
+      <div className="mt-1 shrink-0 border-t border-hairline pt-1">
         <button
           type="button"
           role="menuitem"
@@ -350,7 +350,7 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
           <span className="flex-1">{t('composer.ssh.manage')}</span>
         </button>
       </div>
-      <p className="px-3 pt-1 pb-1.5 text-[12px] leading-4 text-ink-faint">{t(sessionId === undefined ? 'composer.ssh.draftHint' : 'composer.ssh.sessionHint')}</p>
+      <p className="shrink-0 px-3 pt-1 pb-1.5 text-[12px] leading-4 text-ink-faint">{t(sessionId === undefined ? 'composer.ssh.draftHint' : 'composer.ssh.sessionHint')}</p>
     </div>
   );
 
@@ -441,11 +441,11 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
                 [FLOATING_PORTAL_OWNERS_ATTRIBUTE]: resolveFloatingOwners(triggerRef.current, 'composer-ssh-strip'),
                 [MODAL_ESCAPE_ATTRIBUTE]: owningModalId(triggerRef.current),
               }}
-              className={`anim-enter flex w-72 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[10px] p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
+              className={`anim-enter flex w-72 max-w-[min(var(--available-width,100dvw),calc(100dvw-16px))] max-h-[min(var(--available-height,22rem),22rem)] flex-col overflow-hidden rounded-[10px] p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
             >
-              <div className="max-h-[min(320px,52vh)] overflow-y-auto overscroll-contain">
+              <div className={`flex min-h-0 flex-1 flex-col ${available ? '' : 'overflow-y-auto overscroll-contain'}`}>
                 {sshCount > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1 border-b border-hairline/70 px-1.5 pt-1 pb-1.5" role="list">
+                  <div className="flex max-h-16 shrink-0 flex-wrap items-center gap-1 overflow-y-auto overscroll-contain border-b border-hairline/70 px-1.5 pt-1 pb-1.5" role="list">
                     {activeJoined.map(({ host, status }) => {
                       const state = visibleState(status);
                       const target = sshTargetLabel(host);
@@ -479,7 +479,7 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
                   </div>
                 ) : null}
                 {meshCount > 0 && meshLease !== undefined ? (
-                  <div className={available ? 'border-b border-hairline/70 pb-1' : ''}>
+                  <div className={available ? 'max-h-20 shrink-0 overflow-y-auto overscroll-contain border-b border-hairline/70 pb-1' : ''}>
                     <ComposerMeshSection
                       lease={meshLease}
                       humanTakeovers={humanTakeovers}
@@ -490,7 +490,7 @@ export function useComposerSsh(sessionId: string | undefined, enabled: boolean):
                   </div>
                 ) : null}
                 {available ? (
-                  <div className={sshCount > 0 || meshCount > 0 ? 'pt-1' : ''}>
+                  <div className={`flex min-h-0 flex-1 flex-col ${sshCount > 0 || meshCount > 0 ? 'pt-1' : ''}`}>
                     {renderPanel(() => { setListOpen(false); })}
                   </div>
                 ) : null}

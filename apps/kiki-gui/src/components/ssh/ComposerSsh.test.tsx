@@ -279,6 +279,28 @@ describe('ComposerSsh', () => {
     expect(document.querySelectorAll('[data-composer-ssh-chip]').length).toBe(5);
   });
 
+  it('keeps the host actions outside the scrolling rows and caps the resident panel to its anchor budget', async () => {
+    const hosts = Array.from({ length: 40 }, (_, i): SshHost => ({
+      id: `host-${i}`, name: `Remote host ${i}`, source: 'kiki',
+    }));
+    ssh.list.mockResolvedValue({ hosts });
+    ssh.sessionHosts.mockResolvedValue({ hosts: [{ host: hosts[0]!, status: idleStatus(hosts[0]!.id) }] });
+    const { container } = await renderHook('sess-1');
+    const trigger = container.querySelector<HTMLButtonElement>('[data-composer-ssh-toggle]')!;
+    await act(async () => { trigger.click(); });
+    await flush();
+
+    const popup = document.querySelector<HTMLElement>('[data-composer-ssh-list]')!;
+    const row = popup.querySelector<HTMLElement>('[data-composer-ssh-host="host-39"]')!;
+    const rows = row.parentElement!;
+    const scrollContainer = popup.querySelector<HTMLElement>('[data-composer-ssh-panel] .max-h-64')!;
+    expect(rows.querySelectorAll('[data-composer-ssh-host]')).toHaveLength(40);
+    expect(scrollContainer.className).toContain('overflow-y-auto');
+    expect(scrollContainer.querySelector('[data-composer-ssh-new], [data-composer-ssh-manage]')).toBeNull();
+    expect(popup.querySelectorAll('[data-composer-ssh-new], [data-composer-ssh-manage]')).toHaveLength(2);
+    expect(popup.className).toContain('--available-height');
+  });
+
   it('panel: renders each host with explicit Switch toggle and connection state', async () => {
     ssh.sessionHosts.mockResolvedValue({
       hosts: [

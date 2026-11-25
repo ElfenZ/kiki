@@ -9,9 +9,9 @@
  *
  * Container: in phone mode (`usePhoneMode`) an owned panel opens as a bottom
  * sheet over a scrim with thumb-sized rows, closing on scrim tap, Escape, and
- * the phone's back gesture (one layer-history entry). On desktop, unless a
- * caller passes `panelClassName` (the composer, which anchors its panel
- * itself), the panel is portaled to <body> and positioned against the viewport.
+ * the phone's back gesture (one layer-history entry). On desktop it is
+ * portaled and positioned against the viewport, with caller-specific sizing
+ * capped by the available space.
  */
 
 import { type ReactNode, useCallback, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -164,10 +164,7 @@ export interface SearchableSelectBaseProps {
   readonly triggerData?: Readonly<Record<string, string | boolean | undefined>>;
   readonly panelData?: Readonly<Record<string, string | boolean | undefined>>;
   /**
-   * Hands panel positioning to the caller: the panel then renders inline, in
-   * the trigger's own flow, with these classes verbatim. The composer uses it
-   * to anchor the panel to its card through inherited CSS variables. Leave it
-   * unset to get the shared popover (or bottom sheet on phones).
+   * Sizes and styles the desktop popup without changing its portal or anchor.
    */
   readonly panelClassName?: string;
   /**
@@ -870,7 +867,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
             ref={(input) => {
               if (input !== null && !focusedForOpenRef.current && (!isCoarsePointer() || (groupSidebar && !asSheet))) {
                 focusedForOpenRef.current = true;
-                input.focus();
+                input.focus({ preventScroll: true });
               }
             }}
             value={query}
@@ -1217,7 +1214,10 @@ export function SearchableSelect(props: SearchableSelectProps) {
                       }
                       style={
                         panelClassName !== undefined
-                          ? { zIndex: panelZIndex ?? MODAL_BASE_Z_INDEX }
+                          ? {
+                              maxWidth: `min(var(--available-width, 100dvw), calc(100dvw - ${VIEWPORT_MARGIN * 2}px))`,
+                              zIndex: panelZIndex ?? MODAL_BASE_Z_INDEX,
+                            }
                           : {
                               width: `min(max(var(--anchor-width, ${PANEL_MIN_WIDTH}px), ${sidebar ? 448 : PANEL_MIN_WIDTH}px), calc(100vw - ${VIEWPORT_MARGIN * 2}px))`,
                               maxHeight: `min(var(--available-height, ${PANEL_MAX_HEIGHT}px), ${PANEL_MAX_HEIGHT}px)`,

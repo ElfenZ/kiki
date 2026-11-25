@@ -517,6 +517,7 @@ describe('SearchableSelect panel container', () => {
     const panel = document.querySelector<HTMLElement>('[data-select-panel]')!;
     expect(panel.closest('[data-base-ui-portal]')).not.toBeNull();
     expect(panel.className).toContain('w-96 custom-composer-panel');
+    expect(panel.style.maxWidth).toContain('--available-width');
   });
 });
 

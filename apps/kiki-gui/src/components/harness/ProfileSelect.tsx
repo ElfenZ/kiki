@@ -119,7 +119,9 @@ export function ProfileSelect({
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusSearchOnMount = useCallback((input: HTMLInputElement | null) => {
+    input?.focus({ preventScroll: true });
+  }, []);
   const [query, setQuery] = useState('');
 
   const [open, setOpen] = useState(false);
@@ -287,10 +289,6 @@ export function ProfileSelect({
       setCheck(undefined);
       setFileForm({ open: false, path: '' });
       setQuery('');
-    } else {
-      setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 0);
     }
   }, [abortCheck, open]);
 
@@ -651,7 +649,7 @@ export function ProfileSelect({
                   }
                   handleCompositeMenuKeyDown(e, panelRef.current);
                 }}
-                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,calc(100dvh-120px)),28rem,calc(100dvh-120px))] w-[min(360px,calc(100vw-2rem))] flex-col overflow-hidden text-ink outline-none ${POPOVER_SURFACE_CLASS}`}
+                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,calc(100dvh-120px)),28rem,calc(100dvh-120px))] w-[min(360px,var(--available-width,360px),calc(100dvw-16px))] flex-col overflow-hidden text-ink outline-none ${POPOVER_SURFACE_CLASS}`}
               >
           {fileForm.open ? (
             <div data-execution-file-form className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -755,7 +753,7 @@ export function ProfileSelect({
             <>
               <div className="shrink-0 border-b border-hairline px-3 py-2">
                 <input
-                  ref={searchInputRef}
+                  ref={focusSearchOnMount}
                   type="text"
                   data-execution-filter
                   value={query}

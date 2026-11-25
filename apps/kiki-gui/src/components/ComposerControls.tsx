@@ -204,16 +204,16 @@ export const COMPOSER_PANEL_END = `composer-floating-panel absolute z-40 ${PANEL
 export function ComposerPanelOrigin({ children, className }: { children: React.ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useComposerPanelAnchor(ref);
-  // The select closes itself on Escape while focus is inside it. Focus can
-  // leave an open panel (Tab out of the filter); Escape from anywhere still
-  // closes it here, before the session's Escape-to-abort sees the key.
+  // Escape still closes a portaled select after focus leaves its panel, before
+  // the session-level Escape handler can abort the current turn.
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const root = ref.current;
       if (root === null || root.contains(event.target as Node)) return;
       const trigger = root.querySelector<HTMLButtonElement>('[data-searchable-select] > button[aria-expanded="true"]');
-      if (trigger === null) return;
+      if (trigger === null || containsOrOwnsFloatingTarget(root, event.target, `select:${trigger.id}`)
+        || hasOpenOwnedFloatingPortal(`select:${trigger.id}`)) return;
       event.preventDefault();
       trigger.click();
     };
@@ -1941,7 +1941,7 @@ export function AddMenu({
                   [FLOATING_PORTAL_OWNERS_ATTRIBUTE]: resolveFloatingOwners(triggerRef.current, 'composer-add'),
                   [MODAL_ESCAPE_ATTRIBUTE]: owningModalId(triggerRef.current),
                 }}
-                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-80 flex-col overflow-hidden p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
+                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-80 max-w-[min(var(--available-width,100dvw),calc(100dvw-16px))] flex-col overflow-hidden p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
               >
           {resolvedView === 'root' ? (
             <>
@@ -1963,9 +1963,7 @@ export function AddMenu({
           ) : resolvedView === 'ssh' && ssh !== undefined ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
               {backRow(t('composer.addMenu.ssh'))}
-              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {ssh.renderPanel(close)}
-              </div>
+              {ssh.renderPanel(close)}
             </div>
           ) : resolvedView === 'timing' && timing !== undefined ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
