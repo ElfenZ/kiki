@@ -14,6 +14,8 @@ import { Composer, buildAgentProfileOptions, resolveSelectedEffort } from './Com
 import {
   AUTO_WORKSPACE_ID,
   buildNewSessionCreate,
+  cwdBaseName,
+  findWorkspaceByRoot,
   isAbsoluteCwdPath,
   isAbsoluteRemoteCwdPath,
   resetEphemeralChoiceForTests,
@@ -3878,5 +3880,26 @@ describe('new-session default preference', () => {
     expect(readNewSessionDefault(defaultStorageKey('local', 'other-space'))).toBeUndefined();
     configureSpaceStorage({ homeId: 'example-home' });
     expect(readNewSessionDefault(key)).toBeUndefined();
+  });
+});
+
+describe('cwd to workspace matching', () => {
+  const workspaces = [
+    { id: 'w1', name: 'Kiki-dev', root: 'C:\\Program File\\Work\\Kiki-dev' },
+    { id: 'w2', name: 'posix', root: '/home/dev/Project' },
+  ] as unknown as Parameters<typeof findWorkspaceByRoot>[0];
+
+  it('matches Windows roots ignoring case, slash style and trailing separators', () => {
+    expect(findWorkspaceByRoot(workspaces, 'c:/program file/work/kiki-dev/', false)?.id).toBe('w1');
+  });
+
+  it('keeps POSIX roots case-sensitive', () => {
+    expect(findWorkspaceByRoot(workspaces, '/home/dev/project', true)).toBeUndefined();
+    expect(findWorkspaceByRoot(workspaces, '/home/dev/Project/', true)?.id).toBe('w2');
+  });
+
+  it('returns undefined for an unregistered folder and derives a display name', () => {
+    expect(findWorkspaceByRoot(workspaces, 'C:\\Program File\\Work\\My-skills', false)).toBeUndefined();
+    expect(cwdBaseName('C:\\Program File\\Work\\My-skills\\')).toBe('My-skills');
   });
 });

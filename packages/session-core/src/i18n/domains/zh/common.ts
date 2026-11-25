@@ -513,6 +513,7 @@ export const commonZh = {
   'new.creationAccepted': '会话已创建，可以按保存的消息和设置继续。',
   'new.creationUnknown': '尚未确认创建结果。查询后可继续原会话；另开对话会保留这次尝试，供稍后恢复。',
   'new.creationWaiting': '已停止等待，草稿已保留。服务器仍可能完成创建。',
+  'new.customCwd': '自定义目录 · {name}',
   'new.cwdAria': '工作目录（绝对路径）',
   'new.cwdInvalid': '请输入工作目录的绝对路径（例如 C:/work/project 或 /home/you/project）。',
   'new.cwdPlaceholder': '项目文件夹的绝对路径',

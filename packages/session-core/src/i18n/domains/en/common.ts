@@ -513,6 +513,7 @@ export const commonEn = {
   'new.creationAccepted': 'The session was created. Continue with the saved message and choices.',
   'new.creationUnknown': 'Creation is not confirmed yet. Check the result to continue with the same session. Starting another conversation keeps this attempt for later.',
   'new.creationWaiting': 'Stopped waiting. Your draft is kept; the server may still create the session.',
+  'new.customCwd': 'Custom folder · {name}',
   'new.cwdAria': 'Working directory (absolute path)',
   'new.cwdInvalid': 'Enter an absolute path for the working directory (for example C:/work/project or /home/you/project).',
   'new.cwdPlaceholder': 'Absolute path to the project folder',

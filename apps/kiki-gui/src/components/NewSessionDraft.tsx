@@ -437,6 +437,29 @@ export function isAbsoluteRemoteCwdPath(value: string): boolean {
   return value.startsWith('/') && !value.includes('\0') && !value.includes('\\');
 }
 
+export const CUSTOM_CWD_ID = '__cwd__';
+
+function comparablePath(value: string, caseSensitive: boolean): string {
+  const unified = value.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return caseSensitive ? unified : unified.toLowerCase();
+}
+
+export function findWorkspaceByRoot(
+  workspaces: readonly WorkspaceCatalogEntry[],
+  cwd: string,
+  caseSensitive: boolean,
+): WorkspaceCatalogEntry | undefined {
+  const target = comparablePath(cwd, caseSensitive);
+  if (target === '') return undefined;
+  return workspaces.find((workspace) => comparablePath(workspace.root, caseSensitive) === target);
+}
+
+export function cwdBaseName(cwd: string): string {
+  const trimmed = cwd.trim();
+  const base = trimmed.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
+  return base !== '' ? base : trimmed;
+}
+
 /**
  * Whether /new needs native-provider setup. Both probes must have answered and
  * agree there is no native model; an external execution choice does not depend
@@ -1688,8 +1711,18 @@ export function WorkspacePickerFields({ state }: { state: NewSessionDraftState }
   const [cwdBlurred, setCwdBlurred] = useState(false);
   const trimmedCwd = state.cwd.trim();
   const cwdInvalid = trimmedCwd !== '' && (state.sshLabel === null ? !isAbsoluteCwdPath(trimmedCwd) : !isAbsoluteRemoteCwdPath(trimmedCwd));
+  const cwdWorkspace = useMemo(
+    () => (trimmedCwd === '' ? undefined : findWorkspaceByRoot(state.workspaces, trimmedCwd, !/^(?:[a-zA-Z]:[\\/]|\\\\)/.test(trimmedCwd))),
+    [state.workspaces, trimmedCwd],
+  );
+  const customCwd = trimmedCwd !== '' && !cwdInvalid && cwdWorkspace === undefined;
   const workspaceOptions: readonly SearchableSelectOption[] = useMemo(
     () => [
+      ...(customCwd ? [{
+        value: CUSTOM_CWD_ID,
+        label: t('new.customCwd', { name: cwdBaseName(trimmedCwd) }),
+        hint: trimmedCwd,
+      }] : []),
       {
         value: AUTO_WORKSPACE_ID,
         label: t('new.autoWorkspace'),
@@ -1705,7 +1738,7 @@ export function WorkspacePickerFields({ state }: { state: NewSessionDraftState }
         title: workspace.name,
       })),
     ],
-    [state.workspaces, t],
+    [state.workspaces, t, customCwd, trimmedCwd],
   );
 
   // First run has no registered folders, but automatic allocation remains available.
@@ -1740,9 +1773,11 @@ export function WorkspacePickerFields({ state }: { state: NewSessionDraftState }
             <SearchableSelect
               id="new-workspace-select"
               options={workspaceOptions}
-              value={state.workspaceId !== '' ? state.workspaceId : (state.effectiveWorkspace?.id ?? (state.autoWorkspace ? AUTO_WORKSPACE_ID : ''))}
+              value={trimmedCwd !== '' && !cwdInvalid
+                ? (cwdWorkspace?.id ?? CUSTOM_CWD_ID)
+                : state.workspaceId !== '' ? state.workspaceId : (state.effectiveWorkspace?.id ?? (state.autoWorkspace ? AUTO_WORKSPACE_ID : ''))}
               emptyText={t('hero.chooseWorkspace')}
-              onChange={(nextId) => { state.selectWorkspace(nextId); }}
+              onChange={(nextId) => { if (nextId !== CUSTOM_CWD_ID) state.selectWorkspace(nextId); }}
               disabled={state.workspacesLoading}
               ariaLabel={t('new.workspace')}
               buttonClassName="flex w-full min-w-0 items-center justify-between gap-1.5 rounded-md border border-hairline bg-paper px-2 py-1 text-[12px] text-ink outline-none transition-colors hover:border-hairline-strong focus:border-selected-ink disabled:cursor-not-allowed disabled:bg-hairline/20 disabled:text-ink-faint"

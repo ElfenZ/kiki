@@ -46,7 +46,7 @@ import { useConversationShell, useRegisterSeat, type ConversationSeat } from './
 import { ConnectedLine } from './firstRun/ConnectedLine';
 import { TourLine } from './firstRun/TourLine';
 import { lazyPage } from './LazyPage';
-import { AUTO_WORKSPACE_ID, WorkspacePickerFields, useNewSessionDraft, isAutoCreatedWorkspace, type NewSessionDraftState } from './NewSessionDraft';
+import { AUTO_WORKSPACE_ID, WorkspacePickerFields, useNewSessionDraft, isAutoCreatedWorkspace, findWorkspaceByRoot, cwdBaseName, type NewSessionDraftState } from './NewSessionDraft';
 import { Wordmark } from './Wordmark';
 import { PhoneRemoteSpaceLine } from './PageChrome';
 import { WorkspacePanelsControl } from './PreviewToggleButton';
@@ -84,8 +84,9 @@ import { composerInputOf } from '../lib/composerInput';
 function workspaceChipLabel(state: NewSessionDraftState): string | undefined {
   const cwd = state.cwd.trim();
   if (cwd !== '') {
-    const base = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
-    return base !== '' ? base : cwd;
+    const matched = findWorkspaceByRoot(state.workspaces, cwd, !/^(?:[a-zA-Z]:[\\/]|\\\\)/.test(cwd));
+    if (matched !== undefined && !isAutoCreatedWorkspace(matched)) return matched.name;
+    return cwdBaseName(cwd);
   }
   return isAutoCreatedWorkspace(state.effectiveWorkspace) ? undefined : state.effectiveWorkspace?.name;
 }
