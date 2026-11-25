@@ -1,4 +1,4 @@
-import { once, type EventEmitter } from 'node:events';
+import { once, EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,7 @@ import { IPluginHostService, IPluginService, IPluginUsageService, ISessionManage
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import WebSocket, { type RawData } from 'ws';
 import { startServer, type RunningServer } from '../src/start';
+import { createPluginPanelStreamServer } from '../src/routes/pluginPanelStreams';
 import { WS_BEARER_PROTOCOL_PREFIX } from '../src/transport/ws/bearerProtocol';
 import { TEST_HOST_IDENTITY } from './helpers/hostIdentity';
 
@@ -25,10 +26,13 @@ class Frames {
     });
     return this.messages.shift()!;
   }
-  async json(): Promise<unknown> {
+  async text(): Promise<string> {
     const frame = await this.next();
-    if (frame.binary) throw new Error('Expected a text frame');
-    return JSON.parse(frame.data.toString());
+    if (frame.binary || !Buffer.isBuffer(frame.data)) throw new Error('Expected a text Buffer');
+    return frame.data.toString('utf8');
+  }
+  async json(): Promise<unknown> {
+    return JSON.parse(await this.text());
   }
 }
 
@@ -143,11 +147,43 @@ describe('plugin panel binary WebSocket', () => {
     const echoed = await frames.next();
     expect(echoed.binary).toBe(true);
     expect(echoed.data).toEqual(payload);
-    expect((await frames.next()).data.toString()).toBe('touch 世界');
+    expect(await frames.text()).toBe('touch 世界');
     const ended = once(frames.ws, 'close');
     frames.ws.close();
     await ended;
     await vi.waitFor(async () => expect(JSON.parse(await readFile(closedPath, 'utf8'))).toMatchObject({ aborted: true }));
+  });
+
+  it.each(['buffer', 'fragments', 'arraybuffer'] as const)('decodes %s text frames without changing binary bytes', async shape => {
+    const sent: Array<{ data: Buffer | string; binary: boolean }> = [];
+    const peer = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN as number, bufferedAmount: 0,
+      send(data: Buffer | string, options: { binary: boolean }) { sent.push({ data, binary: options.binary }); },
+      close() { this.readyState = WebSocket.CLOSED; queueMicrotask(() => { peer.emit('close'); }); },
+      terminate() {},
+    });
+    function payload(data: Buffer): RawData {
+      if (shape === 'arraybuffer') return Uint8Array.from(data).buffer;
+      if (shape === 'buffer') return data;
+      const split = Math.max(1, data.indexOf(Buffer.from('世')) + 1);
+      return [data.subarray(0, split), data.subarray(split)];
+    }
+    const route = createPluginPanelStreamServer(server.core);
+    route.server.emit('connection', peer, { url: '/api/plugins/stream-fixture/panels/screen/stream' });
+    try {
+      peer.emit('message', payload(Buffer.from(JSON.stringify({ type: 'open', stream: 'video', args: { label: 'Open 世界' } }))), false);
+      await vi.waitFor(() => { expect(sent.length).toBeGreaterThan(0); });
+      expect(JSON.parse(String(sent[0]!.data))).toMatchObject({ type: 'ready', ok: true });
+      await vi.waitFor(() => { expect(sent).toHaveLength(3); });
+      peer.emit('message', payload(Buffer.from('touch 世界')), false);
+      await vi.waitFor(() => { expect(sent[3]).toEqual({ data: 'touch 世界', binary: false }); });
+      const bytes = Buffer.from([0, 0xff, 0x80, 2]);
+      peer.emit('message', payload(bytes), true);
+      await vi.waitFor(() => { expect(sent[4]).toEqual({ data: bytes, binary: true }); });
+    } finally {
+      if (peer.readyState === WebSocket.OPEN) peer.emit('close');
+      route.server.close();
+    }
   });
 
   it('admits approved peer grants and closes their stream on revocation', async () => {
@@ -207,7 +243,7 @@ describe('plugin panel binary WebSocket', () => {
     expect(await frames.json()).toMatchObject({ type: 'ready', ok: true });
     await frames.next(); await frames.next();
     frames.ws.send('accepted');
-    expect((await frames.next()).data.toString()).toBe('accepted');
+    expect(await frames.text()).toBe('accepted');
     const receiver = (frames.ws as unknown as { _receiver: EventEmitter })._receiver;
     receiver.removeAllListeners('conclude');
     const closeSent = once(receiver, 'conclude');
