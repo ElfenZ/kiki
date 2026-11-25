@@ -18,6 +18,7 @@
  */
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
 
@@ -1266,7 +1267,10 @@ export function buildQuestionAnswers(
     const optionIds = selection.optionIds;
     const other = questionAllowsOther(item) ? selection.otherText.trim() : '';
     if (optionIds.length === 0 && other === '') return undefined;
-    if (optionIds.length > 0 && other !== '') {
+    if (item.multi_select !== true) {
+      if (other !== '') answers[item.id] = { kind: 'other', text: other };
+      else if (optionIds.length > 0) answers[item.id] = { kind: 'single', option_id: optionIds[0]! };
+    } else if (optionIds.length > 0 && other !== '') {
       answers[item.id] = {
         kind: 'multi_with_other',
         option_ids: [...optionIds],
@@ -1293,7 +1297,12 @@ function QuestionItemView({
   onChange: (next: QuestionItemAnswer) => void;
 }) {
   const { t } = useI18n();
+  const multiSelect = item.multi_select === true;
   const toggle = (optionId: string) => {
+    if (!multiSelect) {
+      onChange({ optionIds: [optionId], otherText: '' });
+      return;
+    }
     const optionIds = answer.optionIds.includes(optionId)
       ? answer.optionIds.filter((id) => id !== optionId)
       : [...answer.optionIds, optionId];
@@ -1302,16 +1311,16 @@ function QuestionItemView({
   const otherLabel = item.other_label ?? t('ia.other');
   return (
     <div>
-      {item.header !== undefined ? (
-        <p className="text-[12px] font-medium text-ink-faint">{item.header}</p>
-      ) : null}
-      <p className="mt-0.5 text-[14px] font-medium text-ink">{item.question}</p>
+      <p className="text-[14px] font-medium text-ink">
+        {item.header !== undefined ? <span className="mr-2 text-[12px] font-medium text-ink-faint">{item.header}</span> : null}
+        {item.question}
+      </p>
       {item.body !== undefined ? (
         <div className="mt-1 text-[13px] text-ink-soft">
           <Markdown text={item.body} />
         </div>
       ) : null}
-      <div className="mt-2 space-y-0.5">
+      <div className="mt-1.5 space-y-0.5">
         {item.options.map((option) => {
           const selected = answer.optionIds.includes(option.id);
           return (
@@ -1320,17 +1329,17 @@ function QuestionItemView({
               type="button"
               aria-pressed={selected}
               onClick={() => { toggle(option.id); }}
-              className={`flex min-h-9 w-full items-start gap-2 rounded-md px-3 py-1.5 text-left transition-colors duration-[var(--kiki-motion-quick)] ${
+              className={`flex min-h-8 w-full items-start gap-2 rounded-md px-3 py-1 text-left transition-colors duration-[var(--kiki-motion-quick)] ${
                 selected ? 'bg-paper shadow-[var(--kiki-sheet-shadow)]' : 'hover:bg-ink/[0.04]'
               }`}
             >
               <span
                 aria-hidden
-                className={`mt-[3px] flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border ${
+                className={`mt-[3px] flex h-3.5 w-3.5 shrink-0 items-center justify-center border ${multiSelect ? 'rounded-[4px]' : 'rounded-full'} ${
                   selected ? 'border-ink bg-ink text-paper' : 'border-hairline-strong bg-paper'
                 }`}
               >
-                {selected ? <Icon name="check" size={12} /> : null}
+                {selected ? (multiSelect ? <Icon name="check" size={12} /> : <span className="h-1.5 w-1.5 rounded-full bg-paper" />) : null}
               </span>
               <span className="min-w-0">
                 <span className="block text-[13px] font-medium text-ink">{option.label}</span>
@@ -1341,24 +1350,28 @@ function QuestionItemView({
             </button>
           );
         })}
-        {questionAllowsOther(item) ? (
-          <label className="flex items-center gap-2 rounded-md px-3 pt-1.5">
-            <span className="shrink-0 text-[13px] font-medium text-ink-soft">{otherLabel}</span>
-            <input
-              aria-label={otherLabel}
-              className="min-h-8 w-full min-w-0 rounded-md border border-hairline bg-panel px-3 text-[13px] text-ink outline-none placeholder:text-ink-faint focus:border-accent"
-              placeholder={item.other_description ?? t('ia.otherPlaceholder')}
-              value={answer.otherText}
-              onChange={(event) => { onChange({ ...answer, otherText: event.target.value }); }}
-            />
-          </label>
-        ) : null}
+        <label className="flex items-center gap-2 rounded-md px-3 pt-1.5">
+          <span className="shrink-0 text-[13px] font-medium text-ink-soft">{otherLabel}</span>
+          <input
+            aria-label={otherLabel}
+            className="min-h-8 w-full min-w-0 rounded-md border border-hairline bg-panel px-3 text-[13px] text-ink outline-none placeholder:text-ink-faint focus:border-accent"
+            placeholder={item.other_description ?? t('ia.otherPlaceholder')}
+            value={answer.otherText}
+            onChange={(event) => {
+              const otherText = event.target.value;
+              onChange({ optionIds: !multiSelect && otherText.trim() !== '' ? [] : answer.optionIds, otherText });
+            }}
+          />
+        </label>
       </div>
     </div>
   );
 }
 
 interface QuestionCardProps {
+  stickyActions?: boolean;
+  headSlot?: HTMLElement | null;
+  actionsSlot?: HTMLElement | null;
   block: QuestionBlock;
   onAnswer: (answers: Record<string, QuestionAnswer>) => Promise<void>;
   onDismiss: () => Promise<void>;
@@ -1369,7 +1382,7 @@ export function QuestionCard(props: QuestionCardProps) {
   return <QuestionCardContent key={`${props.block.request.session_id}:${props.block.request.question_id}`} {...props} />;
 }
 
-function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName }: QuestionCardProps) {
+function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName, stickyActions = false, headSlot, actionsSlot }: QuestionCardProps) {
   const { t, tp } = useI18n();
   const [selections, setSelections] = useState<Record<string, QuestionItemAnswer>>({});
   const [busy, setBusy] = useState(false);
@@ -1382,20 +1395,11 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName }: Qu
     return () => { mounted.current = false; };
   }, []);
 
-  if (block.outcome !== undefined) {
-    return <HistoryLine node={block} originName={originAgentName} />;
-  }
+  if (block.outcome !== undefined) return <HistoryLine node={block} originName={originAgentName} />;
 
-  const answerFor = (id: string): QuestionItemAnswer =>
-    selections[id] ?? { optionIds: [] as string[], otherText: '' };
-
-  // An item counts as answered when at least one option is checked OR the
-  // always-present Other input carries text — zero options plus a note is a
-  // valid answer.
+  const answerFor = (id: string): QuestionItemAnswer => selections[id] ?? { optionIds: [], otherText: '' };
   const isItemAnswered = (item: (typeof block.request.questions)[number]): boolean =>
     isQuestionItemAnswered(item, answerFor(item.id));
-  // Gate submit: unanswered sub-questions would be silently dropped from the
-  // payload (and the server rejects partial answers with 40001 anyway).
   const unansweredCount = block.request.questions.filter((item) => !isItemAnswered(item)).length;
 
   const submit = () => {
@@ -1411,11 +1415,7 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName }: Qu
         if (!mounted.current) return;
         responding.current = false;
         setBusy(false);
-        setFailed(
-          error instanceof Error
-            ? t('ia.answerFailed', { detail: error.message })
-            : t('ia.answerFailedGeneric'),
-        );
+        setFailed(error instanceof Error ? t('ia.answerFailed', { detail: error.message }) : t('ia.answerFailedGeneric'));
       });
   };
 
@@ -1430,72 +1430,43 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName }: Qu
         if (!mounted.current) return;
         responding.current = false;
         setBusy(false);
-        setFailed(
-          error instanceof Error
-            ? t('ia.dismissFailed', { detail: error.message })
-            : t('ia.dismissFailedGeneric'),
-        );
+        setFailed(error instanceof Error ? t('ia.dismissFailed', { detail: error.message }) : t('ia.dismissFailedGeneric'));
       });
   };
 
+  const label = (
+    <div className="min-w-0 flex-1 truncate text-[12px]">
+      <span className="font-medium text-accent-ink">{t('ia.kikiAsks')}</span>
+      {originAgentName !== undefined ? <span className="text-ink-faint"> · {t('ia.fromSubagent', { name: originAgentName })}</span> : null}
+      <span data-question-remaining role="status" className="ml-2 text-ink-faint empty:ml-0">
+        {sent === null && unansweredCount > 0 ? tp('ia.unanswered', unansweredCount) : null}
+      </span>
+      {failed !== null ? <span role="alert" className="ml-2 text-danger">{failed}</span> : null}
+    </div>
+  );
+  const labelInSlot = stickyActions && headSlot !== undefined;
+  const actionsInSlot = stickyActions && actionsSlot !== undefined;
+  const actions = sent === null ? (
+    <div className="flex shrink-0 items-center gap-2">
+      <button type="button" data-question-dismiss disabled={busy} onClick={dismiss} className={SECONDARY_BUTTON}>{t('ia.dismiss')}</button>
+      <button type="button" data-question-submit disabled={busy || unansweredCount > 0} title={unansweredCount > 0 ? tp('ia.unanswered', unansweredCount) : undefined} onClick={submit} className={PRIMARY_BUTTON}>
+        {busy ? t('ia.sending') : t('ia.submit')}
+      </button>
+    </div>
+  ) : <p role="status" className="shrink-0 text-[13px] font-medium text-ink-soft">{sent === 'answered' ? t('ia.sentToKiki') : t('ia.dismissed')}</p>;
+
   return (
-    <div data-question-card className={STRIP_CLASS}>
-      <div className="space-y-4">
-        <div>
-          <div className="flex flex-wrap items-baseline gap-x-2 text-[12px]">
-            <span className="font-medium text-accent-ink">{t('ia.kikiAsks')}</span>
-            {originAgentName !== undefined ? (
-              <span className="text-ink-faint">· {t('ia.fromSubagent', { name: originAgentName })}</span>
-            ) : null}
-          </div>
-        </div>
-          {block.request.questions.map((item) => (
-            <QuestionItemView
-              key={item.id}
-              item={item}
-              answer={answerFor(item.id)}
-              onChange={(next) => { setSelections((prev) => ({ ...prev, [item.id]: next })); }}
-            />
-          ))}
-          {sent === null ? (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busy || unansweredCount > 0}
-                title={
-                  unansweredCount > 0
-                    ? tp('ia.unanswered', unansweredCount)
-                    : undefined
-                }
-                onClick={submit}
-                className={PRIMARY_BUTTON}
-              >
-                {busy ? t('ia.sending') : t('ia.submit')}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={dismiss}
-                className={SECONDARY_BUTTON}
-              >
-                {t('ia.dismiss')}
-              </button>
-              {unansweredCount > 0 ? (
-                <span className="text-[12px] text-ink-faint">
-                  {tp('ia.unanswered', unansweredCount)}
-                </span>
-              ) : null}
-              {failed !== null ? (
-                <span role="alert" className="text-[12px] text-danger">
-                  {failed}
-                </span>
-              ) : null}
-            </div>
-          ) : (
-            <p role="status" className="pt-1 text-[13px] font-medium text-ink-soft">
-              {sent === 'answered' ? t('ia.sentToKiki') : t('ia.dismissed')}
-            </p>
-          )}
+    <div data-question-card className={stickyActions ? 'anim-enter border-l-2 border-accent pr-3 pl-3' : STRIP_CLASS}>
+      {labelInSlot ? (headSlot === null ? null : createPortal(label, headSlot)) : null}
+      {actionsInSlot ? (actionsSlot === null ? null : createPortal(actions, actionsSlot)) : null}
+      <div className={stickyActions ? 'space-y-2 pt-0.5 pb-2' : 'space-y-4'}>
+        {block.request.questions.map((item) => (
+          <QuestionItemView key={item.id} item={item} answer={answerFor(item.id)} onChange={(next) => { setSelections((prev) => ({ ...prev, [item.id]: next })); }} />
+        ))}
+        {actionsInSlot ? null : <div className={`flex items-center justify-end gap-2 ${stickyActions ? 'sticky bottom-0 z-10 bg-panel pt-1.5 pb-2' : ''}`}>
+          {labelInSlot ? null : label}
+          {actions}
+        </div>}
       </div>
     </div>
   );
