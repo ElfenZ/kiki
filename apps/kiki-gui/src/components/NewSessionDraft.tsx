@@ -607,7 +607,9 @@ export function useNewSessionDraft({
   // merely resolved onto the page. A bare external engine is run as it is, so
   // only a touched control is sent — see `buildNewSessionCreate`.
   const modelTouched = useRef(!modelOverrideFromProfile.current && initialRestoredDraft.modelOverride !== undefined);
-  const effortTouched = useRef(!effortOverrideFromProfile.current && initialRestoredDraft.effortOverride !== undefined);
+  const effortTouched = useRef(!effortOverrideFromProfile.current && (
+    initialRestoredDraft.effortOverride !== undefined || initialRestoredDraft.effortFromProfile === false
+  ));
   const modelChoiceRevision = useRef(0);
   const effortChoiceRevision = useRef(0);
   const permissionTouched = useRef(false);
@@ -700,8 +702,11 @@ export function useNewSessionDraft({
   const selectedProfile = execution.profile_file !== undefined
     ? fileProfile
     : agentProfilesQuery.data?.items.find((item) => item.name === agentProfile);
-  const profileModel = selectedProfile !== undefined && isNativeExecutor(execution.executor)
-    && isNativeExecutor(profileExecutor(selectedProfile)) ? resolveSessionModelOverride(selectedProfile.pinned_model_alias) : undefined;
+  const profileModel = !isNativeExecutor(execution.executor) ? undefined
+    : selectedProfile !== undefined && isNativeExecutor(profileExecutor(selectedProfile))
+      ? resolveSessionModelOverride(selectedProfile.pinned_model_alias)
+      : execution.profile_file !== undefined && modelOverrideFromProfile.current && !modelTouched.current
+        ? modelOverride : undefined;
   const previewModel = modelOverrideFromProfile.current && !modelTouched.current && profileModel !== undefined
     ? profileModel : modelOverride;
   const effectiveModel = resolveEffectiveModel(previewModel, undefined, inheritedDefault);
@@ -716,6 +721,8 @@ export function useNewSessionDraft({
     ?? (selectedProfile === undefined ? effortOverride : undefined)
     ?? resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort);
   const effectiveEffort = effortTouched.current ? effortOverride ?? inheritedEffort : inheritedEffort;
+  const effortReset = isNativeExecutor(execution.executor) && effortTouched.current && effortOverride === undefined;
+  const effortForSend = effortReset ? undefined : effectiveEffort;
 
   useEffect(() => {
     setDraft(readDraft(draftKey));
@@ -829,7 +836,7 @@ export function useNewSessionDraft({
         cwd,
         profile: agentProfile,
         modelOverride: modelOverrideFromPersona.current ? undefined : modelOverride,
-        effortOverride: effortOverrideFromPersona.current ? undefined : effectiveEffort,
+        effortOverride: effortOverrideFromPersona.current ? undefined : effortForSend,
         modelFromProfile: modelOverrideFromProfile.current || modelOverrideFromPersona.current,
         effortFromProfile: !effortTouched.current,
         prefillSource,
@@ -843,7 +850,7 @@ export function useNewSessionDraft({
       cwd,
       profile: agentProfile,
       modelOverride: modelOverrideFromPersona.current ? undefined : modelOverride,
-      effortOverride: effortOverrideFromPersona.current ? undefined : effectiveEffort,
+      effortOverride: effortOverrideFromPersona.current ? undefined : effortForSend,
       modelFromProfile: modelOverrideFromProfile.current || modelOverrideFromPersona.current,
       effortFromProfile: !effortTouched.current,
       prefillSource,
@@ -919,7 +926,7 @@ export function useNewSessionDraft({
     workspaceId,
     effectiveWorkspace,
     modelOverride: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (modelOverrideFromProfile.current || modelOverrideFromPersona.current) ? undefined : modelOverride,
-    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effectiveEffort,
+    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effortForSend,
     agentProfile,
     execution,
     permissionMode,
@@ -937,7 +944,7 @@ export function useNewSessionDraft({
     workspaceId,
     effectiveWorkspace,
     modelOverride: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (modelOverrideFromProfile.current || modelOverrideFromPersona.current) ? undefined : modelOverride,
-    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effectiveEffort,
+    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effortForSend,
     agentProfile,
     execution,
     permissionMode,

@@ -429,7 +429,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
   }, [open, groupSidebar, recentLabel, recentValues, optionLookup, labels]);
   const sidebar = !asSheet && (groups.size > 1 || (groups.size === 1 && recent.length > 0));
   const sources = recent.length > 0 ? [null, ...groups.keys()] : [...groups.keys()];
-  const defaultSource = recent.length > 0 ? null : selected?.group ?? initialGroup;
+  const defaultSource = recent.length > 0 && (singleValue === '' || recent.some((option) => option.value === singleValue))
+    ? null : selected?.group ?? initialGroup;
   const preferredSource = source === undefined ? defaultSource : source;
   const activeSource = preferredSource !== undefined && sources.includes(preferredSource) ? preferredSource : sources[0];
   const searching = showFilter && deferredQuery.trim() !== '';

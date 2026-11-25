@@ -2188,7 +2188,7 @@ describe('Composer model chip', () => {
     expect(trigger.querySelector('[data-effort-label]')?.textContent).toBe('High');
     await click(trigger);
     expect([...container.querySelectorAll('[data-effort]')].map((node) => node.getAttribute('data-effort')))
-      .toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+      .toEqual(['', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
     expect(container.querySelector('[data-effort="high"]')?.getAttribute('aria-checked')).toBe('true');
     expect(onChangeEffort).not.toHaveBeenCalled();
     expect(efforts).toEqual(['high', 'max', 'low', 'medium', 'xhigh']);
@@ -2202,7 +2202,7 @@ describe('Composer model chip', () => {
     const { container } = await renderComposer({ model: 'fixture/kiki-pro', efforts, effort: 'Vendor-ULTRA' });
     await click(container.querySelector('#composer-model-select')!);
     expect([...container.querySelectorAll('[data-effort]')].map((node) => node.getAttribute('data-effort')))
-      .toEqual(['low', 'Vendor-ULTRA', 'high', 'Vendor-Fast', 'max']);
+      .toEqual(['', 'off', 'low', 'Vendor-ULTRA', 'high', 'Vendor-Fast', 'max']);
     expect(container.querySelector('[data-effort="Vendor-ULTRA"]')?.getAttribute('aria-checked')).toBe('true');
     expect(container.querySelector('[data-effort="Vendor-ULTRA"]')?.textContent).toContain('Vendor-ULTRA');
   });
@@ -2279,12 +2279,16 @@ describe('Composer model chip', () => {
 
     await click(trigger);
     const rows = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')];
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(2);
     expect(rows[0]?.querySelector('[data-option-label]')?.textContent).toBe('Follow default: K3 256K');
     expect(rows[0]?.querySelector('[data-option-meta]')?.textContent).toContain('alpha');
-    const headers = [...container.querySelectorAll('#composer-model-select-list p')].map((node) => node.textContent);
-    expect(headers).toContain('alpha');
-    expect(headers).toContain('beta');
+    const alpha = container.querySelector('button[data-select-source][aria-label="alpha"]')!;
+    const beta = container.querySelector('button[data-select-source][aria-label="beta"]')!;
+    expect(alpha.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-option-value="alpha/k3-256k"]')).not.toBeNull();
+    await click(beta);
+    expect(beta.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-option-value="beta/k3-256k"]')).not.toBeNull();
   });
 
   it('resolves a bare-alias override onto the first candidate row', async () => {
@@ -2357,6 +2361,7 @@ describe('Composer model chip', () => {
     expect(facts('opus')).toEqual(['1M', 'auto-compact 800k']);
     expect(row('opus').querySelector('[data-option-meta]')?.textContent).toContain('claude-opus-4-1');
     expect(row('opus').title).toBe('Claude Opus 4.1\nopus → claude-opus-4-1');
+    await click(container.querySelector('button[data-select-source][aria-label="openrouter"]')!);
     // No display name: the alias is the label and is not repeated in the hint.
     expect(row('qwen3-coder').querySelector('[data-option-label]')?.textContent).toBe('qwen3-coder');
     expect(row('qwen3-coder').querySelector('[data-option-meta]')?.textContent).toContain('qwen/qwen3-coder');
@@ -4200,7 +4205,7 @@ describe('Composer restored selection diagnostics', () => {
     const selected = container.querySelector<HTMLButtonElement>('[data-execution-effort="medium"]')!;
     expect(selected.getAttribute('aria-checked')).toBe('true');
     await click(container.querySelector('[data-execution-effort=""]')!);
-    expect(onChangeEffort).toHaveBeenLastCalledWith('');
+    expect(onChangeEffort).toHaveBeenLastCalledWith(undefined);
     expect(onChangeExecution).not.toHaveBeenCalled();
   });
 
@@ -4647,6 +4652,8 @@ describe('Composer projected profile model menu', () => {
     const onChangeModel = vi.fn();
     const { container } = await renderComposer({ sessionId: 'saved-session', agentId: 'child', variant: 'subagent', agentProfile: 'agent', model: 'fixture/kiki-pro', onChangeModel });
     await click(container.querySelector('#composer-model-select')!);
+    const source = container.querySelector('button[data-select-source][aria-label="fixture"]');
+    if (source !== null) await click(source);
     const outside = container.querySelector<HTMLElement>('[data-option-value="fixture/outside"]')!;
     expect(outside.getAttribute('aria-disabled')).not.toBe('true');
     await click(outside);

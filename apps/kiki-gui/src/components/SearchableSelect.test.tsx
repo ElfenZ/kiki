@@ -153,7 +153,7 @@ describe('SearchableSelect', () => {
   });
 
   it('filters across providers without duplicate recent rows and clears Escape before closing', async () => {
-    const { container } = await renderSelect({ groupSidebar: true, recentValues: ['a', 'missing', 'c'], recentLabel: 'Recent', options: [
+    const { container } = await renderSelect({ groupSidebar: true, value: 'a', recentValues: ['a', 'missing', 'c'], recentLabel: 'Recent', options: [
       { value: 'a', label: 'Model A', group: 'Example long provider East' },
       { value: 'b', label: 'Model B', group: 'Example long provider West' },
       { value: 'c', label: 'Disabled', disabled: true, group: 'Example long provider West' },

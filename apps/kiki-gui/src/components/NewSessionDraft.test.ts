@@ -2706,6 +2706,26 @@ describe('persona model and effort choice sources', () => {
     expect(body.agent_config).toMatchObject({ profile: 'agent', model: 'fixture/model', thinking: 'high' });
   });
 });
+it.each(['off', undefined] as const)('sends native %s without confusing Off with a cleared effort', async (thinking) => {
+  client.getConfig.mockResolvedValue({ default_model: 'fixture/model' });
+  client.listNamedAgentProfiles.mockResolvedValue({ items: [{ name: 'agent', source: 'builtin', main: true, disabled: false, routes: [] }] });
+  client.listModels.mockResolvedValue({ items: [{
+    id: 'fixture/model', provider_id: 'fixture', remote_id: 'model',
+    capabilities: ['thinking'], support_efforts: ['low', 'high'], default_effort: 'high',
+  }] });
+  await renderDraft();
+  let state = await settleDraft((value) => value.selectionReady);
+  await act(async () => { state.setEffortOverride('off'); });
+  if (thinking === undefined) {
+    state = latestDraftState!;
+    await act(async () => { state.setEffortOverride(undefined); });
+  }
+  state = latestDraftState!;
+  await act(async () => { await state.send('Hello', []); });
+  const body = client.createSession.mock.calls[0]?.[0] as SessionCreate;
+  expect(body.agent_config?.thinking).toBe(thinking);
+});
+
 describe('explicit profile file drafts', () => {
   const profile: NamedAgentProfile = {
     name: 'helper', source: 'file', source_file: '/workspace/profiles/helper.md',

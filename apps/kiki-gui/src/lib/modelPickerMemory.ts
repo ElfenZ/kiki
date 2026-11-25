@@ -21,8 +21,10 @@ export function parseModelPickerMemory(raw: string | null): Memory {
   } catch { return { limit: 10, recent: [] }; }
 }
 
-export function useModelPickerMemory(connection?: { connectionId?: string | null; scopeId?: string | null } | null) {
-  const scope = JSON.stringify([connection?.connectionId ?? 'local', connection?.scopeId ?? '']);
+export function useModelPickerMemory(connection?: { connectionId?: string | null; scopeId?: string | null; config?: { url: string } | null } | null) {
+  const scopeId = connection?.scopeId?.startsWith('direct:') && connection.config !== undefined && connection.config !== null
+    ? `direct:${connection.config.url.trim().replace(/\/+$/, '')}` : connection?.scopeId ?? '';
+  const scope = JSON.stringify([connection?.connectionId ?? 'local', scopeId]);
   const homeId = activeSpace()?.homeId;
   const storage = useMemo(() => spaceStorage.capture(), [homeId]);
   const read = useCallback(() => {
