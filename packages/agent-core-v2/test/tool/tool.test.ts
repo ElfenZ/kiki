@@ -643,6 +643,11 @@ describe('SubagentToolInputSchema', () => {
     expect(properties).not.toHaveProperty('run_in_background');
   });
 
+  it('requires description for a new agent but not for resume', () => {
+    expect(SubagentToolInputSchema.safeParse({ prompt: 'Investigate' }).success).toBe(false);
+    expect(SubagentToolInputSchema.safeParse({ prompt: 'Continue', resume: 'agent-existing' }).success).toBe(true);
+  });
+
   it('describes background notification without requiring root to keep its turn open', () => {
     const properties = agentSchemaProperties<{ description?: string }>();
     expect(properties['background']?.description).toContain('automatic completion notification');
@@ -2680,6 +2685,36 @@ describe('AgentRun tool execution contract', () => {
     expect(result.output).toContain('agent_id: agent-existing');
     expect(result.output).toContain('actual_profile: explore');
     expect(result.output).toContain('resumed result');
+  });
+
+  it.each([
+    [undefined, '编辑重发收尾'],
+    ['本次新说明', '本次新说明'],
+  ])('resumes with description %s and labels the task %s', async (description, label) => {
+    const completion = deferred<{ readonly summary: string }>();
+    const lifecycle = createAgentLifecycleStub({ runCompletion: () => completion.promise });
+    const context = createAgentToolContext(
+      lifecycle,
+      sessionService(
+        ISessionMetadata,
+        sessionMetadataStub({
+          'agent-existing': { ...namedSubagentMeta('impl_edit_quiesce'), userLabel: '编辑重发收尾' },
+        }),
+      ),
+    );
+    lifecycle.addHandle('agent-existing', 'explore');
+
+    const result = await executeAgentTool(context, {
+      prompt: 'Continue',
+      resume: 'agent-existing',
+      description,
+      background: true,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.output).toContain('status: running');
+    expect(result.output).toContain(`description: ${label}`);
+    completion.resolve({ summary: 'finished later' });
   });
 
   it('stamps the requested name on the new subagent', async () => {
