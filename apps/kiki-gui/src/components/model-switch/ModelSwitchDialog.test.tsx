@@ -90,7 +90,7 @@ describe('ModelSwitchDialog', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!.click();
     });
-    expect(onConfirm).toHaveBeenCalledWith({ mode: 'compact', remember: true });
+    expect(onConfirm).toHaveBeenCalledWith({ mode: 'compact', remember: true, effort: undefined, effortTouched: false });
   });
 
   it('keeps the rule scope visible under the remember checkbox', async () => {
@@ -120,7 +120,7 @@ describe('ModelSwitchDialog', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!.click();
     });
-    expect(onConfirm).toHaveBeenCalledWith({ mode: 'compact', remember: false });
+    expect(onConfirm).toHaveBeenCalledWith({ mode: 'compact', remember: false, effort: undefined, effortTouched: false });
   });
 
   it('reads as queued while the agent is busy, and as an edit when changing a pending switch', async () => {
@@ -173,7 +173,7 @@ describe('ModelSwitchDialog', () => {
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!.click();
     });
-    expect(onConfirm).toHaveBeenCalledWith({ mode: 'direct', remember: false, effort: 'low' });
+    expect(onConfirm).toHaveBeenCalledWith({ mode: 'direct', remember: false, effort: 'low', effortTouched: true });
 
     const silentNone = await renderDialog({ efforts: [] });
     expect(silentNone.container.querySelector('[data-model-switch-effort-none]')).toBeNull();

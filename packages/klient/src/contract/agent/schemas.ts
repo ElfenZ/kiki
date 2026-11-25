@@ -145,13 +145,18 @@ export const cancelShellCommandPayloadSchema = /* @__PURE__ */ z.object({
   commandId: z.string(),
 });
 
+export const setModelOptionsSchema = /* @__PURE__ */ z.strictObject({ carryThinkingEffort: z.boolean().optional() });
+
 export const setModelPayloadSchema = /* @__PURE__ */ z.object({
   model: z.string(),
+  ...setModelOptionsSchema.shape,
 });
 
 export const setModelResultSchema = /* @__PURE__ */ z.object({
   model: z.string(),
   providerName: z.string().optional(),
+  thinkingAdjustedFrom: z.string().optional(),
+  thinking: z.string().optional(),
 });
 
 export const setEffortPayloadSchema = /* @__PURE__ */ z.object({

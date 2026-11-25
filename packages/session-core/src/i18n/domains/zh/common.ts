@@ -478,6 +478,7 @@ export const commonZh = {
   'modelSwitch.dialog.settings': '切换设置',
   'modelSwitch.dialog.title': '切换到 {model}',
   'modelSwitch.dialog.titleSameModel': '使用新上下文继续',
+  'modelSwitch.effortAdjustedToast': '新的绑定不支持「{from}」，思考档位已改为「{to}」。',
   'modelSwitch.listFailed': '排队的模型切换暂时读不到',
   'modelSwitch.menuFreshContext': '使用新上下文继续…',
   'modelSwitch.modeName.compact': '压缩后切换',

@@ -767,6 +767,7 @@ export function useAgentWorkspaceCore(
     agentId,
     catalogItems: modelsQuery.data?.items,
     currentModel: execution.currentModel,
+    nativeExecution: harness === undefined,
     carriedThinking: execution.carriedThinking,
     switches: modelSwitches,
     rawConfigModelSwitch: configQuery.data?.model_switch,
@@ -979,6 +980,7 @@ export function useAgentWorkspaceCore(
         mode: choice.mode,
         remember: choice.remember,
         effort: choice.effort,
+        effortTouched: choice.effortTouched,
         editingOperationId: dialog.editingOperationId,
         editingRevision: dialog.editingRevision,
       });

@@ -32,7 +32,8 @@ import type { IAgentRuntimeBindingService } from '@kiki/agent-core-v2/agent/runt
 import type { AgentLoopStatus } from '@kiki/agent-core-v2/agent/loop/loop';
 import type { TurnEndReason } from '@kiki/agent-core-v2/agent/loop/turnEvents';
 import type { PermissionMode } from '@kiki/agent-core-v2/agent/permissionPolicy/types';
-import type { IAgentProfileService } from '@kiki/agent-core-v2/agent/profile/profile';
+import type { IAgentProfileService, ProfileSetModelOptions } from '@kiki/agent-core-v2/agent/profile/profile';
+import type { ModelSwitchInput, ModelSwitchReceipt } from '@kiki/agent-core-v2/agent/modelSwitch/modelSwitch';
 import type { IAgentPromptService } from '@kiki/agent-core-v2/agent/prompt/prompt';
 import type { IAgentShellCommandService } from '@kiki/agent-core-v2/agent/shellCommand/shellCommand';
 import type { IAgentSkillService } from '@kiki/agent-core-v2/agent/skill/skill';
@@ -234,6 +235,7 @@ import {
   runtimeBindingSchema,
   setEffortPayloadSchema,
   setEffortResultSchema,
+  setModelOptionsSchema,
   setModelPayloadSchema,
   setModelResultSchema,
   setPermissionPayloadSchema,
@@ -277,6 +279,7 @@ import {
   mcpSessionCapabilitySchema,
   mcpSessionOverrideSchema,
 } from '../src/contract/agent/services.js';
+import { modelSwitchInputSchema, modelSwitchReceiptSchema } from '../src/contract/agent/modelSwitch.js';
 import {
   createChildSessionOptionsSchema,
   createSessionOptionsSchema,
@@ -811,7 +814,7 @@ type CancelPayload = NonNullable<Parameters<AgentFacade['cancel']>[0]>;
 type SetPermissionPayload = { mode: PermissionMode };
 type RunCommandPayload = Parameters<AgentFacade['runCommand']>[0];
 type CancelShellCommandPayload = Parameters<AgentFacade['cancelShellCommand']>[0];
-type SetModelPayload = { model: string };
+type SetModelPayload = { model: string } & ProfileSetModelOptions;
 type SetEffortPayload = { effort: string };
 type CancelPlanPayload = NonNullable<Parameters<AgentFacade['cancelPlan']>[0]>;
 type GetTasksPayload = NonNullable<Parameters<AgentFacade['getTasks']>[0]>;
@@ -859,6 +862,9 @@ const _cancelShellCommandPayload: AssertWire<
   CancelShellCommandPayload
 > = true;
 const _setModelPayload: AssertWire<typeof setModelPayloadSchema, SetModelPayload> = true;
+const _setModelOptions: AssertWire<typeof setModelOptionsSchema, NonNullable<Parameters<AgentFacade['setModel']>[1]>> = true;
+const _modelSwitchInput: AssertWire<typeof modelSwitchInputSchema, ModelSwitchInput> = true;
+const _modelSwitchReceipt: AssertWire<typeof modelSwitchReceiptSchema, ModelSwitchReceipt> = true;
 const _setModelResult: AssertWire<typeof setModelResultSchema, SetModelResult> = true;
 const _setEffortPayload: AssertWire<typeof setEffortPayloadSchema, SetEffortPayload> = true;
 const _setEffortResult: AssertWire<typeof setEffortResultSchema, SetEffortResult> = true;

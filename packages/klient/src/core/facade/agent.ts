@@ -118,7 +118,7 @@ export interface AgentFacade {
   runShellCommand(input: { command: string; commandId?: string }): Promise<ShellCommandResult>;
   cancelShellCommand(input: { commandId: string }): Promise<void>;
   getModel(): Promise<string>;
-  setModel(model: string): Promise<SetModelResult>;
+  setModel(model: string, options?: { readonly carryThinkingEffort?: boolean }): Promise<SetModelResult>;
   setEffort(effort: string): Promise<SetEffortResult>;
   getThinking(): Promise<ThinkingLevel>;
   setThinking(level: string): Promise<void>;
@@ -251,8 +251,8 @@ export function createAgentFacade(call: ScopedCaller, scope: ScopeRef): AgentFac
     cancelShellCommand: (input) =>
       call(scope, 'agentShellCommandService', 'cancel', [input.commandId]) as Promise<void>,
     getModel: () => call(scope, 'agentProfileService', 'getModel', []) as Promise<string>,
-    setModel: (model) =>
-      call(scope, 'agentProfileService', 'setModel', [model]) as Promise<SetModelResult>,
+    setModel: (model, options) =>
+      call(scope, 'agentProfileService', 'setModel', options === undefined ? [model] : [model, options]) as Promise<SetModelResult>,
     setEffort: (effort) =>
       call(scope, 'agentProfileService', 'setEffort', [effort]) as Promise<SetEffortResult>,
     getThinking: () =>

@@ -25,6 +25,7 @@ export interface ModelSwitchChoice {
   readonly remember: boolean;
   /** Concrete target effort; undefined keeps the target's own default. */
   readonly effort?: string;
+  readonly effortTouched?: boolean;
 }
 
 export interface ModelSwitchDialogProps {
@@ -96,8 +97,10 @@ export function ModelSwitchDialog({
   const [mode, setMode] = useState<ModelSwitchMode>(initialSelection);
   const [remember, setRemember] = useState(false);
   const levels = efforts ?? [];
-  const initialLevel = initialEffort !== undefined && levels.includes(initialEffort) ? initialEffort : undefined;
+  const initialLevel = initialEffort !== undefined && (levels.includes(initialEffort) || (initialEffort === 'off' && levels.length === 0))
+    ? initialEffort : undefined;
   const [effort, setEffort] = useState<string | undefined>(initialLevel);
+  const [effortTouched, setEffortTouched] = useState(false);
   const groupRef = useRef<HTMLDivElement>(null);
   const effortRef = useRef<HTMLDivElement>(null);
   // Re-arm the choice each time the panel opens for a new pick.
@@ -106,6 +109,7 @@ export function ModelSwitchDialog({
       setMode(initialSelection);
       setRemember(false);
       setEffort(initialLevel);
+      setEffortTouched(false);
     }
   }, [open, initialSelection, initialLevel]);
 
@@ -129,6 +133,7 @@ export function ModelSwitchDialog({
     const index = effortOptions.indexOf(effort);
     const next = effortOptions[(index + delta + effortOptions.length) % effortOptions.length];
     setEffort(next);
+    setEffortTouched(true);
     effortRef.current?.querySelector<HTMLButtonElement>(`[data-model-switch-effort="${next ?? ''}"]`)?.focus();
   };
 
@@ -147,7 +152,7 @@ export function ModelSwitchDialog({
       }
       tone="default"
       busy={submitting}
-      onConfirm={() => { onConfirm({ mode, remember, effort }); }}
+      onConfirm={() => { onConfirm({ mode, remember, effort, effortTouched }); }}
       onCancel={onCancel}
     >
       <div
@@ -220,7 +225,7 @@ export function ModelSwitchDialog({
                     data-model-switch-effort={level ?? ''}
                     tabIndex={checked ? 0 : -1}
                     disabled={submitting}
-                    onClick={() => { setEffort(level); }}
+                    onClick={() => { setEffort(level); setEffortTouched(true); }}
                     className={`rounded px-2 py-0.5 text-[11.5px] max-sm:px-1.5 max-sm:text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none disabled:opacity-60 pointer-coarse:py-1.5 ${
                       checked ? EFFORT_SELECTED_CLASS : EFFORT_IDLE_CLASS
                     }`}

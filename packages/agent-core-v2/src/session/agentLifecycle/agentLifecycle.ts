@@ -40,6 +40,7 @@ export interface AgentRestoreBinding {
   readonly modelAlias?: string;
   readonly thinkingEffort?: string;
   readonly thinkingEffortExplicit?: boolean;
+  readonly thinkingEffortUserSelected?: boolean;
   readonly executorId?: string;
   readonly executorProtocol?: string;
 }

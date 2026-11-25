@@ -121,7 +121,7 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
   }
 
   private assertSameInput(previous: ModelSwitchInput, input: ModelSwitchInput): void {
-    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.intent !== input.intent) {
+    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.carryThinkingEffort !== input.carryThinkingEffort || previous.intent !== input.intent) {
       throw new Error2(ErrorCodes.REQUEST_INVALID, 'This model switch operationId already belongs to a different model, mode or effort.');
     }
   }
@@ -133,7 +133,7 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
       const revision = this.states.get(contextRevisionKey);
       const history = this.context.get();
       const oldEpoch = this.states.get(contextWindowEpochKey);
-      const binding = options.binding ?? await this.profile.prepareModelSwitchBinding(active.input.model, active.input.thinking);
+      const binding = options.binding ?? await this.profile.prepareModelSwitchBinding(active.input.model, active.input.thinking, active.input.carryThinkingEffort);
       active.binding = binding;
       active.receipt = { ...active.receipt, toModel: binding.model };
       this.changes.fire(active.receipt);
@@ -199,7 +199,7 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
       }
       active.event = new AgentModelSwitch({ operationId: active.input.operationId, input: active.input, agentId: this.scope.agentId,
         fromModel: active.receipt.fromModel, toModel: binding.model, thinking: binding.thinking, mode: active.input.mode,
-        config: binding.config, contextRevision: revision, oldEpoch, newEpoch: messages === undefined ? oldEpoch : oldEpoch + 1,
+        thinkingAdjustedFrom: binding.thinkingAdjustedFrom, config: binding.config, contextRevision: revision, oldEpoch, newEpoch: messages === undefined ? oldEpoch : oldEpoch + 1,
         summaryGenerated: summary !== undefined, context: messages, contextTokens, previousMessageCount: history.length });
       if (!AgentModelSwitch.schema.safeParse(active.event.serialize()).success) {
         throw new Error2(ErrorCodes.REQUEST_INVALID, 'The prepared model switch binding and context are inconsistent.');

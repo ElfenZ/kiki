@@ -99,6 +99,7 @@ export interface ProfileData extends AgentConfigData {
   readonly effectiveThinkingLevel?: ThinkingEffort;
   readonly thinkingEffortSource?: ThinkingEffortSource;
   readonly thinkingEffortExplicit?: boolean;
+  readonly thinkingEffortUserSelected?: boolean;
   readonly routeDetached?: boolean;
   readonly profileSource?: ProfileBindingSource;
   readonly permissionMode?: import('@kiki/agent-profiles/agentProfile').AgentPermissionMode;
@@ -152,6 +153,7 @@ export type ProfileUpdateData = Partial<{
   profileName: string;
   thinkingLevel: string;
   thinkingEffortExplicit: boolean;
+  thinkingEffortUserSelected: boolean;
   thinkingEffortAdjusted: boolean;
   bindingAdvisories: readonly BindingAdvisory[];
   allowParentNotify: boolean;
@@ -182,6 +184,7 @@ export interface ProfileBindingSnapshot {
   readonly lockedModelAlias?: string;
   readonly lockedThinkingEffort?: string;
   readonly thinkingEffortExplicit?: boolean;
+  readonly thinkingEffortUserSelected?: boolean;
   readonly executionRestriction?: import('./executionRestriction').ExecutionRestriction;
   readonly allowParentNotify?: boolean;
   readonly execution?: import('@kiki/protocol').ExecutionBinding;
@@ -246,9 +249,15 @@ export interface ProfileModelContext {
   readonly compactionSoftContextSize: number | undefined;
 }
 
+export interface ProfileSetModelOptions {
+  readonly carryThinkingEffort?: boolean;
+}
+
 export interface ProfileSetModelResult {
   readonly model: string;
   readonly providerName?: string | undefined;
+  readonly thinkingAdjustedFrom?: string;
+  readonly thinking?: string;
 }
 
 export interface ProfileSetEffortResult {
@@ -259,6 +268,7 @@ export interface PreparedModelSwitchBinding {
   readonly model: string;
   readonly thinking: string;
   readonly config: import('./profileOps').ConfigUpdatePayload;
+  readonly thinkingAdjustedFrom?: string;
   readonly maxContextTokens: number | undefined;
   readonly reservedTokens: number | undefined;
   assertCurrent(): void;
@@ -325,8 +335,8 @@ export interface IAgentProfileService {
   resolveFile(path: string): Promise<ResolvedAgentProfile>;
   applyPersonaSettings(restoreDefaults?: boolean): Promise<void>;
   /** Runs the optional guard synchronously before committing a prepared model; throwing prevents the commit. */
-  setModel(model: string, assertCurrent?: () => void): Promise<ProfileSetModelResult>;
-  prepareModelSwitchBinding(model: string, thinking?: string | null): Promise<PreparedModelSwitchBinding>;
+  setModel(model: string, options?: ProfileSetModelOptions | (() => void)): Promise<ProfileSetModelResult>;
+  prepareModelSwitchBinding(model: string, thinking?: string | null, carryThinkingEffort?: boolean): Promise<PreparedModelSwitchBinding>;
   setEffort(level: string): ProfileSetEffortResult;
   setThinking(level: string): void;
   /** Drops a user effort pin and stores the profile or model default. An execution binding clears through that binding instead. */

@@ -4514,6 +4514,7 @@ export interface AgentStateSnapshot {
       readonly model: string;
       readonly mode: /* ModelSwitchMode — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ 'direct' | 'compact' | 'fresh';
       readonly thinking?: string | null;
+      readonly carryThinkingEffort?: boolean;
       readonly selectedFromModel?: string;
       readonly intent?: 'setting';
     };
@@ -4528,6 +4529,8 @@ export interface AgentStateSnapshot {
         readonly model: string;
         readonly thinking: string;
       };
+      readonly thinkingAdjustedFrom?: string;
+      readonly thinkingEffortUserSelected?: boolean;
       readonly windowEpoch?: number;
       readonly summaryGenerated?: boolean;
       readonly error?: {
@@ -4746,6 +4749,7 @@ export interface AgentStateSnapshot {
     readonly lockedModelAlias?: string;
     readonly lockedThinkingEffort?: string;
     readonly thinkingEffortExplicit?: boolean;
+    readonly thinkingEffortUserSelected?: boolean;
     readonly executionRestriction?: 'research-readonly';
     readonly allowParentNotify?: boolean;
     readonly execution?: {
@@ -6565,6 +6569,7 @@ export interface AgentStateSnapshot {
           readonly effectiveThinkingLevel?: 'off' | 'on' | (string & {});
           readonly thinkingEffortSource?: 'forced' | 'adjusted';
           readonly thinkingEffortExplicit?: boolean;
+          readonly thinkingEffortUserSelected?: boolean;
           readonly routeDetached?: boolean;
           readonly profileSource?: 'registered' | 'profile-file';
           readonly permissionMode?: 'manual' | 'auto' | 'review' | 'yolo';
@@ -8789,6 +8794,7 @@ export interface AgentStateSnapshot {
       readonly model: string;
       readonly mode: /* ModelSwitchMode — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ 'direct' | 'compact' | 'fresh';
       readonly thinking?: string | null;
+      readonly carryThinkingEffort?: boolean;
       readonly selectedFromModel?: string;
       readonly intent?: 'setting';
     };
@@ -8803,6 +8809,8 @@ export interface AgentStateSnapshot {
         readonly model: string;
         readonly thinking: string;
       };
+      readonly thinkingAdjustedFrom?: string;
+      readonly thinkingEffortUserSelected?: boolean;
       readonly windowEpoch?: number;
       readonly summaryGenerated?: boolean;
       readonly error?: {

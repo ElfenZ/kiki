@@ -397,7 +397,7 @@ it('enables running fullscreen composer send, model switch, and stop', async () 
   await act(async () => {
     dock.querySelector<HTMLButtonElement>('[role="option"][data-option-value="fixture/other"]')?.click();
   });
-  expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other');
+  expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other', { carryThinkingEffort: true });
   // Ordinary busy state is owned by the timeline tail and header; the composer
   // status line omits duplicate "Working" prose when the draft is empty.
   expect(dock.querySelector('[data-composer-working]')).toBeNull();
@@ -1498,7 +1498,7 @@ it.each(['completed', 'cancelled', 'failed'] as const)(
     await act(async () => {
       dock.querySelector<HTMLButtonElement>('[role="option"][data-option-value="fixture/other"]')?.click();
     });
-    expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other');
+    expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other', { carryThinkingEffort: true });
     // A closed child owns no running task, so the stop control stays unmounted.
     expect(dock.querySelector('[aria-label="Stop this turn"]')).toBeNull();
   },
@@ -1515,7 +1515,7 @@ it('toasts a failed model change and leaves the live model selected', async () =
     dock.querySelector<HTMLButtonElement>('[role="option"][data-option-value="fixture/other"]')?.click();
   });
   await settle();
-  expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other');
+  expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'fixture/other', { carryThinkingEffort: true });
   expect(harness.pushToast).toHaveBeenCalledWith({
     tone: 'error',
     text: translate('en', 'subagent.modelChangeFailed', { detail: 'agent restore failed' }),
@@ -3290,10 +3290,22 @@ it('useModelSwitchFlow handles confirm vs straight switch by rule, revision-guar
     expect.objectContaining({
       model: 'fixture/other',
       mode: 'fresh',
-      thinking: 'high',
+      thinking: undefined,
+      carryThinkingEffort: true,
       selectedFromModel: 'fixture/kiki-pro',
     }),
   );
+
+  vi.mocked(switchClient.switchAgentModel).mockResolvedValueOnce({
+    operationId: 'op-adjusted', agentId: 'main', state: 'completed', mode: 'fresh',
+    fromModel: 'fixture/kiki-pro', toModel: 'fixture/other',
+    binding: { model: 'fixture/other', thinking: 'low' }, thinkingAdjustedFrom: 'high', thinkingEffortUserSelected: false,
+  });
+  harness.pushToast.mockClear();
+  await act(async () => { await flow.open('fixture/other'); });
+  expect(harness.pushToast).toHaveBeenCalledWith({
+    tone: 'info', text: translate('en', 'modelSwitch.effortAdjustedToast', { from: 'high', to: 'low' }),
+  });
 
   // 3. Edit a pending switch with its revision
   await act(async () => { flow.noticeActions.edit?.('op-edit'); });
@@ -3457,13 +3469,13 @@ it('uses profile thinking default on main while subagent uses catalog default', 
     await childFlow.open('fixture/other');
   });
   expect(mainFlow.dialogEffort).toEqual({
-    efforts: ['low', 'medium', 'high'],
+    efforts: ['off', 'low', 'medium', 'high'],
     defaultEffort: 'high',
     effort: undefined,
     adjustedFrom: undefined,
   });
   expect(childFlow.dialogEffort).toEqual({
-    efforts: ['low', 'medium', 'high'],
+    efforts: ['off', 'low', 'medium', 'high'],
     defaultEffort: 'low',
     effort: undefined,
     adjustedFrom: undefined,

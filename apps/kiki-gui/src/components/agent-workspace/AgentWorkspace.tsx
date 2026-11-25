@@ -962,9 +962,10 @@ function ChildAgentWorkspace({
       const effortSourceSwitch = modelSwitches.dependency ?? modelSwitches.switches.findLast((entry) =>
         entry.receipt.state === 'completed' &&
         (resolveCatalogModel(models ?? [], entry.receipt.toModel)?.id ?? entry.receipt.toModel) === canonicalModel);
-      const carriedThinking = typeof effortSourceSwitch?.input.thinking === 'string' && effortSourceSwitch.input.thinking !== ''
-        ? effortSourceSwitch.input.thinking
-        : undefined;
+      const carriedThinking = effortSourceSwitch?.receipt.thinkingEffortUserSelected === true
+        ? effortSourceSwitch.receipt.binding?.thinking
+        : effortSourceSwitch?.receipt.thinkingEffortUserSelected !== false && typeof effortSourceSwitch?.input.thinking === 'string'
+          ? effortSourceSwitch.input.thinking : undefined;
       const resolvedMaxContextTokens = live.maxContextTokens === 0
         ? undefined
         : live.maxContextTokens
@@ -1527,7 +1528,12 @@ function ChildAgentWorkspace({
     // without history also have nothing to hand over, so use a plain binding change.
     if (externalExecutor || boundChildModel === undefined || (!isBranch && !hasConversationBlocks)) {
       try {
-        await client.setAgentModel(sessionId, agentId, model);
+        const result = externalExecutor
+          ? await client.setAgentModel(sessionId, agentId, model)
+          : await client.setAgentModel(sessionId, agentId, model, { carryThinkingEffort: true });
+        if (result?.thinkingAdjustedFrom !== undefined && result.thinking !== undefined) {
+          pushToast({ tone: 'info', text: t('modelSwitch.effortAdjustedToast', { from: result.thinkingAdjustedFrom, to: result.thinking }) });
+        }
         if (externalExecutor && headerBusy) setExternalBindingSetting(previous => ({ model, thinking: previous?.thinking ?? displayEffort }));
         await queryClient.invalidateQueries({
           queryKey: ['agentCapabilities', { session_id: sessionId, agent_id: agentId }],

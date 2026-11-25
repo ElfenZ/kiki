@@ -11,7 +11,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import {
+  catalogModelSupportsEffort,
   modelSwitchPreferencesToWire,
+  modelThinkingEffortsForDisplay,
   readModelSwitchPreferences,
   rememberModelSwitchChoice,
   resolveCatalogModel,
@@ -40,6 +42,8 @@ export interface ModelSwitchCatalogItem {
   readonly provider_id: string;
   readonly support_efforts?: readonly string[];
   readonly default_effort?: string;
+  readonly capabilities?: readonly string[];
+  readonly effective_capabilities?: readonly string[];
 }
 
 export interface ModelSwitchFlowClient {
@@ -77,6 +81,7 @@ export interface ModelSwitchSubmitChoice {
   readonly mode: ModelSwitchMode;
   readonly remember: boolean;
   readonly effort?: string;
+  readonly effortTouched?: boolean;
   readonly editingOperationId?: string;
   readonly editingRevision?: number;
 }
@@ -94,6 +99,7 @@ export interface UseModelSwitchFlowInput {
   readonly agentId: string;
   readonly catalogItems: readonly ModelSwitchCatalogItem[] | undefined;
   readonly currentModel: string | undefined;
+  readonly nativeExecution?: boolean;
   readonly carriedThinking: string | undefined;
   readonly switches: ModelSwitchesHandle;
   readonly rawConfigModelSwitch?: Parameters<typeof readModelSwitchPreferences>[0];
@@ -119,6 +125,7 @@ export function useModelSwitchFlow({
   agentId,
   catalogItems,
   currentModel,
+  nativeExecution = true,
   carriedThinking,
   switches: modelSwitches,
   rawConfigModelSwitch,
@@ -130,6 +137,19 @@ export function useModelSwitchFlow({
   const queryClient = useQueryClient();
   const { record } = useModelPickerMemory(useOptionalConnection());
   const pendingRecent = useRef(new Map<string, typeof record>());
+  const pendingAdjustment = useRef(new Set<string>());
+  const notifyAdjustment = useCallback((receipt: ModelSwitchReceipt) => {
+    if (receipt.state !== 'completed' || receipt.thinkingAdjustedFrom === undefined || receipt.binding === undefined) return;
+    pushToast({ tone: 'info', text: t('modelSwitch.effortAdjustedToast', {
+      from: receipt.thinkingAdjustedFrom, to: receipt.binding.thinking,
+    }) });
+  }, [t]);
+  useEffect(() => {
+    for (const { receipt } of modelSwitches.switches) {
+      if (receipt.state === 'pending' || receipt.state === 'preparing') continue;
+      if (pendingAdjustment.current.delete(receipt.operationId)) notifyAdjustment(receipt);
+    }
+  }, [modelSwitches.switches, notifyAdjustment]);
   useEffect(() => {
     for (const { receipt } of modelSwitches.switches) {
       const remember = pendingRecent.current.get(receipt.operationId);
@@ -178,10 +198,14 @@ export function useModelSwitchFlow({
       if (targetCatalog === undefined) {
         return { efforts: undefined, defaultEffort: undefined, effort: carried, adjustedFrom: undefined };
       }
-      const targetEfforts = targetCatalog.support_efforts ?? [];
-      const profileDefault = profileDefaultEffort?.(toModel);
-      const defaultEffort = resolveSelectedEffort(targetEfforts, profileDefault, targetCatalog.default_effort);
-      const resolved = resolveSwitchEffort({ targetEfforts, carried, targetDefault: defaultEffort });
+      const declaredEfforts = targetCatalog.support_efforts ?? [];
+      const supportsOff = nativeExecution && catalogModelSupportsEffort(targetCatalog, 'off');
+      const namedEfforts = nativeExecution && !supportsOff ? declaredEfforts.filter((effort) => effort !== 'off') : declaredEfforts;
+      const targetEfforts = nativeExecution ? modelThinkingEffortsForDisplay(namedEfforts, supportsOff) : namedEfforts;
+      const defaultEffort = resolveSelectedEffort(namedEfforts, profileDefaultEffort?.(toModel), targetCatalog.default_effort);
+      const resolved = carried === 'off' && supportsOff
+        ? { effort: carried, adjustedFrom: undefined }
+        : resolveSwitchEffort({ targetEfforts: namedEfforts, carried, targetDefault: defaultEffort });
       return {
         efforts: targetEfforts,
         defaultEffort,
@@ -189,7 +213,7 @@ export function useModelSwitchFlow({
         adjustedFrom: resolved.adjustedFrom,
       };
     },
-    [catalogItems, profileDefaultEffort],
+    [catalogItems, nativeExecution, profileDefaultEffort],
   );
 
   const dialogEffort = useMemo<ModelSwitchDialogEffort | undefined>(() => {
@@ -198,10 +222,8 @@ export function useModelSwitchFlow({
       const entry = modelSwitches.switches.find(
         (candidate) => candidate.input.operationId === dialog.editingOperationId,
       );
-      const editedThinking =
-        typeof entry?.input.thinking === 'string' && entry.input.thinking !== ''
-          ? entry.input.thinking
-          : undefined;
+      const editedThinking = entry?.input.carryThinkingEffort === true ? carriedThinking
+        : typeof entry?.input.thinking === 'string' ? entry.input.thinking : undefined;
       return resolveTargetSwitchEffort(dialog.toModel, editedThinking);
     }
     return resolveTargetSwitchEffort(dialog.toModel, carriedThinking);
@@ -214,13 +236,8 @@ export function useModelSwitchFlow({
         if (choice.editingOperationId !== undefined) {
           const existing = modelSwitches.switches.find(
             (entry) => entry.input.operationId === choice.editingOperationId,
-          )?.input.thinking;
-          const nextThinking =
-            choice.effort !== undefined
-              ? choice.effort
-              : existing !== undefined && existing !== null
-                ? null
-                : existing;
+          )?.input;
+          const nextThinking = choice.effortTouched === false ? existing?.thinking : choice.effort ?? null;
           const receipt = await client.updateAgentModelSwitch(
             sessionId,
             agentId,
@@ -229,6 +246,7 @@ export function useModelSwitchFlow({
               model: choice.toModel,
               mode: choice.mode,
               thinking: nextThinking,
+              ...(choice.effortTouched === false && existing?.carryThinkingEffort === true ? { carryThinkingEffort: true } : {}),
               selectedFromModel: choice.fromModel,
             },
             choice.editingRevision,
@@ -237,22 +255,24 @@ export function useModelSwitchFlow({
             throw new Error(receipt.error?.message ?? t('modelSwitch.listFailed'));
           }
         } else {
-          const nextThinking =
-            choice.effort !== undefined
-              ? choice.effort
-              : choice.toModel === choice.fromModel && carriedThinking !== undefined
-                ? null
-                : undefined;
+          const automaticCarry = nativeExecution && choice.fromModel !== choice.toModel && choice.effortTouched === false;
+          const nextThinking = nativeExecution && choice.effortTouched === false ? undefined
+            : choice.effortTouched === true ? choice.effort ?? null : choice.effort;
           const receipt = await client.switchAgentModel(sessionId, agentId, {
             operationId: randomUuid(),
             model: choice.toModel,
             mode: choice.mode,
             thinking: nextThinking,
+            ...(automaticCarry ? { carryThinkingEffort: true } : {}),
             selectedFromModel: choice.fromModel,
             intent: choice.mode === 'direct' ? 'setting' : undefined,
           });
           if (receipt.state === 'failed') {
             throw new Error(receipt.error?.message ?? t('modelSwitch.listFailed'));
+          }
+          if (automaticCarry) {
+            if (receipt.state === 'pending' || receipt.state === 'preparing') pendingAdjustment.current.add(receipt.operationId);
+            else notifyAdjustment(receipt);
           }
           if (choice.fromModel !== choice.toModel && catalogItems?.some((item) => item.id === choice.toModel)) {
             if (receipt.state === 'completed') record(receipt.binding?.model ?? receipt.toModel);
@@ -297,7 +317,7 @@ export function useModelSwitchFlow({
         });
       }
     },
-    [agentId, carriedThinking, catalogItems, client, modelSwitchPrefs, modelSwitches, queryClient, record, sessionId, setDialog, t],
+    [agentId, catalogItems, client, modelSwitchPrefs, modelSwitches, nativeExecution, notifyAdjustment, queryClient, record, sessionId, setDialog, t],
   );
 
   const open = useCallback(
@@ -315,7 +335,7 @@ export function useModelSwitchFlow({
         return;
       }
       const { effort } = resolveTargetSwitchEffort(toModel, carriedThinking);
-      await submit({ fromModel, toModel, mode: resolved.mode, remember: false, effort });
+      await submit({ fromModel, toModel, mode: resolved.mode, remember: false, effort, effortTouched: false });
     },
     [carriedThinking, currentModel, modelSwitchPrefs, resolveTargetSwitchEffort, setDialog, submit],
   );

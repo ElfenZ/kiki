@@ -804,6 +804,64 @@ describe('AgentProfileService.bind', () => {
     expect(service.data().endpoint).toEqual(frozen.endpoint);
   });
 
+  it.each(['low', 'off'] as const)('carries the user-selected %s after reopening and still honors an explicit clear', async (effort) => {
+    const persistence = new InMemoryWireRecordPersistence();
+    const build = () => createTestAgent({ ...nativeResumeOptions(), persistence, autoConfigure: false },
+      hostEnvironmentServices(homeDir, hostPathClass), sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(resumeProfile())));
+    ctx = build();
+    const profile = ctx.get(IAgentProfileService);
+    await profile.bind({ profile: 'resume-profile' });
+    profile.setThinking(effort);
+    await ctx.get(IWireService).flush();
+    const projected = await readPersistedAgentProfileSnapshot({
+      storage: { pathFor: () => undefined, read: async () => undefined, size: async () => persistence.records.length, mtime: async () => 1 } as unknown as IFileSystemStorageService,
+      appendLog: { read: async function* () { yield* persistence.records; } } as unknown as IAppendLogStore,
+    }, 'test-workspace', 'test-session', 'main', undefined);
+    expect(projected).toMatchObject({ thinkingLevel: effort, thinkingEffortUserSelected: true });
+    await ctx.dispose();
+    ctx = build();
+    await ctx.restorePersisted();
+    const restored = ctx.get(IAgentProfileService);
+    expect(restored.data()).toMatchObject({ thinkingLevel: effort, thinkingEffortUserSelected: true });
+    await expect(restored.setModel(RESUME_NEW_MODEL, { carryThinkingEffort: true })).resolves.toMatchObject({ thinking: effort });
+    await ctx.get(ISessionMetadata).registerAgent('main', { type: 'main' });
+    const cleared = await ctx.get(IAgentModelSwitchService).execute({ operationId: 'clear-effort', model: RESUME_NEW_MODEL, mode: 'direct', thinking: null });
+    expect(cleared, JSON.stringify(cleared.error)).toMatchObject({ state: 'completed', binding: { thinking: 'high' }, thinkingEffortUserSelected: false });
+    await expect(restored.setModel(RESUME_OLD_MODEL)).resolves.toMatchObject({ model: RESUME_OLD_MODEL });
+    expect(restored.data().thinkingEffortUserSelected).toBe(false);
+  });
+
+  it.each(['model', 'profile'] as const)('falls back without pinning an effort denied by the target %s', async (restriction) => {
+    const { initialConfig } = nativeResumeOptions();
+    if (restriction === 'model') initialConfig.models[RESUME_NEW_MODEL]!.supportEfforts = ['high'];
+    const target = resumeProfile({ modelProfiles: [{ alias: RESUME_NEW_MODEL, ...(restriction === 'profile' ? { allowedEfforts: ['high'] } : {}) }] });
+    ctx = createTestAgent({ initialConfig }, hostEnvironmentServices(homeDir, hostPathClass),
+      sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(target)));
+    const profile = ctx.get(IAgentProfileService);
+    await profile.bind({ profile: target.name });
+    profile.setThinking('low');
+    await ctx.get(ISessionMetadata).registerAgent('main', { type: 'main' });
+    const receipt = await ctx.get(IAgentModelSwitchService).execute({ operationId: 'fallback-effort', model: RESUME_NEW_MODEL,
+      mode: 'direct', carryThinkingEffort: true });
+    expect(receipt, JSON.stringify(receipt.error)).toMatchObject({ state: 'completed', binding: { thinking: 'high' }, thinkingAdjustedFrom: 'low', thinkingEffortUserSelected: false });
+    expect(profile.data()).toMatchObject({ thinkingLevel: 'high', thinkingEffortUserSelected: false });
+  });
+
+  it('does not pin an inherited effort when switching to a different model default', async () => {
+    const { initialConfig } = nativeResumeOptions();
+    initialConfig.models[RESUME_NEW_MODEL]!.defaultEffort = 'low';
+    ctx = createTestAgent({ initialConfig }, hostEnvironmentServices(homeDir, hostPathClass),
+      sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(resumeProfile())));
+    const profile = ctx.get(IAgentProfileService);
+    await profile.bind({ profile: 'resume-profile' });
+    expect(profile.data()).toMatchObject({ thinkingLevel: 'high', thinkingEffortUserSelected: false });
+    await ctx.get(ISessionMetadata).registerAgent('main', { type: 'main' });
+    const receipt = await ctx.get(IAgentModelSwitchService).execute({ operationId: 'inherit-effort', model: RESUME_NEW_MODEL,
+      mode: 'direct', carryThinkingEffort: true });
+    expect(receipt, JSON.stringify(receipt.error)).toMatchObject({ state: 'completed', binding: { thinking: 'low' }, thinkingEffortUserSelected: false });
+    expect(receipt.thinkingAdjustedFrom).toBeUndefined();
+  });
+
   it('drops an explicit native effort and returns the model default when no execution is bound', async () => {
     ctx = createTestAgent(nativeResumeOptions(), hostEnvironmentServices(homeDir, hostPathClass),
       sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(resumeProfile())));

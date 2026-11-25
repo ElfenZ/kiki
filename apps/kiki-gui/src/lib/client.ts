@@ -1337,8 +1337,8 @@ export class KikiClient {
   }
 
   /** Rebind a live agent's model (agent-scoped profile call). */
-  setAgentModel(sessionId: string, agentId: string, model: string) {
-    return this.run(this.klient.session(sessionId).agent(agentId).setModel(model));
+  setAgentModel(sessionId: string, agentId: string, model: string, options?: Parameters<AgentFacade['setModel']>[1]) {
+    return this.run(this.klient.session(sessionId).agent(agentId).setModel(model, options));
   }
 
   /** Rebind a live agent's thinking effort (agent-scoped profile call). */

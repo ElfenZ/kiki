@@ -171,6 +171,7 @@ interface AgentModelSwitchPayload {
     model: string;
     mode: 'direct' | 'compact' | 'fresh';
     thinking?: string;
+    carryThinkingEffort?: boolean;
     selectedFromModel?: string;
     intent?: 'setting';
   };
@@ -179,6 +180,7 @@ interface AgentModelSwitchPayload {
   toModel: string;
   mode: 'direct' | 'compact' | 'fresh';
   thinking: string;
+  thinkingAdjustedFrom?: string;
   /** ConfigUpdatePayload */
   config: z.infer<typeof configUpdateSchema>;
   contextRevision: number;
@@ -255,6 +257,7 @@ interface ConfigUpdatePayload {
   /** ThinkingEffort */
   thinkingLevel?: 'off' | 'on' | (string & {});
   thinkingEffortExplicit?: boolean;
+  thinkingEffortUserSelected?: boolean;
   thinkingEffortAdjusted?: boolean;
   bindingAdvisories?: BindingAdvisory[];
   allowParentNotify?: boolean;
@@ -956,6 +959,7 @@ interface ProfileBindPayload {
   lockedModelAlias?: string;
   lockedThinkingEffort?: string;
   thinkingEffortExplicit?: boolean;
+  thinkingEffortUserSelected?: boolean;
   executionRestriction?: 'research-readonly';
   allowParentNotify?: boolean;
   executorId?: string;
@@ -1193,6 +1197,7 @@ interface PromptModelSwitchQueuedPayload {
       model: string;
       mode: 'direct' | 'compact' | 'fresh';
       thinking?: string | null;
+      carryThinkingEffort?: boolean;
       selectedFromModel?: string;
       intent?: 'setting';
     };
@@ -1207,6 +1212,8 @@ interface PromptModelSwitchQueuedPayload {
         model: string;
         thinking: string;
       };
+      thinkingAdjustedFrom?: string;
+      thinkingEffortUserSelected?: boolean;
       windowEpoch?: number;
       summaryGenerated?: boolean;
       error?: {
@@ -1243,6 +1250,8 @@ interface PromptModelSwitchStatusPayload {
       model: string;
       thinking: string;
     };
+    thinkingAdjustedFrom?: string;
+    thinkingEffortUserSelected?: boolean;
     windowEpoch?: number;
     summaryGenerated?: boolean;
     error?: {

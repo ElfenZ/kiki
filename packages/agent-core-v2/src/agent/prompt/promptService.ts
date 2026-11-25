@@ -1052,7 +1052,7 @@ export class AgentPromptService implements IAgentPromptService {
       }
       const existing = this.states.get(modelSwitchQueueKey).get(input.operationId);
       if (existing !== undefined) {
-        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.intent !== input.intent) {
+        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.carryThinkingEffort !== input.carryThinkingEffort || existing.input.intent !== input.intent) {
           throw new Error2(ErrorCodes.REQUEST_INVALID, 'This operationId already belongs to another model switch.');
         }
         await this.wire.flush();

@@ -23,7 +23,7 @@ import {
   promptPayloadSchema,
 } from '../src/contract/agent/schemas.js';
 import { agentEvents } from '../src/contract/agent/events.js';
-import { agentGoalContract, agentPromptContract, agentSkillContract } from '../src/contract/agent/services.js';
+import { agentGoalContract, agentProfileContract, agentPromptContract, agentSkillContract } from '../src/contract/agent/services.js';
 import { sessionCommandContract } from '../src/contract/session/commands.js';
 import { agentCollaborationMessagingContract } from '../src/contract/session/agentMessage.js';
 import {
@@ -45,6 +45,24 @@ import { sessionViewSubscribeInputSchema, sessionViewTranscriptPageInputSchema, 
 import { sessionActivityStateSchema } from '../src/contract/session/activity.js';
 import { globalEvents } from '../src/contract/global/events.js';
 import { threadSummarySchema } from '../src/contract/global/threads.js';
+
+describe('model selection contracts', () => {
+  it('accepts the legacy model-only call and a separate, explicitly named carry option', () => {
+    expect(agentProfileContract.setModel.input.parse(['fixture/model'])).toEqual(['fixture/model']);
+    expect(agentProfileContract.setModel.input.parse(['fixture/model', { carryThinkingEffort: true }])).toEqual([
+      'fixture/model', { carryThinkingEffort: true },
+    ]);
+    expect(agentProfileContract.setModel.input.safeParse(['fixture/model', { preserveThinking: true }]).success).toBe(false);
+  });
+
+  it('does not read the provider message preserveThinking setting as switch intent', () => {
+    const input = { operationId: 'op-fixture', model: 'fixture/model', mode: 'direct' } as const;
+    expect(agentPromptContract.switchModel.input.parse([{ ...input, preserveThinking: true }])).toEqual([input]);
+    expect(agentPromptContract.switchModel.input.parse([{ ...input, carryThinkingEffort: true }])).toEqual([
+      { ...input, carryThinkingEffort: true },
+    ]);
+  });
+});
 
 describe('cleanup pending contracts', () => {
   it('retains structured cleanup on status, tasks, global events and thread summaries', () => {

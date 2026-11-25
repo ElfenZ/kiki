@@ -29,6 +29,7 @@ export interface ModelSwitchInput {
   readonly model: string;
   readonly mode: ModelSwitchMode;
   readonly thinking?: string | null;
+  readonly carryThinkingEffort?: boolean;
   readonly selectedFromModel?: string;
   readonly intent?: 'setting';
 }
@@ -41,6 +42,8 @@ export interface ModelSwitchReceipt {
   readonly toModel: string;
   readonly mode: ModelSwitchMode;
   readonly binding?: { readonly model: string; readonly thinking: string };
+  readonly thinkingAdjustedFrom?: string;
+  readonly thinkingEffortUserSelected?: boolean;
   readonly windowEpoch?: number;
   readonly summaryGenerated?: boolean;
   readonly error?: { readonly code: string; readonly message: string };

@@ -4,12 +4,13 @@ export const modelSwitchModeSchema = /* @__PURE__ */ z.enum(['direct', 'compact'
 export type ModelSwitchMode = z.infer<typeof modelSwitchModeSchema>;
 export const modelSwitchInputSchema = /* @__PURE__ */ z.object({
   operationId: z.string().min(1), model: z.string().min(1), mode: modelSwitchModeSchema,
-  thinking: z.string().nullable().optional(), selectedFromModel: z.string().optional(), intent: z.literal('setting').optional(),
+  thinking: z.string().nullable().optional(), carryThinkingEffort: z.boolean().optional(), selectedFromModel: z.string().optional(), intent: z.literal('setting').optional(),
 });
 export const modelSwitchReceiptSchema = /* @__PURE__ */ z.object({
   operationId: z.string(), agentId: z.string(), state: z.enum(['pending', 'preparing', 'completed', 'failed', 'cancelled']),
   fromModel: z.string(), toModel: z.string(), mode: modelSwitchModeSchema,
   binding: z.object({ model: z.string(), thinking: z.string() }).optional(),
+  thinkingAdjustedFrom: z.string().optional(), thinkingEffortUserSelected: z.boolean().optional(),
   windowEpoch: z.number().int().nonnegative().optional(), summaryGenerated: z.boolean().optional(),
   error: z.object({ code: z.string(), message: z.string() }).optional(),
 });

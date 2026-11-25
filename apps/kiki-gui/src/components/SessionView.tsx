@@ -2840,7 +2840,8 @@ export function SessionView({
       const effortSource = switches.dependency ?? switches.switches.findLast((entry) =>
         entry.receipt.state === 'completed' && canonical(entry.receipt.toModel) === resolvedBoundModelId);
       const switchEffort = activeManualEffort ?? (effortSource !== undefined
-        ? effortSource.input.thinking
+        ? effortSource.receipt.thinkingEffortUserSelected === true ? effortSource.receipt.binding?.thinking
+          : effortSource.receipt.thinkingEffortUserSelected === false ? undefined : effortSource.input.thinking
         : live.session?.agent_config.execution?.sources['thinking'] === 'session'
           ? activeBoundExecution.overrides?.thinking
           : undefined);

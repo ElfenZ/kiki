@@ -629,6 +629,8 @@ export class AgentLifecycleService extends Disposable implements IAgentLifecycle
           message: `Persisted profile "${opts.restoreBinding.profileName ?? opts.restoreBinding.routeId ?? ''}" is unavailable; restored with the default profile instead.`,
         }));
       }
+      const userSelected = opts.restoreBinding.thinkingEffortUserSelected ?? false;
+      if (profile.data().thinkingEffortUserSelected !== userSelected) profile.update({ thinkingEffortUserSelected: userSelected });
     } else if (
       opts.restoreBinding !== undefined &&
       handle.id === 'main' &&

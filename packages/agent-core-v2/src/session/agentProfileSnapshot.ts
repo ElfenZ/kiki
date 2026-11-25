@@ -35,7 +35,7 @@ type PersistedProfileFields = Pick<ProfileModelState,
   'driver' | 'personaId' | 'personaRevision' | 'personaOverrides' | 'persona' | 'roomPrompt' |
   'endpoint' | 'execution' | 'modelAlias' | 'profileName' | 'profileDefinitionId' | 'routeId' |
   'lockedModelAlias' | 'lockedThinkingEffort' | 'executionRestriction' |
-  'allowParentNotify' | 'executorId' | 'executorProtocol' | 'thinkingLevel' | 'thinkingEffortExplicit' | 'thinkingEffortAdjusted' |
+  'allowParentNotify' | 'executorId' | 'executorProtocol' | 'thinkingLevel' | 'thinkingEffortExplicit' | 'thinkingEffortUserSelected' | 'thinkingEffortAdjusted' |
   'bindingAdvisories' | 'serviceTier' | 'toolAllowPolicies' | 'disallowedTools' | 'disabledToolGroups' |
   'canSpawnSubagents' | 'allowedSubagents' | 'preferredSubagents' | 'denySubagents' | 'subagentLeases' |
   'spawnPolicy' | 'appliedLease' | 'boundProfile' | 'toolOverride' | 'memoryReadContext'>;
@@ -337,6 +337,7 @@ async function scanPersistedAgentProfileSnapshot(
     executorProtocol: state.executorProtocol,
     thinkingLevel: state.thinkingLevel,
     thinkingEffortExplicit: state.thinkingEffortExplicit,
+    thinkingEffortUserSelected: state.thinkingEffortUserSelected,
     thinkingEffortAdjusted: state.thinkingEffortAdjusted,
     bindingAdvisories: state.bindingAdvisories,
     serviceTier: state.serviceTier,
@@ -512,6 +513,7 @@ export function resolvePersistedAgentCreateOptions(
       modelAlias: snapshot.modelAlias,
       thinkingEffort: snapshot.thinkingLevel,
       thinkingEffortExplicit: snapshot.thinkingEffortExplicit,
+      thinkingEffortUserSelected: snapshot.thinkingEffortUserSelected,
       executorId: snapshot.executorId,
       executorProtocol: snapshot.executorProtocol,
     },

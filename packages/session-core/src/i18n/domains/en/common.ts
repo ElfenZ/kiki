@@ -478,6 +478,7 @@ export const commonEn = {
   'modelSwitch.dialog.settings': 'Switch settings',
   'modelSwitch.dialog.title': 'Switch to {model}',
   'modelSwitch.dialog.titleSameModel': 'Continue with a new context',
+  'modelSwitch.effortAdjustedToast': 'The new binding does not support {from}; thinking effort changed to {to}.',
   'modelSwitch.listFailed': 'Queued model switches could not be loaded',
   'modelSwitch.menuFreshContext': 'Continue with a new context…',
   'modelSwitch.modeName.compact': 'Summarize first',

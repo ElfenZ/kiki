@@ -20,6 +20,8 @@ export const modelSwitchCompletionsKey = defineState('modelSwitch.completions', 
     s.set(e.operationId, { input: e.input, receipt: {
       operationId: e.operationId, agentId: e.agentId, state: 'completed', fromModel: e.fromModel,
       toModel: e.toModel, mode: e.mode, binding: { model: e.toModel, thinking: e.thinking },
+      ...(e.thinkingAdjustedFrom === undefined ? {} : { thinkingAdjustedFrom: e.thinkingAdjustedFrom }),
+      ...(e.config.thinkingEffortUserSelected === undefined ? {} : { thinkingEffortUserSelected: e.config.thinkingEffortUserSelected }),
       windowEpoch: e.newEpoch, summaryGenerated: e.summaryGenerated,
     } });
   });

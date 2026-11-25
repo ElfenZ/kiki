@@ -43,6 +43,7 @@ export interface ProfileModelState {
   readonly lockedModelAlias?: string;
   readonly lockedThinkingEffort?: string;
   readonly thinkingEffortExplicit?: boolean;
+  readonly thinkingEffortUserSelected?: boolean;
   readonly executionRestriction?: import('./executionRestriction').ExecutionRestriction;
   readonly allowParentNotify?: boolean;
   readonly execution?: ExecutionBinding;
@@ -104,6 +105,7 @@ const profileBindSchema = z.object({
   lockedModelAlias: z.string().optional(),
   lockedThinkingEffort: z.string().optional(),
   thinkingEffortExplicit: z.boolean().optional(),
+  thinkingEffortUserSelected: z.boolean().optional(),
   executionRestriction: z.literal('research-readonly').optional(),
   allowParentNotify: z.boolean().optional(),
   executorId: z.string().optional(),
@@ -165,6 +167,7 @@ const configUpdateSchema = z.object({
   thinkingEffort: z.custom<ThinkingEffort>().optional(),
   thinkingLevel: z.custom<ThinkingEffort>().optional(),
   thinkingEffortExplicit: z.boolean().optional(),
+  thinkingEffortUserSelected: z.boolean().optional(),
   thinkingEffortAdjusted: z.boolean().optional(),
   bindingAdvisories: z.array(z.custom<BindingAdvisory>()).readonly().optional(),
   allowParentNotify: z.boolean().optional(),
@@ -259,6 +262,7 @@ export const profileKey = defineState(
     lockedModelAlias: e.lockedModelAlias,
     lockedThinkingEffort: e.lockedThinkingEffort,
     thinkingEffortExplicit: e.thinkingEffortExplicit,
+    thinkingEffortUserSelected: e.thinkingEffortUserSelected,
     executionRestriction: s.executionRestriction ?? e.executionRestriction,
     allowParentNotify: e.allowParentNotify ?? s.allowParentNotify,
     executorId: e.executorId,
@@ -308,7 +312,12 @@ export const profileKey = defineState(
       disallowedTools: castDraft(e.disallowedTools), toolAllowPolicies: castDraft(e.toolAllowPolicies),
       disabledToolGroups: castDraft(e.disabledToolGroups) };
   })
-  .on(AgentModelSwitch, (s, e) => applyConfigUpdate(s, e.config));
+  .on(AgentModelSwitch, (s, e) => {
+    applyConfigUpdate(s, e.config);
+    if (e.config.thinkingEffortUserSelected !== undefined) return;
+    if (typeof e.input.thinking === 'string') s.thinkingEffortUserSelected = true;
+    else if (e.input.thinking === null || e.fromModel !== e.toModel) s.thinkingEffortUserSelected = false;
+  });
 
 function applyConfigUpdate(s: import('immer').Draft<ProfileModelState>, e: ConfigUpdatePayload): void {
     if (e.execution !== undefined) s.execution = castDraft(e.execution);
@@ -336,6 +345,7 @@ function applyConfigUpdate(s: import('immer').Draft<ProfileModelState>, e: Confi
     if (thinkingLevel !== undefined && thinkingLevel !== s.thinkingLevel) {
       s.thinkingLevel = thinkingLevel;
     }
+    if (e.thinkingEffortUserSelected !== undefined) s.thinkingEffortUserSelected = e.thinkingEffortUserSelected;
     if (e.thinkingEffortExplicit !== undefined) {
       s.thinkingEffortExplicit = e.thinkingEffortExplicit;
     }
