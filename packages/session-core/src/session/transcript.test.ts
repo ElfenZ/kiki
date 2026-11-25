@@ -8747,6 +8747,13 @@ describe('compaction summary, error details, and bounded content sources', () =>
                 detail: { code: 'ECONNRESET', endpoint: 'https://example.test/v1' },
               },
               {
+                kind: 'notice',
+                frameId: 'f-unreadable-detail',
+                level: 'error',
+                message: 'A diagnostic detail could not be read',
+                detail: { get errorDetails() { throw new Error('unreadable detail'); } },
+              },
+              {
                 kind: 'text',
                 frameId: 'f-sys',
                 role: 'user',
@@ -8786,6 +8793,9 @@ describe('compaction summary, error details, and bounded content sources', () =>
       text: 'Provider relay disconnected',
     });
     expect(frameNotice?.kind === 'notice' ? frameNotice.errorDetails : undefined).toContain('ECONNRESET');
+    expect(projected.blocks.find((block) => block.id === 'agent-frame-f-unreadable-detail')).toMatchObject({
+      kind: 'notice', tone: 'danger', text: 'A diagnostic detail could not be read', errorDetails: undefined,
+    });
 
     expect(projected.turnTail).toMatchObject({
       turnId: 't-fail',

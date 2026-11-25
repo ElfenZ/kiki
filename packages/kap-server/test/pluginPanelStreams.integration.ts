@@ -199,6 +199,34 @@ describe('plugin panel binary WebSocket', () => {
     await expect(connect('screen', peer.peerToken)).rejects.toThrow('401');
   });
 
+  it('notifies the full admission snapshot when one observer mutates it and throws', async () => {
+    const { code } = await server.admission.createPairCode({ allowBridge: false });
+    const peer = await server.admission.claimPair(code, { homeId: '22222222-2222-4222-8222-222222222222', hostId: 'observer-fixture', protocol: 1 }, 'Observer fixture', false);
+    const calls: string[] = [];
+    let added: { dispose(): void } | undefined;
+    const first = server.admission.onDidChange(() => {
+      calls.push('first');
+      unchanged.dispose();
+      added ??= server.admission.onDidChange(() => { calls.push('added'); });
+      throw new Error('observer failed');
+    });
+    const unchanged = server.admission.onDidChange(async () => {
+      calls.push('removed');
+      throw new Error('async observer failed');
+    });
+    try {
+      await server.admission.setBridgeOperations(peer.grantId, ['read']);
+      expect(calls).toEqual(['first', 'removed']);
+      await server.admission.setBridgeOperations(peer.grantId, ['read']);
+      expect(calls).toEqual(['first', 'removed', 'first', 'added']);
+    } finally {
+      first.dispose();
+      unchanged.dispose();
+      added?.dispose();
+      await server.admission.revoke(peer.grantId);
+    }
+  });
+
   it('admits browser cookies and closes the stream when the browser logs out', async () => {
     const base = `http://127.0.0.1:${server.port}`;
     const owner = async (path: string, method: string, body: unknown) => {

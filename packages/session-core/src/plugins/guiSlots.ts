@@ -313,10 +313,11 @@ function keyValueText(value: object): string | undefined {
     let formattedValue: string;
     if (typeof entryValue === 'string') formattedValue = compactString(entryValue);
     else if (entryValue === undefined) formattedValue = 'undefined';
-    else if (entryValue === null || typeof entryValue === 'number' || typeof entryValue === 'boolean') {
+    else if (entryValue === null || typeof entryValue === 'number' || typeof entryValue === 'boolean' ||
+      typeof entryValue === 'bigint' || typeof entryValue === 'symbol') {
       formattedValue = String(entryValue);
     } else {
-      formattedValue = stringifyValue(entryValue) ?? String(entryValue);
+      formattedValue = stringifyValue(entryValue) ?? '[object Object]';
     }
     return `${key}: ${formattedValue}`;
   });

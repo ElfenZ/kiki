@@ -827,11 +827,9 @@ function noticeFrameErrorDetails(detail: unknown): string | undefined {
   if (detail === undefined || detail === null) return undefined;
   if (typeof detail === 'string') return detail.trim() === '' ? undefined : detail;
   if (typeof detail === 'object') {
-    const record = detail as Record<string, unknown>;
-    if (typeof record['errorDetails'] === 'string' && record['errorDetails'].trim() !== '') {
-      return record['errorDetails'];
-    }
     try {
+      const readable = (detail as Record<string, unknown>)['errorDetails'];
+      if (typeof readable === 'string' && readable.trim() !== '') return readable;
       const json = JSON.stringify(detail, null, 2);
       return json === undefined || json === '{}' || json === '[]' ? undefined : json;
     } catch {

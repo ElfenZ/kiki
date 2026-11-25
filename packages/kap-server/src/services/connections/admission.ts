@@ -73,7 +73,8 @@ export class ConnectionAdmission {
       reason: change.reason ?? (change.kind === 'revoked' ? 'deleted' : 'updated'),
       grantId: change.grantId ?? this.pendingChange?.grantId,
     };
-    await Promise.allSettled([...this.changeListeners].map((listener) => Promise.resolve(listener(change))));
+    const listeners = [...this.changeListeners];
+    await Promise.allSettled(listeners.map(async (listener) => listener(change)));
   }
   constructor(homeDir: string, readonly identity: ConnectionIdentity, readonly unavailableReason?: 'dangerous_auth_bypass') { this.path = join(homeDir, 'server', 'inbound-connections.json'); }
   private requireEnabled(): void {

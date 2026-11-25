@@ -249,6 +249,15 @@ describe('plugin GUI slot selectors', () => {
 }`);
     expect(formatPluginToolFieldValue([1, 'two'])).toBe('[1,"two"]');
   });
+
+  it('formats non-JSON key-value details without invoking custom string conversion', () => {
+    const detail = {
+      toJSON() { throw new Error('cannot encode'); },
+      toString() { throw new Error('do not coerce'); },
+    };
+    expect(formatPluginToolFieldValue({ token: 7n, symbol: Symbol('fixture'), detail }, 'key-value'))
+      .toBe('token: 7, symbol: Symbol(fixture), detail: [object Object]');
+  });
 });
 
 describe('plugin slash command integration', () => {
@@ -334,6 +343,25 @@ describe('plugin prompt insertion bus', () => {
     disposeDraft();
     disposeSession();
     expect(requestPluginPromptInsert(undefined, { text: 'after unsubscribe' })).toBe(false);
+  });
+
+  it('keeps the current prompt listener snapshot when other listeners are removed and added', () => {
+    const calls: string[] = [];
+    let removeAdded: (() => void) | undefined;
+    const target = 'listener-snapshot';
+    const removeFirst = subscribePluginPromptInserts(target, () => {
+      calls.push('first');
+      removeSecond();
+      removeAdded ??= subscribePluginPromptInserts(target, () => { calls.push('added'); return true; });
+      return false;
+    });
+    const removeSecond = subscribePluginPromptInserts(target, () => { calls.push('second'); return true; });
+    try {
+      expect(requestPluginPromptInsert(target, { text: 'first dispatch' })).toBe(true);
+      expect(calls).toEqual(['first', 'second']);
+      expect(requestPluginPromptInsert(target, { text: 'next dispatch' })).toBe(true);
+      expect(calls).toEqual(['first', 'second', 'first', 'added']);
+    } finally { removeFirst(); removeSecond(); removeAdded?.(); }
   });
 
   it('interpolates repeated arguments and appends non-empty arguments when no placeholder exists', () => {
