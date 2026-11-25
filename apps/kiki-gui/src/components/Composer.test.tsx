@@ -2005,6 +2005,102 @@ describe('Composer goal mode', () => {
 });
 
 describe('Composer model chip', () => {
+  it('checks the model the session runs instead of a stale execution override', async () => {
+    localStorage.removeItem('kiki.modelPicker');
+    const items = [
+      { id: 'router-a/default', remote_id: 'default', provider_id: 'router-a', display_name: 'Default display', max_context_size: 128000 },
+      { id: 'router-b/bound', remote_id: 'bound', provider_id: 'router-b', display_name: 'Bound display', max_context_size: 1000000 },
+      { id: 'router-c/stale', remote_id: 'stale', provider_id: 'router-c', display_name: 'Stale display', max_context_size: 200000 },
+    ];
+    listModels.mockResolvedValue({ items });
+    const { container } = await renderComposer({
+      execution: { executor: 'native', profile: 'agent', overrides: { model: 'router-c/stale' } },
+      onChangeExecution: vi.fn(),
+      onChangeModel: vi.fn(),
+      model: undefined,
+      defaultModel: 'router-b/bound',
+      serverDefaultModel: 'router-a/default',
+      modelSource: 'session',
+    });
+    await click(container.querySelector('[data-execution-trigger]')!);
+    const defaultRow = container.querySelector('[data-execution-model-default]')!;
+    expect(defaultRow.textContent).toContain('router-a/default');
+    expect(defaultRow.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector('[data-execution-model="router-b/bound"]')?.getAttribute('aria-selected')).toBe('true');
+    await click(container.querySelector('button[aria-label="router-c"][aria-pressed]')!);
+    expect(container.querySelector('[data-execution-model="router-c/stale"]')?.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('keeps the default row naming the inherited default after the session binds another model', async () => {
+    localStorage.removeItem('kiki.modelPicker');
+    const items = [
+      { id: 'router-a/default', remote_id: 'default', provider_id: 'router-a', display_name: 'Default display', max_context_size: 128000 },
+      { id: 'router-b/bound', remote_id: 'bound', provider_id: 'router-b', display_name: 'Bound display', max_context_size: 1000000 },
+    ];
+    listModels.mockResolvedValue({ items });
+    const base = {
+      execution: { executor: 'native', profile: 'agent', overrides: undefined },
+      onChangeExecution: vi.fn(),
+      onChangeModel: vi.fn(),
+      serverDefaultModel: 'router-a/default',
+    };
+    const { container, rerender } = await renderComposer({ ...base, model: undefined, defaultModel: undefined, modelSource: 'server-default' });
+    const toggle = async () => { await click(container.querySelector('[data-execution-trigger]')!); };
+    const defaultRow = () => container.querySelector('[data-execution-model-default]')!;
+    await toggle();
+    expect(defaultRow().getAttribute('aria-selected')).toBe('true');
+    expect(defaultRow().textContent).toContain('router-a/default');
+    await toggle();
+    await rerender({ ...base, model: undefined, defaultModel: 'router-b/bound', modelSource: 'session' });
+    await toggle();
+    expect(defaultRow().getAttribute('aria-selected')).toBe('false');
+    expect(defaultRow().textContent).toContain('router-a/default');
+    expect(defaultRow().textContent).not.toContain('bound');
+    expect(container.querySelector('[data-execution-model="router-b/bound"]')?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it.each([
+    ['a session bound elsewhere', 'router-b/bound', 'router-a/default'],
+    ['a session already on the default', 'router-a/default', undefined],
+    ['a draft with a transient pick', undefined, undefined],
+  ])('picking the default row from %s asks for %s', async (_case, boundModel, expected) => {
+    localStorage.removeItem('kiki.modelPicker');
+    const items = [
+      { id: 'router-a/default', remote_id: 'default', provider_id: 'router-a', display_name: 'Default display', max_context_size: 128000 },
+      { id: 'router-b/bound', remote_id: 'bound', provider_id: 'router-b', display_name: 'Bound display', max_context_size: 1000000 },
+    ];
+    listModels.mockResolvedValue({ items });
+    const onChangeModel = vi.fn();
+    const { container } = await renderComposer({
+      execution: { executor: 'native', profile: 'agent', overrides: undefined },
+      onChangeExecution: vi.fn(),
+      onChangeModel,
+      model: boundModel === undefined ? 'router-b/bound' : undefined,
+      defaultModel: boundModel,
+      serverDefaultModel: 'router-a/default',
+      modelSource: boundModel === undefined ? 'override' : 'session',
+    });
+    await click(container.querySelector('[data-execution-trigger]')!);
+    await click(container.querySelector('[data-execution-model-default]')!);
+    expect(onChangeModel).toHaveBeenLastCalledWith(expected);
+  });
+
+  it.each(['success', 'rejected'] as const)('records native execution picks only after %s completion', async (outcome) => {
+    localStorage.removeItem('kiki.modelPicker');
+    listModels.mockResolvedValue(catalog);
+    let complete!: () => void;
+    let reject!: (error: Error) => void;
+    const onChangeModel = vi.fn(() => new Promise<void>((resolve, fail) => { complete = resolve; reject = fail; }));
+    const { container } = await renderComposer({ model: 'fixture/kiki-pro', execution: { executor: 'native', profile: undefined, overrides: undefined }, onChangeExecution: vi.fn(), onChangeModel });
+    for (let index = 0; index < 5; index += 1) await settle();
+    await click(container.querySelector('[data-execution-trigger]')!);
+    await click(container.querySelector('[data-execution-model="fixture/kiki-air"]')!);
+    expect(localStorage.getItem('kiki.modelPicker')).toBeNull();
+    await act(async () => { if (outcome === 'success') complete(); else reject(new Error('refused')); });
+    if (outcome === 'success') expect(localStorage.getItem('kiki.modelPicker')).toContain('fixture/kiki-air');
+    else expect(localStorage.getItem('kiki.modelPicker')).toBeNull();
+  });
+
   const catalog = {
     items: [
       { id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', display_name: 'Kiki Pro', max_context_size: 128000 },

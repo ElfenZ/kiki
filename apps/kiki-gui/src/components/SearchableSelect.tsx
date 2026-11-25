@@ -96,6 +96,24 @@ const EMPTY_OPTIONS: readonly SearchableSelectOption[] = [];
 /** Option lists above this count render via `@tanstack/react-virtual` inside the listbox. */
 export const VIRTUALIZE_THRESHOLD = DEFAULT_PICKER_SCALE_CONFIG.selectVirtualizeThreshold;
 
+function compactSourceLabels(groups: readonly string[]): ReadonlyMap<string, string> {
+  const labels = groups.map((group) => {
+    let prefix = 0;
+    for (const other of groups) {
+      if (group === other) continue;
+      let length = 0;
+      while (length < group.length && length < other.length && group[length] === other[length]) length++;
+      const boundary = group.slice(0, length).search(/[-/ ·—][^-/ ·—]*$/);
+      prefix = Math.max(prefix, boundary + 1);
+    }
+    return prefix >= 8 && prefix < group.length ? `${group.slice(0, 8)}…${group.slice(prefix)}` : group;
+  });
+  return new Map(groups.map((group, index) => {
+    const label = labels[index]!;
+    return [group, labels.indexOf(label) === labels.lastIndexOf(label) ? label : group];
+  }));
+}
+
 const optionHaystackCache = new WeakMap<readonly SearchableSelectOption[], readonly string[]>();
 
 function getOptionHaystacks(options: readonly SearchableSelectOption[]): readonly string[] {
@@ -177,6 +195,14 @@ export interface SearchableSelectBaseProps {
   readonly panelHeader?: ReactNode;
   /** Rows below the option list — related settings that share this trigger. */
   readonly panelFooter?: ReactNode;
+  readonly columnFooter?: ReactNode;
+  /** Provider navigation on wide layouts, grouped options on narrow layouts. */
+  readonly groupSidebar?: boolean;
+  readonly initialGroup?: string;
+  /** Most-recent-first values; missing and disabled options are omitted. */
+  readonly recentValues?: readonly string[];
+  readonly recentLabel?: string;
+  readonly searchAction?: ReactNode;
   /**
    * Overrides automatic search visibility (`options.length >= LIST_TOOLS_MIN_ITEMS`
    * or `allowCustomValue`). Pass `true` to hide search even on long lists, or
@@ -201,6 +227,7 @@ export interface SearchableSingleSelectProps extends SearchableSelectBaseProps {
   readonly multiple?: false;
   readonly value: string;
   readonly onChange: (value: string) => void;
+  readonly onCommit?: (value: string) => Promise<boolean>;
   readonly values?: never;
 }
 
@@ -240,6 +267,12 @@ export function SearchableSelect(props: SearchableSelectProps) {
     hideChevron = false,
     panelHeader,
     panelFooter,
+    columnFooter,
+    groupSidebar = false,
+    initialGroup,
+    recentValues,
+    recentLabel,
+    searchAction,
     hideFilter,
     allowCustomValue = false,
     customValueLabel,
@@ -258,6 +291,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const surfaceOwnerId = `select:${id ?? selectUid}`;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [source, setSource] = useState<string | null>();
   const deferredQuery = useDeferredValue(query);
   const [activeIndex, setActiveIndex] = useState(0);
   const keyboardNavRef = useRef(false);
@@ -317,7 +351,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
     }
     keyboardNavRef.current = true;
     scrollAlignRef.current = 'center';
-    setActiveIndex(initialActive);
+    setSource(undefined);
+    setActiveIndex(groupSidebar ? -1 : initialActive);
     setOpen(true);
   };
 
@@ -340,7 +375,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
 
   const showFilter = hideFilter !== undefined
     ? !hideFilter
-    : (options.length >= LIST_TOOLS_MIN_ITEMS || allowCustomValue);
+    : (groupSidebar || options.length >= LIST_TOOLS_MIN_ITEMS || allowCustomValue);
 
   const selectedSet = useMemo(
     () => new Set(isMultiple ? multiValues : (singleValue !== '' ? [singleValue] : [])),
@@ -369,11 +404,54 @@ export function SearchableSelect(props: SearchableSelectProps) {
     [multiLabels],
   );
 
+  const groups = useMemo(() => {
+    const bySource = new Map<string, SearchableSelectOption[]>();
+    if (!open || !groupSidebar) return bySource;
+    for (const option of options) {
+      if (option.group === undefined) continue;
+      const entries = bySource.get(option.group);
+      if (entries === undefined) bySource.set(option.group, [option]);
+      else entries.push(option);
+    }
+    return bySource;
+  }, [open, groupSidebar, options]);
+  const labels = useMemo(() => compactSourceLabels([...groups.keys()]), [groups]);
+  const recent = useMemo(() => {
+    if (!open || !groupSidebar || recentLabel === undefined || recentValues === undefined) return EMPTY_OPTIONS;
+    return [...new Set(recentValues)].flatMap((value) => {
+      const option = optionLookup.byValue.get(value);
+      if (option === undefined || option.disabled) return [];
+      return [{ ...option, group: recentLabel,
+        hint: option.group === undefined ? option.hint : labels.get(option.group) ?? option.group,
+        title: [option.title ?? option.label, option.group].filter(Boolean).join(' · '),
+      }];
+    });
+  }, [open, groupSidebar, recentLabel, recentValues, optionLookup, labels]);
+  const sidebar = !asSheet && (groups.size > 1 || (groups.size === 1 && recent.length > 0));
+  const sources = recent.length > 0 ? [null, ...groups.keys()] : [...groups.keys()];
+  const defaultSource = recent.length > 0 ? null : selected?.group ?? initialGroup;
+  const preferredSource = source === undefined ? defaultSource : source;
+  const activeSource = preferredSource !== undefined && sources.includes(preferredSource) ? preferredSource : sources[0];
+  const searching = showFilter && deferredQuery.trim() !== '';
   const visible = useMemo(() => {
     if (!open) return EMPTY_OPTIONS;
-    if (!showFilter || deferredQuery.trim() === '') return options;
-    return filterOptionsIndexed(options, deferredQuery);
-  }, [open, options, deferredQuery, showFilter]);
+    if (searching) return filterOptionsIndexed(options, deferredQuery);
+    if (sidebar) return options.filter((option) => option.group === undefined || option.group === activeSource)
+      .concat(activeSource === null ? recent : EMPTY_OPTIONS);
+    if (recent.length === 0) return options;
+    const recentSet = new Set(recent.map((option) => option.value));
+    return [...recent, ...options.filter((option) => !recentSet.has(option.value))];
+  }, [open, options, searching, deferredQuery, sidebar, activeSource, recent]);
+  const matchCounts = useMemo(() => {
+    const counts = new Map<string | null, number>();
+    if (!sidebar || !searching) return counts;
+    for (const { group } of visible) {
+      if (group !== undefined) counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    const matches = new Set(visible.map((option) => option.value));
+    counts.set(null, recent.filter((option) => matches.has(option.value)).length);
+    return counts;
+  }, [sidebar, searching, visible, recent]);
   const customValue = open ? deferredQuery.trim() : '';
   const customRow = useMemo(() => (
     open
@@ -398,23 +476,27 @@ export function SearchableSelect(props: SearchableSelectProps) {
     if (!open) return;
     setActiveIndex((index) => {
       if (rowEnabled(index)) return index;
-      const next = nextEnabledIndex(-1, 1);
+      const boundIndex = groupSidebar && !searching
+        ? visible.findIndex((option) => option.value === singleValue && !option.disabled) : -1;
+      const next = boundIndex >= 0 ? boundIndex : nextEnabledIndex(-1, 1);
       if (next >= 0) {
-        scrollAlignRef.current = 'auto';
+        scrollAlignRef.current = boundIndex >= 0 ? 'center' : 'auto';
         keyboardNavRef.current = true;
       }
       return next;
     });
-  }, [open, visible, customRow]);
+  }, [open, visible, customRow, groupSidebar, searching, singleValue]);
 
   const showGroups = useMemo(() => {
-    if (!open || options.length <= 1) return false;
+    if (!open || (sidebar && !searching)) return false;
+    if (recent.length > 0 && !searching) return true;
+    if (options.length <= 1) return false;
     const firstGroup = options[0]!.group;
     for (let i = 1; i < options.length; i++) {
       if (options[i]!.group !== firstGroup) return true;
     }
     return false;
-  }, [open, options]);
+  }, [open, options, sidebar, searching, recent.length]);
 
   const close = () => {
     setOpen(false);
@@ -562,9 +644,16 @@ export function SearchableSelect(props: SearchableSelectProps) {
     }
     const row = listEl.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
     if (row !== null) {
-      row.scrollIntoView?.({ block: 'nearest' });
+      if (!groupSidebar) row.scrollIntoView?.({ block: 'nearest' });
+      else {
+        const rowRect = row.getBoundingClientRect();
+        const listRect = listEl.getBoundingClientRect();
+        if (alignMode === 'center') listEl.scrollTop += (rowRect.top + rowRect.bottom - listRect.top - listRect.bottom) / 2;
+        else if (rowRect.top < listRect.top) listEl.scrollTop -= listRect.top - rowRect.top;
+        else if (rowRect.bottom > listRect.bottom) listEl.scrollTop += rowRect.bottom - listRect.bottom;
+      }
     }
-  }, [open, listEl, activeIndex, visible.length, isVirtualized, virtualizer]);
+  }, [open, listEl, activeIndex, visible.length, isVirtualized, virtualizer, groupSidebar]);
 
   const toggleMultiValue = (val: string) => {
     if (!props.multiple) return;
@@ -578,6 +667,10 @@ export function SearchableSelect(props: SearchableSelectProps) {
     if (option === undefined || option.disabled === true) return;
     if (props.multiple) {
       toggleMultiValue(option.value);
+      return;
+    }
+    if (props.onCommit !== undefined) {
+      void props.onCommit(option.value).then((accepted) => { if (accepted) close(); });
       return;
     }
     props.onChange(option.value);
@@ -605,9 +698,21 @@ export function SearchableSelect(props: SearchableSelectProps) {
     }
   };
 
+  const selectSource = (next: string | null) => {
+    setSource(next);
+    setQuery('');
+    setActiveIndex(-1);
+    if (listRef.current !== null) listRef.current.scrollTop = 0;
+  };
+
   const onNavKeyDown = (event: React.KeyboardEvent) => {
     if (isImeKeyEvent(event)) return;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (sidebar && query === '' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      const index = activeSource === undefined ? -1 : sources.indexOf(activeSource);
+      const direction = event.key === 'ArrowRight' ? 1 : sources.length - 1;
+      selectSource(sources[(index + direction) % sources.length]!);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const direction = event.key === 'ArrowDown' ? 1 : -1;
       const next = nextEnabledIndex(activeIndex, direction);
@@ -628,8 +733,13 @@ export function SearchableSelect(props: SearchableSelectProps) {
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      close();
-      triggerRef.current?.focus();
+      if (groupSidebar && query !== '') {
+        setQuery('');
+        setActiveIndex(-1);
+      } else {
+        close();
+        triggerRef.current?.focus();
+      }
     }
   };
 
@@ -648,7 +758,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
       <>
         {groupHeader !== undefined ? (
           <p
-            className={`px-3 pb-0.5 text-[12px] font-medium text-ink-faint ${index === 0 ? 'pt-1' : 'pt-3'}`}
+            title={groupHeader}
+            className={`truncate px-3 pb-0.5 text-[12px] font-medium text-ink-faint ${index === 0 ? 'pt-1' : 'pt-3'}`}
           >
             {groupHeader}
           </p>
@@ -750,13 +861,13 @@ export function SearchableSelect(props: SearchableSelectProps) {
     return (
       <>
         {panelHeader}
-        {!showFilter ? null : (
-        <div className="border-b border-hairline px-3 py-2">
-          <input
+        {showFilter || searchAction !== undefined ? (
+        <div className="flex shrink-0 items-center justify-end gap-2 border-b border-hairline px-3 py-2">
+          {showFilter ? <input
             type="text"
             data-autofocus
             ref={(input) => {
-              if (input !== null && !focusedForOpenRef.current && !isCoarsePointer()) {
+              if (input !== null && !focusedForOpenRef.current && (!isCoarsePointer() || (groupSidebar && !asSheet))) {
                 focusedForOpenRef.current = true;
                 input.focus();
               }
@@ -777,10 +888,50 @@ export function SearchableSelect(props: SearchableSelectProps) {
             aria-activedescendant={
               rowEnabled(activeIndex) ? `${listId}-option-${activeIndex}` : undefined
             }
-            className={`w-full bg-transparent text-ink outline-none placeholder:text-ink-faint ${asSheet ? 'min-h-8 text-[15px]' : 'text-[13px]'}`}
-          />
+            className={`min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-faint ${asSheet ? 'min-h-8 text-[15px]' : 'text-[13px]'}`}
+          /> : null}
+          {searchAction}
         </div>
-        )}
+        ) : null}
+        {groupSidebar ? (
+          <div data-select-body className="flex min-h-0 min-w-0 flex-[1_1_auto] overflow-hidden">
+            {sidebar ? renderSources() : null}
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {renderList()}
+              {columnFooter}
+            </div>
+          </div>
+        ) : <>{renderList()}{columnFooter}</>}
+        {panelFooter}
+      </>
+    );
+  };
+
+  const renderSources = () => (
+    <div data-select-sources role="group" aria-label={ariaLabel ?? t('select.search')}
+      className="w-[clamp(6rem,32%,9rem)] shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-r border-hairline p-1.5">
+      {sources.map((group) => {
+        const label = group ?? recentLabel;
+        const count = searching ? matchCounts.get(group) ?? 0 : group === null ? recent.length : groups.get(group)?.length ?? 0;
+        const active = !searching && activeSource === group;
+        return (
+          <button key={group === null ? 'recent' : `source:${group}`} type="button" data-select-source
+            title={label} aria-label={label} aria-pressed={active}
+            onClick={() => { selectSource(group); }}
+            className={`mb-1 flex w-full min-w-0 items-center justify-between gap-2 rounded-md px-2 py-2 text-left text-[12px] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${
+              searching && count === 0 ? 'opacity-40' : ''
+            } ${active ? 'bg-ink/10 text-ink' : 'text-ink-soft hover:bg-ink/[0.06]'}`}
+          >
+            <span className="min-w-0 truncate">{group === null ? label : labels.get(group) ?? label}</span>
+            <span className="shrink-0 tabular-nums" data-source-count>{count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderList = () => (
+    <>
         {hideFilter === true && options.length === 0 && (panelHeader !== undefined || panelFooter !== undefined) ? null : (
         <div
           ref={setListNode}
@@ -793,7 +944,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
           aria-activedescendant={!showFilter && rowEnabled(activeIndex) ? `${listId}-option-${activeIndex}` : undefined}
           onKeyDown={showFilter ? undefined : onNavKeyDown}
           className={`${SELECT_SCROLL_LIST_CLASS} p-1.5 outline-none ${
-            isPortaled ? '' : 'max-h-[min(340px,55vh)]'
+            groupSidebar ? 'min-w-0' : isPortaled ? '' : 'max-h-[min(340px,55vh)]'
           }`}
         >
           {rowCount === 0 ? (
@@ -865,10 +1016,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
           )}
         </div>
         )}
-        {panelFooter}
-      </>
-    );
-  };
+    </>
+  );
 
   const resolvedTriggerText = triggerLabel ?? (
     isMultiple
@@ -1069,7 +1218,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
                         panelClassName !== undefined
                           ? { zIndex: panelZIndex ?? MODAL_BASE_Z_INDEX }
                           : {
-                              width: `min(max(var(--anchor-width, ${PANEL_MIN_WIDTH}px), ${PANEL_MIN_WIDTH}px), calc(100vw - ${VIEWPORT_MARGIN * 2}px))`,
+                              width: `min(max(var(--anchor-width, ${PANEL_MIN_WIDTH}px), ${sidebar ? 448 : PANEL_MIN_WIDTH}px), calc(100vw - ${VIEWPORT_MARGIN * 2}px))`,
                               maxHeight: `min(var(--available-height, ${PANEL_MAX_HEIGHT}px), ${PANEL_MAX_HEIGHT}px)`,
                               zIndex: panelZIndex ?? MODAL_BASE_Z_INDEX,
                             }

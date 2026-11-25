@@ -111,6 +111,12 @@ export interface ModelPickerBaseProps {
   readonly panelClassName?: string;
   readonly panelHeader?: ReactNode;
   readonly panelFooter?: ReactNode;
+  readonly columnFooter?: ReactNode;
+  readonly groupSidebar?: boolean;
+  readonly initialGroup?: string;
+  readonly recentValues?: readonly string[];
+  readonly recentLabel?: string;
+  readonly searchAction?: ReactNode;
   readonly triggerData?: Readonly<Record<string, string | boolean | undefined>>;
   readonly panelData?: Readonly<Record<string, string | boolean | undefined>>;
   readonly triggerLabel?: ReactNode;
@@ -132,6 +138,7 @@ export interface SingleModelPickerProps extends ModelPickerBaseProps {
   readonly multiple?: false;
   readonly value: string;
   readonly onChange: (value: string) => void;
+  readonly onCommit?: (value: string) => Promise<boolean>;
   readonly values?: never;
 }
 
@@ -321,8 +328,14 @@ export function ModelPicker(props: ModelPickerProps) {
   return (
     <SearchableSelect
       id={id}
+      groupSidebar={props.groupSidebar}
+      initialGroup={props.initialGroup}
+      recentValues={props.recentValues}
+      recentLabel={props.recentLabel}
+      searchAction={props.searchAction}
       options={options}
       value={props.value}
+      onCommit={props.onCommit}
       onChange={props.onChange}
       disabled={disabled}
       allowCustomValue={allowCustomValue}
@@ -345,6 +358,7 @@ export function ModelPicker(props: ModelPickerProps) {
       panelClassName={panelClassName}
       panelHeader={panelHeader}
       panelFooter={panelFooter}
+      columnFooter={props.columnFooter}
       triggerData={resolvedTriggerData}
       panelData={panelData}
       align={align}

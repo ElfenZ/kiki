@@ -1,0 +1,78 @@
+import { chromium } from 'playwright';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+const baseUrl = process.argv[2] ?? 'http://127.0.0.1:5177';
+const output = resolve(process.argv[3] ?? '.tmp/model-management-proof');
+await mkdir(output, { recursive: true });
+const browser = await chromium.launch({ headless: true });
+const results = [];
+try {
+  for (const width of [1440, 390]) for (const theme of ['light', 'dark']) for (const locale of ['en', 'zh']) {
+    const page = await browser.newPage({ viewport: { width, height: 1000 } });
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript((locale) => { localStorage.setItem('kiki.locale', locale); }, locale);
+    await page.goto(`${baseUrl}/proof/model-management-mount.html`);
+    await page.locator('[data-execution-trigger]').waitFor();
+    await page.evaluate((theme) => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.locator('[data-execution-trigger]').click();
+    await page.keyboard.type('Model 2.');
+    if (await page.locator('[data-select-panel] input').inputValue() !== 'Model 2.') throw new Error('Search did not receive typing after open');
+    if (width > 639) {
+      const sidebarSource = (name) => page.locator(`[data-select-panel] button[aria-label="${name}"]`);
+      if (await sidebarSource('UM-CC').locator('[data-source-count]').innerText() !== '12') throw new Error('Source hit count missing');
+      if (await sidebarSource('XTD').locator('[data-source-count]').innerText() !== '0') throw new Error('Zero-hit source missing');
+      if (!(await sidebarSource('CheapRouter-enterprise-region-East').innerText()).includes('…East')) throw new Error('Subset prefix not shortened');
+    }
+    if (await page.locator('[data-execution-model]:not([data-execution-model=""])').count() !== 12) throw new Error('Search did not cross providers');
+    await page.keyboard.press('Escape');
+    if (await page.locator('[data-select-panel] input').inputValue() !== '') throw new Error('Escape did not clear the query');
+    await page.setViewportSize({ width, height: 999 });
+    await page.setViewportSize({ width, height: 1000 });
+    await page.waitForTimeout(250);
+    const box = await page.locator('[data-select-panel]').boundingBox();
+    if (box === null || box.x < 0 || box.x + box.width > width + 1 || box.y < 0 || box.y + box.height > 1000) throw new Error(`Menu exceeds viewport: ${JSON.stringify(box)}`);
+    await page.screenshot({ path: `${output}/${width}-${theme}-${locale}.png`, fullPage: false, animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    const manager = page.locator('[data-provider-model-manager]');
+    await manager.locator('section').first().locator('input[type=checkbox]').nth(1).check();
+    const oneHeight = await manager.evaluate((node) => node.getBoundingClientRect().height);
+    const all = manager.locator('section').first().locator('input[type=checkbox]').first();
+    if (!await all.evaluate((node) => node.indeterminate)) throw new Error('Visible select-all is not mixed');
+    await all.check();
+    if (await manager.locator('section').nth(1).locator('input[type=checkbox]').count() !== 12) throw new Error('Visible selection missing models');
+    const twelveHeight = await manager.evaluate((node) => node.getBoundingClientRect().height);
+    if (twelveHeight - oneHeight > 260) throw new Error(`Selected list grows without a cap: ${oneHeight} → ${twelveHeight}`);
+    if (await page.locator('[data-selected-model-detail]').count() !== 0) throw new Error('Bulk add opened detail editors');
+    await page.screenshot({ path: `${output}/selected-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
+    if (width === 1440 && theme === 'light' && locale === 'zh') {
+      const row = manager.locator('[data-selected-draft-row="4"]');
+      await row.locator('button').first().click();
+      if (await page.locator('[data-selected-model-detail]').count() !== 1) throw new Error('Expected one current draft editor');
+      await page.locator('[data-selected-model-detail] input[aria-label]').first().fill('Edited model');
+      await page.screenshot({ path: `${output}/selected-detail-${width}-${theme}-${locale}.png`, fullPage: true, animations: 'disabled' });
+      for (const index of [0, 1]) await manager.locator(`[data-selected-draft-row="${index}"] input[type=checkbox]`).check();
+      await manager.getByRole('button', { name: '移除选中', exact: true }).click();
+      if (await manager.locator('[data-selected-draft-row]').count() !== 10) throw new Error('Bulk removal failed');
+      if (await page.locator('[data-selected-model-detail]').count() !== 0) throw new Error('Removed rows left a stale current editor');
+    }
+    if (errors.length) throw new Error(errors.join('\n'));
+    results.push({ width, theme, locale, search: true, bounds: box, candidates: 12, oneHeight, twelveHeight });
+    await page.close();
+  }
+  for (const width of [1440, 390]) {
+    const page = await browser.newPage({ viewport: { width, height: 1000 }, hasTouch: true });
+    await page.goto(`${baseUrl}/proof/model-management-mount.html`);
+    await page.locator('[data-execution-trigger]').click();
+    if (width === 1440) {
+      await page.keyboard.type('Model');
+      if (await page.locator('[data-select-panel] input').inputValue() !== 'Model') throw new Error('Touch desktop focus failed');
+    } else if (await page.locator('[data-select-sheet]').count() !== 1) throw new Error('Phone sheet missing');
+    await page.waitForTimeout(250);
+    await page.screenshot({ path: `${output}/touch-${width}.png`, fullPage: false, animations: 'disabled' });
+    await page.close();
+  }
+  await writeFile(`${output}/results.json`, `${JSON.stringify(results, null, 2)}\n`);
+  console.log(`Model management proof passed: ${output}`);
+} finally { await browser.close(); }

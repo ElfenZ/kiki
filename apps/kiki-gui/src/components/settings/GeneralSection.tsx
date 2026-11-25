@@ -15,6 +15,7 @@ import {
 import { useHost } from '../../host';
 import { useI18n } from '../../i18n';
 import { useCoarsePointer, usePhoneMode } from '../../lib/layoutHooks';
+import { useModelPickerMemory } from '../../lib/modelPickerMemory';
 import { useOptionalConnection } from '../../state/connection';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Toggle } from '../controls';
@@ -35,7 +36,9 @@ import { SettingsTransferCard } from './settingsTransfer/SettingsTransferCard';
 export function GeneralSection() {
   const host = useHost();
   const { t, locale, setLocale } = useI18n();
-  const connectionId = useOptionalConnection()?.connectionId;
+  const connection = useOptionalConnection();
+  const connectionId = connection?.connectionId;
+  const modelPicker = useModelPickerMemory(connection);
   const inPairedSpace = typeof connectionId === 'string' && connectionId !== '';
   const settings = useSyncExternalStore(subscribeSettings, settingsSnapshot, settingsServerSnapshot);
   const [desktopPrefs, setDesktopPrefs] = useState(readDesktopPrefs);
@@ -107,6 +110,17 @@ export function GeneralSection() {
             <AppendTimingField />
             <SpacePrefOrigin item="defaultAppendTiming" label={t('st.communication.appendTimingTitle')} />
           </div>
+          <SettingField label={t('modelPicker.recentCount')} help={t('modelPicker.localHint')}>
+            <input
+              type="number"
+              min={1}
+              max={30}
+              value={modelPicker.limit}
+              aria-label={t('modelPicker.recentCount')}
+              className="h-8 w-20 rounded border border-hairline bg-paper px-2 text-ink"
+              onChange={(event) => { if (Number.isFinite(event.target.valueAsNumber)) modelPicker.setLimit(event.target.valueAsNumber); }}
+            />
+          </SettingField>
           <SettingField label={t('st.composer.persistDrafts')} help={t('st.composer.persistDraftsHint')}>
             <button
               type="button"

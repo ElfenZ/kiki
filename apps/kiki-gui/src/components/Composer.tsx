@@ -129,6 +129,7 @@ import { pushToast } from '../lib/toasts';
 import { matchesShortcutAction } from '../lib/shortcuts';
 import { useRemoteConnections } from '../lib/remoteConnections';
 import { useConnection } from '../state/connection';
+import { useModelPickerMemory } from '../lib/modelPickerMemory';
 import { useProfileFilePreview } from '../lib/profileFilePreview';
 import { resolveProfileIcon } from '../lib/profileIcon';
 import { ImageTile, QuoteChip, SkillChip, TextTile } from './ContextChips';
@@ -655,7 +656,7 @@ export function Composer({
   onCompactContext?: () => void;
   /** Model picked in the panel; a bound agent rebinds on the server, so the
    * callback may be async and may fail (the panel reports that failure). */
-  onChangeModel: (model: string | undefined) => void | Promise<void>;
+  onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
   /** Profile picked in the select; the parent owns the confirm/pending flow. */
   onChangeAgentProfile?: (name: string) => void;
   /**
@@ -3477,6 +3478,8 @@ export function Composer({
             modelOptions={modelOptions}
             currentModel={bindingSetting?.model ?? (externalExecution ? validatingModel : normalizedModel)}
             effectiveModel={effectiveModel}
+            defaultModel={validateFile ? selectionDefaultModel : (normalizedServerDefaultModel ?? normalizedDefaultModel)}
+            boundModel={normalizedDefaultModel}
             modelShortLabel={modelShortLabel}
             modelSource={modelSource}
             currentEffort={statusEffort}
@@ -3484,7 +3487,7 @@ export function Composer({
             onChangeModel={(next) => {
               if (externalExecution) return writeExecutorModel(next);
               const state = projectedProfileModelState(modelProjection, models, next ?? selectionDefaultModel ?? serverDefaultModel, modelSelectionPosition);
-              if (state === 'blocked') return;
+              if (state === 'blocked') return false;
               return onChangeModel(next);
             }}
             onChangeEffort={onChangeEffort}
@@ -3584,7 +3587,7 @@ export function Composer({
           onChangeModel={(next) => {
             if (externalExecution) return writeExecutorModel(next);
             const state = projectedProfileModelState(modelProjection, models, next ?? selectionDefaultModel ?? serverDefaultModel, modelSelectionPosition);
-            if (state === 'blocked') return;
+            if (state === 'blocked') return false;
             return onChangeModel(next);
           }}
           efforts={externalExecution ? executorEfforts : efforts}
@@ -5540,13 +5543,14 @@ function ModelChip({
   readonly shortLabel?: string;
   readonly modelSource: ComposerModelSource;
   readonly disabled?: boolean;
-  readonly onChangeModel: (model: string | undefined) => void | Promise<void>;
+  readonly onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
   readonly efforts: readonly string[] | undefined;
   readonly effort: string | undefined;
   readonly onChangeEffort: (effort: string) => void;
 }) {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const memory = useModelPickerMemory(useConnection());
   const displayEfforts = sortThinkingEffortsForDisplay(efforts ?? []);
   const showEffort = displayEfforts.length > 0 && effort !== undefined;
   const sourceTitle = t('composer.modelTitle', { source: t(`composer.modelProvenance.${modelSource}`) });
@@ -5576,25 +5580,24 @@ function ModelChip({
       id="composer-model-select"
       rootClassName="relative flex min-w-0 max-w-full"
       options={hasCatalog ? modelOptions : []}
+      groupSidebar={executorLabel === undefined && hasCatalog}
+      recentValues={executorLabel === undefined ? memory.recent.slice(0, memory.limit) : undefined}
+      recentLabel={t('modelPicker.recent')}
       allowCustomValue={false}
       hideFilter={!hasCatalog}
       // With no catalog the raw value renders verbatim — the read-only label.
       value={hasCatalog ? (resolvedModelKey ?? model ?? '') : (effectiveModel ?? '')}
-      onChange={(next) => {
-        // The pick is a command the caller owns and may reject (a server-side
-        // rebind). Observe the returned promise so no rejection floats, and
-        // report the failure here: the trigger keeps rendering the live value,
-        // so a rejected pick must not read as applied.
-        void Promise.resolve(onChangeModel(next === '' ? undefined : next)).catch(
-          (error: unknown) => {
-            pushToast({
-              tone: 'error',
-              text: t('subagent.modelChangeFailed', {
-                detail: error instanceof Error ? error.message : String(error),
-              }),
-            });
-          },
-        );
+      onChange={() => {}}
+      onCommit={async (next) => {
+        try {
+          const result = await onChangeModel(next === '' ? undefined : next);
+          if (result === false) return false;
+          if (result !== 'deferred' && next !== '' && executorLabel === undefined) memory.record(next);
+          return true;
+        } catch (error) {
+          pushToast({ tone: 'error', text: t('subagent.modelChangeFailed', { detail: error instanceof Error ? error.message : String(error) }) });
+          return false;
+        }
       }}
       disabled={disabled}
       openSignal={openSignal}
@@ -5609,7 +5612,7 @@ function ModelChip({
       // filter and effort row keep their height and the list scrolls, so a
       // tall catalog on the centred /new hero never slides its first line
       // under the page header.
-      panelClassName="composer-floating-panel max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-96 [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:shrink"
+      panelClassName="composer-floating-panel max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-[min(448px,calc(100dvw-16px))] [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:shrink"
       buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-full ${
         modelSource === 'override' ? STATUS_SEGMENT_SET : ''
       } disabled:cursor-not-allowed disabled:opacity-60`}
@@ -5653,17 +5656,15 @@ function ModelChip({
           ) : null}
         </div>
       }
-      panelFooter={
-        <>
-        {showEffort ? (
-          <div className="flex items-center gap-2 border-t border-hairline px-3 py-2">
+      columnFooter={showEffort ? (
+          <div data-model-effort-controls className="border-t border-hairline px-3 py-2">
             <span className="shrink-0 text-[12px] font-medium text-ink-faint">
               {t('composer.effortHeading')}
             </span>
             <div
               role="radiogroup"
               aria-label={t('composer.effortTitle')}
-              className="ml-auto flex items-center gap-0.5 rounded-md bg-paper p-0.5"
+              className="mt-1 flex flex-wrap items-center gap-0.5 rounded-md bg-paper p-0.5"
             >
               {displayEfforts.map((level) => (
                 <button
@@ -5685,17 +5686,15 @@ function ModelChip({
               ))}
             </div>
           </div>
-        ) : null}
-        {executorLabel === undefined ? <button
+      ) : undefined}
+      panelFooter={executorLabel === undefined ? <button
           type="button"
           data-model-configure
           onClick={() => { void navigate('/settings/ai?tab=providers#st-card-providers-add'); }}
           className="w-full border-t border-hairline px-3 py-2 text-left text-[12px] font-medium text-ink-soft hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none"
         >
           {t('composer.configureModels')}
-        </button> : null}
-        </>
-      }
+        </button> : undefined}
     />
     </ComposerPanelOrigin>
   );
