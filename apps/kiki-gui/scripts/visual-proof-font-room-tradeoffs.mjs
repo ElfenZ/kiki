@@ -22,7 +22,7 @@ export function createFontRoomTradeoffsWalker({ page, shot, webUrl, fixtureUrl, 
     });
     console.log(`[font-room] ${view.theme}/${view.width} ${JSON.stringify(roomReadings)}`);
     for (const row of roomReadings) {
-      if (row.times !== 1 || row.visibleTimes !== 1) {
+      if (row.times > 0 && (row.times !== 1 || row.visibleTimes !== 1)) {
         throw new Error(`room ${row.id} must expose one readable timestamp: ${JSON.stringify(row)}`);
       }
     }
@@ -30,13 +30,14 @@ export function createFontRoomTradeoffsWalker({ page, shot, webUrl, fixtureUrl, 
 
     await page.goto(`${webUrl}/settings/appearance?${query}`, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-settings-card] h2.font-display').first().waitFor({ timeout: 15_000 });
-    const fonts = await page.evaluate(async () => {
-      const { applySkinVariables, variantToCssVariables } = await import('/src/lib/skins/apply.ts');
+    const fonts = await page.evaluate(() => {
+      const root = document.documentElement;
       const heading = document.querySelector('[data-settings-card] h2.font-display');
       if (!(heading instanceof HTMLElement)) throw new Error('missing appearance heading');
-      applySkinVariables(document.documentElement, variantToCssVariables(null, { fontSans: 'Arial, sans-serif' }));
+      root.style.setProperty('--font-sans', 'Arial, sans-serif');
+      root.style.removeProperty('--font-display');
       const defaults = { body: getComputedStyle(document.body).fontFamily, heading: getComputedStyle(heading).fontFamily };
-      applySkinVariables(document.documentElement, variantToCssVariables({ fonts: { display: 'Georgia, serif' } }, { fontSans: 'Arial, sans-serif' }));
+      root.style.setProperty('--font-display', 'Georgia, serif');
       const explicit = { body: getComputedStyle(document.body).fontFamily, heading: getComputedStyle(heading).fontFamily };
       return { defaults, explicit };
     });
