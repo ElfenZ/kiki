@@ -859,15 +859,12 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
         signal,
         params.headers,
       );
-      const targetMessages = projectMessagesForModelTarget(
-        projectDynamicToolSchemas(
-          resolvedMessages,
-          request.model.protocol,
-          usesKimiToolSchema(request.model.providerType),
-        ),
-        request.model,
-        { unmarkedOpaquePolicy },
+      const providerMessages = projectDynamicToolSchemas(
+        resolvedMessages,
+        request.model.protocol,
+        usesKimiToolSchema(request.model.providerType),
       );
+      const targetMessages = projectMessagesForModelTarget(providerMessages, request.model, { unmarkedOpaquePolicy });
       lastAttemptMediaAttachments = collectSentMediaAttachments(
         projected,
         resolvedMessages,
@@ -1004,6 +1001,7 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
                 capturedProviderEvidence = evidence;
               }
             : undefined,
+          reasoningHistoryProjected: targetMessages !== providerMessages,
           usedContextTokensTrusted: params.usedContextTokensTrusted === true &&
             this.tokenCounting.isCurrentContextMeasured() &&
             isUnchangedModelHistory(this.context.get(), request.messages) &&

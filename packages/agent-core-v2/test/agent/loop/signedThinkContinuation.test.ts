@@ -32,6 +32,9 @@ describe('thinking-only continuation', () => {
       expect(terminal).toMatchObject({ state: 'completed', result: { type: 'completed' } });
       expect(create).toHaveBeenCalledTimes(2);
       expect(signaturesOf(create.mock.calls[1]?.[0])).toEqual([SIGNATURE]);
+      expect(storedThinking(local)).toContainEqual({
+        type: 'think', think: THINKING, encrypted: SIGNATURE, reasoningOrigin: expect.any(String),
+      });
       expect(tailRole(create.mock.calls[1]?.[0])).toBe('user');
       expect(promptCount(create.mock.calls[1]?.[0], PROMPT)).toBe(1);
       expect(promptCount(create.mock.calls[1]?.[0], CONTINUE)).toBe(1);
