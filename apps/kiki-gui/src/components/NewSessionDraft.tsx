@@ -1384,8 +1384,8 @@ export function useNewSessionDraft({
           // A failed replay does not resolve the earlier unconfirmed outcome.
           outcome = retry === undefined ? undefined : { ...retry, error: message };
         }
-        saveOutcome();
         const current = createdForRetry.current;
+        saveOutcome();
         if (!intentScope.active || current?.creationId !== creationId
           || (current.status === 'accepted' && outcome?.status !== 'accepted')) return;
         setBusy(false);

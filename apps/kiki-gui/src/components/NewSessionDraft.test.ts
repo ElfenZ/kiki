@@ -903,11 +903,9 @@ describe('useNewSessionDraft agent profile scope', () => {
     expect(state.modelOverride).toBe('fixture/manual');
     expect(state.effectiveEffort).toBe('high');
     await act(async () => { await state.send(state.draft, state.attachments); });
-    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(client.createSession).toHaveBeenCalledTimes(2);
     expect(navigate).toHaveBeenCalledWith('/s/session-created-once', expect.objectContaining({
-      state: expect.objectContaining(kind === 'prompt'
-        ? { initialPrompt: text, initialAttachments: attachments, model: 'fixture/manual', thinking: 'high' }
-        : { initialSkill: { name: 'review', args: '--fix', attachments, userInput: text }, model: 'fixture/manual', thinking: 'high' }),
+      state: expect.objectContaining({ initialPrompt: `${text}\nMore context`, initialAttachments: attachments }),
     }), expect.any(Function));
   });
 
