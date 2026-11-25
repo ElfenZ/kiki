@@ -6,6 +6,7 @@ import {
   type AgentTranscript,
   type AgentTranscriptSnapshot,
   type TranscriptAttachment,
+  type TranscriptInteraction,
   type TranscriptOperation,
   type TranscriptResponse,
 } from '@kiki/transcript';
@@ -23,9 +24,64 @@ const GLOBAL_COLLECTION_BYTES = 4 * 1024;
 const TASK_COLLECTION_BYTES = 96 * 1024;
 const TASK_ENTITY_MAX_BYTES = 6 * 1024;
 const TASK_PAGE_SOURCE_BYTES = 4 * 1024;
+const QUESTION_INLINE_BYTES = 16 * 1024;
+const ACTIVE_INTERACTION_COLLECTION_BYTES = 32 * 1024;
+const INTERACTION_PREVIEW_BYTES = 2048;
+
+function boundedInteraction(interaction: TranscriptInteraction, maxBytes = ENTITY_BYTES): TranscriptInteraction {
+  if (interaction.contentRefs !== undefined) return interaction;
+  const source = { kind: 'interaction' as const, id: interaction.interactionId };
+  if (interaction.interactionKind !== 'question' || interaction.state !== 'pending') return boundedEntity(interaction, source, maxBytes);
+  if (jsonBytes(interaction) <= Math.min(maxBytes, QUESTION_INLINE_BYTES)) return interaction;
+  return boundedEntity(interaction, source, Math.min(maxBytes, INTERACTION_PREVIEW_BYTES));
+}
+
+function boundedInteractions(interactions: readonly TranscriptInteraction[], windowBytes: number): TranscriptInteraction[] {
+  const collectionBytes = Math.min(ACTIVE_INTERACTION_COLLECTION_BYTES, Math.max(GLOBAL_COLLECTION_BYTES, Math.floor(windowBytes / 2)));
+  const selected = new Map<string, { interaction: TranscriptInteraction; bytes: number }>();
+  let bytes = 2;
+  const pending = interactions.filter((interaction) => interaction.state === 'pending');
+  for (const interaction of pending) {
+    const available = collectionBytes - bytes;
+    if (available <= 1) break;
+    const preview = boundedInteraction(interaction, Math.min(INTERACTION_PREVIEW_BYTES, available - 1));
+    const size = jsonBytes(preview) + 1;
+    if (size > available) continue;
+    selected.set(interaction.interactionId, { interaction: preview, bytes: size });
+    bytes += size;
+  }
+  for (const interaction of pending) {
+    if (interaction.interactionKind !== 'question' || interaction.contentRefs !== undefined) continue;
+    const preview = selected.get(interaction.interactionId);
+    if (preview === undefined || preview.interaction === interaction) continue;
+    const size = jsonBytes(interaction) + 1;
+    if (size - 1 > QUESTION_INLINE_BYTES || bytes - preview.bytes + size > collectionBytes) continue;
+    selected.set(interaction.interactionId, { interaction, bytes: size });
+    bytes += size - preview.bytes;
+  }
+  let resolvedBytes = 2;
+  let resolvedCount = 0;
+  for (const interaction of interactions.toReversed()) {
+    if (interaction.state === 'pending') continue;
+    if (resolvedCount >= 8) break;
+    const available = Math.min(collectionBytes - bytes, GLOBAL_COLLECTION_BYTES - resolvedBytes);
+    if (available <= 1) break;
+    const projected = boundedInteraction(interaction, INTERACTION_PREVIEW_BYTES);
+    const size = jsonBytes(projected) + 1;
+    if (size > available) continue;
+    selected.set(interaction.interactionId, { interaction: projected, bytes: size });
+    bytes += size;
+    resolvedBytes += size;
+    resolvedCount += 1;
+  }
+  return interactions.flatMap((interaction) => {
+    const projected = selected.get(interaction.interactionId);
+    return projected === undefined ? [] : [projected.interaction];
+  });
+}
 
 export function boundedTranscriptSnapshot(snapshot: AgentTranscriptSnapshot, agentId: string, direction: 'head' | 'tail' = 'tail', windowBytes = TRANSCRIPT_WINDOW_BYTES): AgentTranscriptSnapshot {
-  const interactions = boundedCollection(snapshot.interactions, 'interaction', (interaction) => interaction.interactionId);
+  const interactions = boundedInteractions(snapshot.interactions, windowBytes);
   const todos = boundedCollection(snapshot.todos, 'todo', (todo) => todo.todoId);
   const meta = snapshot.meta.contentRefs === undefined ? boundedEntity(snapshot.meta, { kind: 'meta', id: '' }, 4096) : snapshot.meta;
   const taskBudget = snapshot.tasks.length === 0 ? 2 : Math.min(TASK_COLLECTION_BYTES, Math.max(GLOBAL_COLLECTION_BYTES, Math.floor(windowBytes / 8)));
@@ -220,7 +276,7 @@ export function boundedTranscriptPageSource(snapshot: AgentTranscriptSnapshot, a
     tasks: snapshot.tasks.map(boundedPageTask),
     attachments: snapshot.attachments.map((value) => boundedAttachment(value, agentId)),
     prompts: snapshot.prompts.map((value) => boundedEntity(value, { kind: 'prompt', id: value.promptId }, undefined, agentId)),
-    interactions: snapshot.interactions.map((value) => boundedEntity(value, { kind: 'interaction', id: value.interactionId })),
+    interactions: snapshot.interactions.map((value) => boundedInteraction(value)),
     todos: snapshot.todos.map((value) => boundedEntity(value, { kind: 'todo', id: value.todoId })),
     meta: boundedEntity(snapshot.meta, { kind: 'meta', id: '' }),
   };
@@ -242,7 +298,7 @@ function boundedItems(items: AgentTranscriptSnapshot['items'], budget: number, d
 
 function boundedCollection<T extends object>(
   values: readonly T[],
-  kind: 'task' | 'attachment' | 'prompt' | 'interaction' | 'todo',
+  kind: 'task' | 'attachment' | 'prompt' | 'todo',
   id: (value: T) => string,
   project?: (value: T) => T,
   required: ReadonlySet<string> = new Set(),
@@ -360,7 +416,7 @@ export function boundedTranscriptOps(ops: readonly TranscriptOperation[], transc
       case 'task.upsert': return { ...op, task: boundedEntity(op.task, { kind: 'task', id: op.task.taskId }, entityBytes) };
       case 'attachment.upsert': return { ...op, attachment: boundedAttachment(op.attachment, transcript.agentId) };
       case 'prompt.upsert': return { ...op, prompt: boundedEntity(op.prompt, { kind: 'prompt', id: op.prompt.promptId }, undefined, transcript.agentId) };
-      case 'interaction.upsert': return { ...op, interaction: boundedEntity(op.interaction, { kind: 'interaction', id: op.interaction.interactionId }) };
+      case 'interaction.upsert': return { ...op, interaction: boundedInteraction(op.interaction) };
       case 'todo.upsert': return { ...op, todo: boundedEntity(op.todo, { kind: 'todo', id: op.todo.todoId }) };
       case 'marker.upsert': return { ...op, item: boundedEntity(op.item, { kind: 'marker', id: op.item.markerId }) };
       case 'meta.merge': return { ...op, meta: boundedEntity(op.meta, { kind: 'meta', id: '' }) };

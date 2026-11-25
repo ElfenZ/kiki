@@ -475,6 +475,8 @@ export const composerEn = {
   'ia.planEnter.body': 'Kiki wants to enter plan mode: research and propose a plan before acting.',
   'ia.planEnter.title': 'Enter plan mode?',
   'ia.question.answerUnavailable': 'The answer is not available in this record.',
+  'ia.question.contentUnavailable': 'The question could not be loaded.',
+  'ia.question.readLimit': 'The question is too long to load in the answer form. Dismiss it and ask for a shorter version.',
   'ia.question.answered': 'Question answered',
   'ia.question.cancelled': 'Question cancelled',
   'ia.question.cancelled.aborted': 'The question was stopped before an answer was received.',

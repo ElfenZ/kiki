@@ -475,6 +475,8 @@ export const composerZh = {
   'ia.planEnter.body': 'Kiki 想先进入计划模式：先调研并给出方案，再动手。',
   'ia.planEnter.title': '进入计划模式？',
   'ia.question.answerUnavailable': '这条记录中没有保存回答。',
+  'ia.question.contentUnavailable': '未能加载问题。',
+  'ia.question.readLimit': '问题内容太长，无法在答题框中完整加载。可先忽略，再请 Kiki 简化问题。',
   'ia.question.answered': '问题已回答',
   'ia.question.cancelled': '问题已取消',
   'ia.question.cancelled.aborted': '提问已停止，没有收到回答。',

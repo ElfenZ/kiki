@@ -39,7 +39,7 @@ import { Markdown } from './Markdown';
 import { HistoryLine } from './ActivityHistory';
 import { PathText, splitPath } from './PathText';
 import { SshApprovalCard } from './ssh/SshApprovalCard';
-import { useContentContinuation, useTranscriptController, type ContentBodySource } from './transcriptDetail';
+import { useContentContinuation, useTranscriptController, useTranscriptTarget, type ContentBodySource } from './transcriptDetail';
 
 type ApprovalIntent = 'allow-once' | 'allow-always' | 'allow-rule' | 'reject-once';
 
@@ -1394,16 +1394,24 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName, stic
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+  const source: ContentBodySource | undefined = block.outcome === undefined
+    ? { kind: 'interaction', id: block.request.question_id } : undefined;
+  const target = useTranscriptTarget();
+  const ownerAgentId = block.originAgentId ?? target?.agentId;
+  const controller = useTranscriptController();
+  const { pending, canRequest } = useContentContinuation(source, REQUEST_ROOTS, ownerAgentId);
+  const exceedsReadBudget = ownerAgentId !== undefined && pending.some((ref) => controller?.isContentRange(ownerAgentId, ref));
+  const questionsReady = pending.length === 0 && block.request.questions.length > 0;
 
   if (block.outcome !== undefined) return <HistoryLine node={block} originName={originAgentName} />;
 
   const answerFor = (id: string): QuestionItemAnswer => selections[id] ?? { optionIds: [], otherText: '' };
   const isItemAnswered = (item: (typeof block.request.questions)[number]): boolean =>
     isQuestionItemAnswered(item, answerFor(item.id));
-  const unansweredCount = block.request.questions.filter((item) => !isItemAnswered(item)).length;
+  const unansweredCount = questionsReady ? block.request.questions.filter((item) => !isItemAnswered(item)).length : 0;
 
   const submit = () => {
-    if (responding.current || block.outcome !== undefined || unansweredCount > 0) return;
+    if (responding.current || block.outcome !== undefined || !questionsReady || unansweredCount > 0) return;
     const answers = buildQuestionAnswers(block.request.questions, selections);
     if (answers === undefined) return;
     responding.current = true;
@@ -1449,7 +1457,7 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName, stic
   const actions = sent === null ? (
     <div className="flex shrink-0 items-center gap-2">
       <button type="button" data-question-dismiss disabled={busy} onClick={dismiss} className={SECONDARY_BUTTON}>{t('ia.dismiss')}</button>
-      <button type="button" data-question-submit disabled={busy || unansweredCount > 0} title={unansweredCount > 0 ? tp('ia.unanswered', unansweredCount) : undefined} onClick={submit} className={PRIMARY_BUTTON}>
+      <button type="button" data-question-submit disabled={busy || !questionsReady || unansweredCount > 0} title={unansweredCount > 0 ? tp('ia.unanswered', unansweredCount) : undefined} onClick={submit} className={PRIMARY_BUTTON}>
         {busy ? t('ia.sending') : t('ia.submit')}
       </button>
     </div>
@@ -1460,7 +1468,13 @@ function QuestionCardContent({ block, onAnswer, onDismiss, originAgentName, stic
       {labelInSlot ? (headSlot === null ? null : createPortal(label, headSlot)) : null}
       {actionsInSlot ? (actionsSlot === null ? null : createPortal(actions, actionsSlot)) : null}
       <div className={stickyActions ? 'space-y-2 pt-0.5 pb-2' : 'space-y-4'}>
-        {block.request.questions.map((item) => (
+        {exceedsReadBudget ? (
+          <p role="alert" className="text-[12px] text-danger">{t('ia.question.readLimit')}</p>
+        ) : !questionsReady && pending.length > 0 && canRequest && (controller === undefined || ownerAgentId !== undefined) ? (
+          <ContentContinuation source={source} roots={REQUEST_ROOTS} label={t('ia.kikiAsks')} callerAgentId={ownerAgentId} excludeRanges />
+        ) : !questionsReady ? (
+          <p role="alert" className="text-[12px] text-danger">{t('ia.question.contentUnavailable')}</p>
+        ) : block.request.questions.map((item) => (
           <QuestionItemView key={item.id} item={item} answer={answerFor(item.id)} onChange={(next) => { setSelections((prev) => ({ ...prev, [item.id]: next })); }} />
         ))}
         {actionsInSlot ? null : <div className={`flex items-center justify-end gap-2 ${stickyActions ? 'sticky bottom-0 z-10 bg-panel pt-1.5 pb-2' : ''}`}>
