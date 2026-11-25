@@ -24,7 +24,7 @@ export function getCordisCanonicalAbi(): Canonical {
       const parent = scope.scopeOf(ctx as any) ?? ctx.scopeKey;
       if (parent && !scope.scopeParentOf(key)) scope.bindScopeParent(key, parent);
       const created = scope.createScope(ctx as any, key);
-      return { ctx: created.ctx as any, dispose: created.dispose };
+      return { ctx: created.ctx as any, dispose: () => created.dispose() };
     },
     bindScopeParent: scope.bindScopeParent,
     scopeParentOf: scope.scopeParentOf,

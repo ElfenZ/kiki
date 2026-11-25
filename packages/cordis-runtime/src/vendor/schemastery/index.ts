@@ -623,7 +623,7 @@ Schema.arrayBuffer = function arrayBuffer(encoding?: 'hex' | 'base64'): any {
     Schema.is(SharedArrayBuffer),
     Schema.transform(Schema.any<ArrayBufferView>(), (value, options) => {
       if (Binary.isSource(value)) return Binary.fromSource(value)
-      throw new ValidationError(`expected ArrayBufferSource but got ${value}`, options)
+      throw new ValidationError(`expected ArrayBufferSource but got ${String(value)}`, options)
     }, true),
     ...encoding ? [Schema.transform(Schema.string(), (value, options) => {
       try {
@@ -723,7 +723,7 @@ Schema.extend('bitset', (data, { bits, meta }, options) => {
   } else if (Array.isArray(data)) {
     keys = data
     for (const key of keys) {
-      if (typeof key !== 'string') throw new ValidationError(`expected string but got ${key}`, options)
+      if (typeof key !== 'string') throw new ValidationError(`expected string but got ${String(key)}`, options)
       if (key in bits!) value |= bits![key]!
     }
   } else {
@@ -744,7 +744,7 @@ Schema.extend('is', (data, { constructor }, options) => {
     throw new ValidationError(`expected ${constructor.name} but got ${data}`, options)
   } else {
     if (isNullable(data)) {
-      throw new ValidationError(`expected ${constructor} but got ${data}`, options)
+      throw new ValidationError(`expected ${String(constructor)} but got ${String(data)}`, options)
     }
     let prototype = Object.getPrototypeOf(data)
     while (prototype) {
@@ -822,32 +822,32 @@ Schema.extend('object', (data, { dict }, options, strict) => {
   return [result]
 })
 
-Schema.extend('union', (data, { list, toString }, options, strict) => {
+Schema.extend('union', (data, view, options, strict) => {
   const messages: any[] = []
-  for (const inner of list!) {
+  for (const inner of view.list!) {
     try {
       return Schema.resolve(data, inner, options, strict)
     } catch (error) {
       messages.push(error)
     }
   }
-  throw new ValidationError(`expected ${toString()} but got ${JSON.stringify(data)}`, options)
+  throw new ValidationError(`expected ${view.toString()} but got ${JSON.stringify(data)}`, options)
 })
 
-Schema.extend('intersect', (data, { list, toString }, options, strict) => {
-  if (!list!.length) return [data]
+Schema.extend('intersect', (data, view, options, strict) => {
+  if (!view.list!.length) return [data]
   let result
-  for (const inner of list!) {
+  for (const inner of view.list!) {
     const value: any = Schema.resolve(data, inner, options, true)[0]
     if (isNullable(value)) continue
     if (isNullable(result)) {
       result = value
     } else if (typeof result !== typeof value) {
-      throw new ValidationError(`expected ${toString()} but got ${JSON.stringify(data)}`, options)
+      throw new ValidationError(`expected ${view.toString()} but got ${JSON.stringify(data)}`, options)
     } else if (typeof value === 'object') {
       merge(result ??= {}, value)
     } else if (result !== value) {
-      throw new ValidationError(`expected ${toString()} but got ${JSON.stringify(data)}`, options)
+      throw new ValidationError(`expected ${view.toString()} but got ${JSON.stringify(data)}`, options)
     }
   }
   if (!strict && isPlainObject(data)) merge(result, data)
@@ -949,7 +949,7 @@ defineMethod('object', ['dict'], ({ dict }) => {
 })
 
 defineMethod('union', ['list'], ({ list }, inline) => {
-  const result = list!.map(({ toString: format }) => format()).join(' | ')
+  const result = list!.map((inner) => inner.toString()).join(' | ')
   return inline ? `(${result})` : result
 })
 

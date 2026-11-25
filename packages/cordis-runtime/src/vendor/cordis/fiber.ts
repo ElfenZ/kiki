@@ -29,7 +29,8 @@ export class ValidationError extends TypeError {
   constructor(issues: readonly StandardSchemaV1.Issue[]) {
     super(`invalid config:\n` + issues.map(issue => {
       if (issue.path) {
-        return `  - ${issue.message} (at ${issue.path.join('.')})`
+        const path = issue.path.map(segment => String(typeof segment === 'object' ? segment.key : segment)).join('.')
+        return `  - ${issue.message} (at ${path})`
       } else {
         return `  - ${issue.message}`
       }
@@ -371,7 +372,7 @@ export class Fiber {
   }
 
   async updateConfig(rawConfig: unknown): Promise<void> {
-    await this.update(rawConfig)
+    this.update(rawConfig)
     await this.await()
   }
 
