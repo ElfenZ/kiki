@@ -4,6 +4,9 @@ import { decisionProtocolForProviderType, type ProbeProviderRequest, type ProbeP
 import {
   probeProviderModels,
   refreshProviderModels,
+  isManagedKimiCodeBaseUrl,
+  isOpenPlatformId,
+  type DiscoveredModel as OAuthDiscoveredModel,
   type ManagedKimiConfigShape,
   type ManagedKimiOAuthRef,
   type RefreshProviderHost,
@@ -36,11 +39,15 @@ import {
 import {
   IProviderDiscoveryService,
   ModelCatalogChanged,
+  type DiscoveredModel,
   type DiscoveredProviderModels,
   type ListDiscoveredModelsResponse,
   type RefreshProviderModelsOptions,
   type RefreshProviderModelsResponse,
 } from './discovery';
+import type { ModelsDevCatalog } from './modelsDev';
+import { matchModelsDevModel } from './modelsDevMatch';
+import { IModelsDevUpstreamService } from './modelsDevUpstream';
 
 interface StaticExclusion {
   readonly providers: Readonly<Record<string, ProviderConfig>>;
@@ -69,6 +76,7 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
     @IEventService private readonly events: IEventService,
     @IAgentIdentity private readonly identity: IAgentIdentity,
     @IModelService private readonly modelService: IModelService,
+    @IModelsDevUpstreamService private readonly catalogUpstream: IModelsDevUpstreamService,
   ) {}
 
   async listDiscoveredModels(): Promise<ListDiscoveredModelsResponse> {
@@ -101,7 +109,11 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
   async probeProviderModels(draft: ProbeProviderRequest): Promise<ProbeProviderResponse> {
     if (decisionProtocolForProviderType(draft.type) !== undefined) throw new Error2('config.invalid', 'Decision connections use the synthetic decision probe, not chat model discovery');
     await this.config.reload();
-    return probeProviderModels({ type: draft.type, baseUrl: draft.base_url, apiKey: draft.api_key });
+    const result = await probeProviderModels({ type: draft.type, baseUrl: draft.base_url, apiKey: draft.api_key });
+    if (!result.ok) return result;
+    const models = result.details.map(toDiscoveredModel);
+    const matches = await this.matchDiscovery(models, async () => (await this.identity.resolved()).outboundUserAgent);
+    return { ok: true, models: result.models, details: models.map((model) => fillDiscoveryMetadata(model, matches.get(model.remote_id))) };
   }
 
   private customRegistrySource(provider: ProviderConfig): { readonly url: string; readonly apiKey: string } | undefined {
@@ -180,6 +192,12 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
       scope: options.scope,
       providerId: options.providerId,
     });
+    const genericIds = new Set(Object.entries(scoped.providers).filter(([id, provider]) =>
+      !isOpenPlatformId(id) && provider.oauth === undefined && provider['source'] === undefined && !isManagedKimiCodeBaseUrl(typeof provider.baseUrl === 'string' ? provider.baseUrl : undefined),
+    ).map(([id]) => id));
+    const genericModels = (result.discovered ?? []).filter((group) => genericIds.has(group.providerId))
+      .flatMap((group) => group.models.map(toDiscoveredModel));
+    const matches = await this.matchDiscovery(genericModels, outboundUserAgent);
     const attemptedAt = Date.now();
     for (const group of result.discovered ?? []) {
       const connection = connections.get(group.providerId);
@@ -190,13 +208,9 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
           provider_id: group.providerId,
           fetched_at: group.fetchedAt,
           attempted_at: attemptedAt,
-          models: group.models.map((model) => ({
-            remote_id: model.remoteId,
-            display_name: model.displayName,
-            max_context_size: model.maxContextSize,
-            capabilities: model.capabilities === undefined ? undefined : [...model.capabilities],
-            support_efforts: model.supportEfforts === undefined ? undefined : [...model.supportEfforts],
-          })),
+          models: group.models.map((model) => genericIds.has(group.providerId)
+            ? fillDiscoveryMetadata(toDiscoveredModel(model), matches.get(model.remoteId))
+            : toDiscoveredModel(model)),
         },
       });
     }
@@ -226,6 +240,21 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
       this.events.publish(new ModelCatalogChanged({ payload: response }));
     }
     return response;
+  }
+
+  private async matchDiscovery(models: readonly DiscoveredModel[], userAgent: string | (() => Promise<string>)): Promise<Map<string, DiscoveredModel | undefined>> {
+    if (models.length === 0) return new Map();
+    const local = await this.catalogUpstream.getCatalog(userAgent, { preferLocal: true, backgroundRefresh: false });
+    const ids = [...new Set(models.map((model) => model.remote_id))];
+    const matches = new Map(ids.map((id) => [id, matchModelsDevModel(local, id)]));
+    const missing = ids.filter((id) => matches.get(id) === undefined);
+    if (missing.length > 0) {
+      const refreshed = await refreshDiscoveryCatalog(this.catalogUpstream, userAgent);
+      if (refreshed !== undefined && refreshed !== local) {
+        for (const id of missing) matches.set(id, matchModelsDevModel(refreshed, id));
+      }
+    }
+    return matches;
   }
 
   private effectiveModelSource(provider: ProviderConfig): ModelSource | undefined {
@@ -387,6 +416,51 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
       });
     }
     return tokenProvider.getAccessToken();
+  }
+}
+
+function toDiscoveredModel(model: OAuthDiscoveredModel): DiscoveredModel {
+  return {
+    remote_id: model.remoteId,
+    display_name: model.displayName,
+    max_context_size: model.maxContextSize,
+    max_output_size: model.maxOutputSize,
+    default_effort: model.defaultEffort,
+    capabilities: model.capabilities === undefined ? undefined : [...model.capabilities],
+    support_efforts: model.supportEfforts === undefined ? undefined : [...model.supportEfforts],
+  };
+}
+
+function fillDiscoveryMetadata(model: DiscoveredModel, match?: DiscoveredModel): DiscoveredModel {
+  if (match === undefined) return model;
+  const supportEfforts = model.support_efforts ?? match.support_efforts;
+  const defaultEffort = match.default_effort;
+  return {
+    remote_id: model.remote_id,
+    display_name: model.display_name ?? match.display_name,
+    max_context_size: model.max_context_size ?? match.max_context_size,
+    max_output_size: model.max_output_size ?? match.max_output_size,
+    default_effort: model.default_effort ?? (defaultEffort !== undefined && supportEfforts?.includes(defaultEffort) ? defaultEffort : undefined),
+    capabilities: model.capabilities ?? match.capabilities,
+    support_efforts: supportEfforts,
+  };
+}
+
+async function refreshDiscoveryCatalog(upstream: IModelsDevUpstreamService, userAgent: string | (() => Promise<string>)): Promise<ModelsDevCatalog | undefined> {
+  const timeoutMs = 3000;
+  let cancelDeadline: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      upstream.getCatalog(userAgent, { forceRefresh: true, timeoutMs }),
+      new Promise<undefined>((resolve) => {
+        const deadline = setTimeout(() => { resolve(undefined); }, timeoutMs);
+        cancelDeadline = () => { clearTimeout(deadline); };
+      }),
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    cancelDeadline?.();
   }
 }
 

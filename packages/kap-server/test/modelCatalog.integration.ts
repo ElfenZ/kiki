@@ -13,6 +13,7 @@ import {
   type IProviderDiscoveryService as IProviderDiscoveryServiceType,
   type ScopeSeed,
 } from '@kiki/agent-core-v2';
+import type { ModelEntity, ProbeProviderResponse } from '@kiki/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerModelCatalogRoutes } from '../src/routes/modelCatalog';
@@ -656,20 +657,25 @@ describe('server-v2 /api model/provider catalog', () => {
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const providerFetch = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const href = hrefOf(input);
+      if (href === 'https://models.dev/api.json') return Response.json({});
       if (!href.startsWith('https://draft.example.test/')) return originalFetch(input, init);
       expect(href).toBe('https://draft.example.test/v1/models');
       const credential = new Headers(init?.headers).get('Authorization');
-      if (credential === 'Bearer draft-success') return Response.json({ data: [{ id: 'new-model' }] });
+      if (credential === 'Bearer draft-success') return Response.json({ models: [
+        'id-only',
+        { id: 'remote/team-model', displayName: 'Team model', inputTokenLimit: 32768, outputTokenLimit: 4096, capabilities: ['thinking', 'tool_use'], supportEfforts: ['low', 'high'], defaultEffort: 'high' },
+      ] });
       if (credential === 'Bearer draft-401') return Response.json({ error: 'draft-401' }, { status: 401 });
       if (credential === 'Bearer draft-404') return new Response('missing', { status: 404 });
       throw new TypeError('draft-network credential echoed');
     });
     vi.stubGlobal('fetch', providerFetch);
     const draft = { type: 'openai', base_url: 'https://draft.example.test/v1', api_key: 'draft-success' };
-    const success = await postJson<unknown>('/api/providers:probe', draft);
+    const success = await postJson<ProbeProviderResponse>('/api/providers:probe', draft);
     expect(success.status).toBe(200);
     expect(success.body.code).toBe(0);
-    expect(success.body.data).toEqual({ ok: true, models: ['new-model'] });
+    const model = { remote_id: 'remote/team-model', display_name: 'Team model', max_context_size: 32768, max_output_size: 4096, capabilities: ['thinking', 'tool_use'], support_efforts: ['low', 'high'], default_effort: 'high' };
+    expect(success.body.data).toEqual({ ok: true, models: ['id-only', model.remote_id], details: [{ remote_id: 'id-only' }, model] });
     const unauthorized = await postJson<unknown>('/api/providers:probe', { ...draft, api_key: 'draft-401' });
     expect(unauthorized.body.data).toEqual({ ok: false, error: {
       kind: 'unauthorized', status: 401, message: 'Provider rejected the credentials (HTTP 401).',
@@ -687,6 +693,12 @@ describe('server-v2 /api model/provider catalog', () => {
     expect(await readFile(join(home!, 'config.toml'), 'utf8')).toBe(before);
     expect((await getJson<{ items: unknown[] }>('/api/discovered-models')).body.data.items).toEqual([]);
     expect(providerFetch.mock.calls.filter(([input]) => hrefOf(input).startsWith('https://draft.example.test/'))).toHaveLength(4);
+
+    const created = await postJson<unknown>('/api/providers', { ...draft, id: 'gateway', models: [model] });
+    expect(created.body.code).toBe(0);
+    const loaded = await getJson<ModelEntity>(`/api/models/${encodeURIComponent('gateway/remote/team-model')}`);
+    expect(loaded.body.code).toBe(0);
+    expect(loaded.body.data).toMatchObject({ ...model, id: 'gateway/remote/team-model', provider_id: 'gateway' });
   });
 
   it('forwards a draft key on single-provider refresh without adding it to collection refresh', async () => {

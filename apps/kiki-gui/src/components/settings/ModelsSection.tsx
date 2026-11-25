@@ -955,8 +955,10 @@ export function CatalogRefreshCard() {
         remote_id: choice.model.remote_id,
         display_name: choice.model.display_name,
         max_context_size: context,
+        max_output_size: choice.model.max_output_size,
         capabilities,
         support_efforts: efforts,
+        default_effort: choice.model.default_effort,
         ...protocolCreateField(protocol),
       });
       setSelected('');

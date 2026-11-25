@@ -1,5 +1,5 @@
 import { KIMI_CODE_PROVIDER_NAME } from '@kiki/oauth';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createScopedTestHost } from '#/_base/di/test';
 import { isError2 } from '#/_base/errors/errors';
@@ -12,6 +12,7 @@ import { ConfigRegistry } from '#/app/config/configService';
 import { IEventService } from '#/app/event/event';
 import { IProviderDiscoveryService } from '#/app/kosongConfig/discovery';
 import '#/app/kosongConfig/discoveryService';
+import { resetModelsDevUpstreamForTest, setModelsDevUpstreamForTest } from '#/app/kosongConfig/modelsDevUpstream';
 import { IKosongConfigService } from '#/app/kosongConfig/kosongConfig';
 import '#/app/kosongConfig/kosongConfigService';
 import '#/kosong/model/errors';
@@ -85,12 +86,54 @@ function catalogResponse(...ids: string[]): Response {
   return Response.json({ data: ids.map((id) => ({ id })) });
 }
 
+beforeEach(() => {
+  setModelsDevUpstreamForTest({ builtInCatalog: {}, fetchImpl: vi.fn(async () => Response.json({})) });
+});
+
 afterEach(() => {
+  resetModelsDevUpstreamForTest();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 describe('manual provider discovery', () => {
+  it('fills missing metadata from a directory match, keeping gateway limits and ambiguous IDs', async () => {
+    const upstream = vi.fn(async () => Response.json({}));
+    setModelsDevUpstreamForTest({ fetchImpl: upstream, builtInCatalog: {
+      google: { models: { 'gemini-example': { limit: { context: 200000, output: 16000 }, reasoning: true, reasoning_options: [{ type: 'effort', values: ['low', 'high'] }], modalities: { input: ['image'] } } } },
+      first: { models: { ambiguous: { limit: { context: 9000, output: 3000 } } } },
+      second: { models: { ambiguous: { limit: { context: 8000, output: 1000 } } } },
+    } });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ models: [
+      { id: 'vendor/gemini-example-high', outputTokenLimit: 4096 },
+      { name: 'models/ambiguous', inputTokenLimit: 1024 },
+    ] })));
+    const { host, discovery } = await createHost(sections);
+    try {
+      const probe = await discovery.probeProviderModels({ type: 'openai', base_url: connection.baseUrl, api_key: connection.apiKey });
+      expect(probe).toEqual({ ok: true, models: ['vendor/gemini-example-high', 'ambiguous'], details: [
+        { remote_id: 'vendor/gemini-example-high', max_context_size: 200000, max_output_size: 4096, capabilities: ['image_in', 'thinking', 'tool_use'], support_efforts: ['low', 'high'], default_effort: 'high' },
+        { remote_id: 'ambiguous', max_context_size: 1024 },
+      ] });
+      const refreshed = await discovery.refreshProviderModels({ providerId: 'gateway' });
+      expect(refreshed.discovered?.[0]?.models).toEqual(probe.ok ? probe.details : undefined);
+      expect(upstream).toHaveBeenCalled();
+    } finally { await host.dispose(); }
+  });
+
+  it('returns gateway metadata even if directory lookup never responds', async () => {
+    const upstream = vi.fn(() => new Promise<Response>(() => {}));
+    setModelsDevUpstreamForTest({ fetchImpl: upstream });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json([{ id: 'unknown', context_window: 64000, max_tokens: 4096 }])));
+    const { host, discovery } = await createHost(sections);
+    vi.useFakeTimers();
+    try {
+      const pending = discovery.probeProviderModels({ type: 'openai', base_url: connection.baseUrl, api_key: connection.apiKey });
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await pending).toEqual({ ok: true, models: ['unknown'], details: [{ remote_id: 'unknown', max_context_size: 64000, max_output_size: 4096 }] });
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); await host.dispose(); }
+  });
   it('refreshes with an explicit runtime variable through the service without copying it into config', async () => {
     vi.stubEnv('EXAMPLE_PROVIDER_KEY', 'runtime-fixture');
     const fetchMock = vi.fn(async () => catalogResponse('remote-new'));

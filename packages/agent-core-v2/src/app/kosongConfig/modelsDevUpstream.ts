@@ -41,12 +41,19 @@ export interface ModelsDevUpstreamOptions {
   readonly builtInCatalog?: ModelsDevCatalog;
 }
 
+interface ModelsDevCatalogOptions {
+  readonly preferLocal?: boolean;
+  readonly backgroundRefresh?: boolean;
+  readonly forceRefresh?: boolean;
+  readonly timeoutMs?: number;
+}
+
 export interface IModelsDevUpstreamService {
   readonly _serviceBrand: undefined;
   upstreamFetch(): typeof fetch;
   getCatalog(
     userAgent: string | (() => Promise<string>),
-    options?: { preferLocal?: boolean },
+    options?: ModelsDevCatalogOptions,
   ): Promise<ModelsDevCatalog>;
 }
 
@@ -109,24 +116,35 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
 
   async getCatalog(
     userAgent: string | (() => Promise<string>),
-    options: { preferLocal?: boolean } = {},
+    options: ModelsDevCatalogOptions = {},
   ): Promise<ModelsDevCatalog> {
     const now = this.now();
-    if (this.cache !== undefined && now - this.cache.fetchedAt < CACHE_TTL_MS) {
+    if (options.preferLocal && options.backgroundRefresh === false && !options.forceRefresh) {
+      const bundled = this.builtInCatalog() ?? {};
+      const cached = this.cache?.catalog ?? {};
+      return Object.fromEntries([...new Set([...Object.keys(bundled), ...Object.keys(cached)])].map((id) => [id, {
+        ...bundled[id],
+        ...cached[id],
+        models: { ...bundled[id]?.models, ...cached[id]?.models },
+      }]));
+    }
+    if (!options.forceRefresh && this.cache !== undefined && now - this.cache.fetchedAt < CACHE_TTL_MS) {
       return this.cache.catalog;
     }
     const local = this.cache?.catalog ?? this.builtInCatalog();
-    if (options.preferLocal === true && local !== undefined) {
-      if (now >= this.retryAt) void this.refreshCatalog(userAgent).catch(() => {});
-      return local;
+    if (!options.forceRefresh && options.preferLocal === true) {
+      if (local !== undefined) {
+        if (now >= this.retryAt) void this.refreshCatalog(userAgent).catch(() => {});
+        return local;
+      }
     }
-    return this.refreshCatalog(userAgent);
+    return this.refreshCatalog(userAgent, options.timeoutMs);
   }
 
-  private refreshCatalog(userAgent: string | (() => Promise<string>)): Promise<ModelsDevCatalog> {
+  private refreshCatalog(userAgent: string | (() => Promise<string>), timeoutMs?: number): Promise<ModelsDevCatalog> {
     this.inFlight ??= Promise.resolve()
       .then(() => typeof userAgent === 'string' ? userAgent : userAgent())
-      .then((ua) => this.fetchAndCache(ua))
+      .then((ua) => this.fetchAndCache(ua, timeoutMs))
       .finally(() => {
         this.retryAt = this.now() + CACHE_TTL_MS;
         this.inFlight = undefined;
@@ -134,11 +152,11 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
     return this.inFlight;
   }
 
-  private async fetchAndCache(userAgent: string): Promise<ModelsDevCatalog> {
+  private async fetchAndCache(userAgent: string, timeoutMs = UPSTREAM_FETCH_TIMEOUT_MS): Promise<ModelsDevCatalog> {
     try {
       const res = await this.upstreamFetch()(MODELS_DEV_URL, {
         headers: { Accept: 'application/json', 'User-Agent': userAgent },
-        signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) {
         throw new Error2(CoreErrors.codes.INTERNAL, `HTTP ${res.status}`, {
@@ -188,7 +206,7 @@ export function upstreamFetch(): typeof fetch {
 
 export async function getModelsDevCatalog(
   userAgent: string | (() => Promise<string>),
-  options: { preferLocal?: boolean } = {},
+  options: ModelsDevCatalogOptions = {},
 ): Promise<ModelsDevCatalog> {
   return defaultUpstreamClient.getCatalog(userAgent, options);
 }
@@ -227,6 +245,7 @@ function toModelItem(model: ModelsDevModel): ModelsDevModelItem {
     ...(model.supportEfforts !== undefined ? { support_efforts: model.supportEfforts } : {}),
     id: model.id,
     max_context_size: model.capability.max_context_tokens,
+    max_output_size: Number.isSafeInteger(model.maxOutputSize) ? model.maxOutputSize : undefined,
     reasoning: model.capability.thinking,
   };
 }
