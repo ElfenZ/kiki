@@ -218,6 +218,14 @@ export function dismissToast(id: number): void {
   emit();
 }
 
+/** Compatibility helper for mobile route transitions; errors still auto-dismiss on their own. */
+export function clearErrorToasts(): void {
+  const errorToasts = toasts.filter((item) => item.tone === 'error');
+  if (errorToasts.length === 0) return;
+  toasts = toasts.filter((item) => item.tone !== 'error');
+  for (const item of errorToasts) toastManager.close(String(item.id));
+  emit();
+}
 
 /** Test hook: reset the queue and id counter between cases. */
 export function clearToasts(): void {
