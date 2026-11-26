@@ -26,7 +26,6 @@ import {
 } from '@kiki/session-core';
 import { errorText } from '@kiki/session-core/i18n';
 import { appendToDraft } from '@kiki/session-core/composer';
-import { readLastSessionId } from '@kiki/session-core/settings';
 
 import { useI18n } from '../../i18n';
 import { API_CODES, ApiError } from '../../lib/client';
@@ -317,9 +316,8 @@ export function buildPluginPanelHref(input: {
 }): string {
   const params = new URLSearchParams();
   params.set('panel', `${input.pluginId}:${input.panelId}`);
-  const effectiveSessionId = input.sessionId ?? readLastSessionId();
-  if (effectiveSessionId !== undefined && effectiveSessionId !== '') {
-    params.set('session', effectiveSessionId);
+  if (input.sessionId !== undefined && input.sessionId !== '') {
+    params.set('session', input.sessionId);
   } else if (input.workspaceId !== undefined && input.workspaceId !== '') {
     params.set('workspace', input.workspaceId);
   }
@@ -378,11 +376,12 @@ export function useExecutePluginSlotAction() {
           onOpenPanel(pluginId, action.panelId);
           return true;
         }
-        if (mediaPreview?.openPluginPanel !== undefined) {
+        if (mediaPreview?.openPluginPanel !== undefined && mediaPreview.sessionId === sessionId) {
           mediaPreview.openPluginPanel(pluginId, action.panelId, label);
           return true;
         }
         if (
+          sessionId !== undefined && sessionId !== '' &&
           requestSessionPluginPanelOpen(
             { pluginId, panelId: action.panelId, title: label },
             sessionId,
@@ -390,7 +389,7 @@ export function useExecutePluginSlotAction() {
         ) {
           return true;
         }
-        const targetSessionId = sessionId ?? readLastSessionId();
+        const targetSessionId = sessionId;
         if (targetSessionId !== undefined && targetSessionId !== '') {
           const targetRoute = `/s/${encodeURIComponent(targetSessionId)}`;
           const alreadyAtTargetSession =

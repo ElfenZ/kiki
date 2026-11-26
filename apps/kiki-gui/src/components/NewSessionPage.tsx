@@ -30,6 +30,8 @@ import { Popover } from '@base-ui/react/popover';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Composer } from './Composer';
+import { MediaPreviewProvider, useMediaPreview } from './mediaPreview';
+import { MediaPreviewContext } from './mediaPreviewContext';
 import { usePopoverDismiss } from './ComposerControls';
 import { POPOVER_SURFACE_CLASS } from './SearchableSelect';
 import {
@@ -81,6 +83,16 @@ import { composerInputOf } from '../lib/composerInput';
  * internal name the server filed it under — the date and id in that name are
  * never the user's words. `undefined` means the target is still undecided.
  */
+function PreviewSeat({ seat }: { seat: ConversationSeat }) {
+  const mediaPreview = useMediaPreview();
+  const previewSeat = useMemo(() => ({
+    ...seat,
+    composer: <MediaPreviewContext.Provider value={mediaPreview}>{seat.composer}</MediaPreviewContext.Provider>,
+  }), [seat, mediaPreview]);
+  useRegisterSeat(previewSeat);
+  return null;
+}
+
 function workspaceChipLabel(state: NewSessionDraftState): string | undefined {
   const cwd = state.cwd.trim();
   if (cwd !== '') {
@@ -612,13 +624,17 @@ function NewSessionPageContent({
       t,
     ],
   );
-  useRegisterSeat(seat);
-
   const { sidebarOpen } = useSidebarContext();
 
   return (
     <>
-      {slots.header !== null
+      <MediaPreviewProvider
+        key={mentionScopeKey}
+        cwd={cwd !== '' ? cwd : state.effectiveWorkspace?.root}
+        registerSessionOpener={false}
+      >
+        <PreviewSeat seat={seat} />
+        {slots.header !== null
         ? createPortal(
             <header className="flex h-12 shrink-0 items-center gap-2 bg-paper px-4 md:gap-3 md:border-b md:border-hairline md:bg-panel">
               <button
@@ -642,6 +658,7 @@ function NewSessionPageContent({
             slots.header,
           )
         : null}
+      </MediaPreviewProvider>
 
       {/* Hero masthead: the wordmark as the composition's lead, the claim
           under it, then one quiet target row (where this session runs and the
