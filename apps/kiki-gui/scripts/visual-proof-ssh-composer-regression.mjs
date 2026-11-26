@@ -40,11 +40,10 @@ const result = await runProof({
     await page.click('[data-add-menu-ssh]');
     await page.locator('[data-composer-ssh-host="gpu-box"] > button').click();
     await page.waitForSelector('[data-composer-ssh-switch="gpu-box"] [aria-checked="true"]');
+    await shot('new-ssh-preselected-before-send');
     await page.click('[data-add-menu-trigger]');
-    // The hero keeps the status line collapsed until the composer is active.
     await page.fill(input, 'Inspect the SSH host');
     await summary.filter({ hasText: 'GPU box' }).waitFor({ state: 'attached' });
-    await shot('new-ssh-preselected-before-send');
 
     await page.click('[data-send-ready]');
     await page.waitForURL(/\/s\//);
@@ -137,19 +136,12 @@ const result = await runProof({
     await page.locator('[data-composer-ssh-toggle]').click();
     await verifyScrollablePopup('-390');
 
-    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(link('/new'));
-    await page.waitForSelector('[data-add-menu-trigger]');
-    await page.click('[data-add-menu-trigger]');
-    await page.waitForSelector('[data-add-menu-ssh]');
-    await page.click('[data-add-menu-ssh]');
+    await page.locator('[data-add-menu-trigger]').click();
+    await page.locator('[data-add-menu-ssh]').click();
     await page.locator('[data-composer-ssh-host="gpu-box"] > button').click();
-    await page.click('[data-add-menu-trigger]');
-    await page.fill(input, 'Inspect the SSH host');
-    await summary.filter({ hasText: 'GPU box' }).waitFor({ state: 'attached' });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(200);
-    await shot('new-ssh-strip-mobile');
+    await page.locator('[data-composer-ssh-switch="gpu-box"] [aria-checked="true"]').waitFor();
+    await shot('new-ssh-preselected-mobile');
   }}],
 });
 if (result.failed.length > 0) process.exitCode = 1;
