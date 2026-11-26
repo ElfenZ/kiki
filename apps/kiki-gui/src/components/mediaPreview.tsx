@@ -133,6 +133,7 @@ export function affectedByClose(state: PreviewTabsState, action: CloseAction, cw
 export function MediaPreviewProvider({
   cwd,
   sessionId,
+  workspaceId,
   sessionViewState,
   agentForest,
   onOpenSubagent,
@@ -148,6 +149,7 @@ export function MediaPreviewProvider({
 }: {
   cwd?: string;
   sessionId?: string;
+  workspaceId?: string;
   sessionViewState?: SessionViewState;
   agentForest?: AgentForest;
   onOpenSubagent?: (agentId: string) => void;
@@ -400,11 +402,11 @@ export function MediaPreviewProvider({
     revealPreview();
   }, [cwd, revealPreview]);
 
-  const openPluginPanel = useCallback((pluginId: string, panelId: string, title?: string) => {
+  const openPluginPanel = useCallback((pluginId: string, panelId: string, title?: string, requestedWorkspaceId = workspaceId) => {
     setNavigation(undefined);
-    setTabsState((state) => openPreviewTab(state, { kind: 'plugin', pluginId, panelId, title }, cwd));
+    setTabsState((state) => openPreviewTab(state, { kind: 'plugin', pluginId, panelId, title, workspaceId: requestedWorkspaceId }, cwd));
     revealPreview();
-  }, [cwd, revealPreview]);
+  }, [cwd, revealPreview, workspaceId]);
 
   const togglePanel = useCallback(() => {
     setPanelOpen((value) => {
@@ -503,6 +505,7 @@ export function MediaPreviewProvider({
     activePluginTab !== undefined
       ? `${activePluginTab.pluginId}:${activePluginTab.panelId}`
       : undefined;
+  const activePluginWorkspaceId = activePluginTab?.workspaceId;
 
   const openPluginPanelRef = useRef(openPluginPanel);
   openPluginPanelRef.current = openPluginPanel;
@@ -515,8 +518,8 @@ export function MediaPreviewProvider({
     const handle = registerSessionPluginPanelOpener({
       sessionId,
       agentId: snapshotAgentId,
-      open: ({ pluginId, panelId, title }) => {
-        openPluginPanelRef.current(pluginId, panelId, title);
+      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId }) => {
+        openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
       },
       activePluginPanelKey: activePluginPanelKeyRef.current,
     });
@@ -529,8 +532,8 @@ export function MediaPreviewProvider({
 
   useEffect(() => {
     openerHandleRef.current?.update({
-      open: ({ pluginId, panelId, title }) => {
-        openPluginPanelRef.current(pluginId, panelId, title);
+      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId }) => {
+        openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
       },
       activePluginPanelKey,
     });
@@ -577,6 +580,7 @@ export function MediaPreviewProvider({
       togglePreviewPanel: togglePanel,
       activeAgentPanelId,
       activePluginPanelKey,
+      activePluginWorkspaceId,
     }),
     [
       cwd,
@@ -600,6 +604,7 @@ export function MediaPreviewProvider({
       togglePanel,
       activeAgentPanelId,
       activePluginPanelKey,
+      activePluginWorkspaceId,
     ],
   );
 

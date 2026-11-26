@@ -46,7 +46,7 @@ export interface MediaPreviewApi {
   /** Open a web URL inside the resident preview workspace. */
   readonly openWeb?: (url: string, title?: string) => void;
   /** Open a sandboxed plugin panel tab inside the resident preview workspace. */
-  readonly openPluginPanel?: (pluginId: string, panelId: string, title?: string) => void;
+  readonly openPluginPanel?: (pluginId: string, panelId: string, title?: string, workspaceId?: string) => void;
   /** Number of open preview tabs (0 → the header toggle hides itself). */
   readonly previewTabCount: number;
   /** Whether the preview workspace panel is currently expanded. */
@@ -73,6 +73,7 @@ export interface MediaPreviewApi {
    * now (active tab in an expanded workspace); `undefined` otherwise.
    */
   readonly activePluginPanelKey?: string;
+  readonly activePluginWorkspaceId?: string;
 }
 
 export const MediaPreviewContext = createContext<MediaPreviewApi | null>(null);

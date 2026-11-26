@@ -45,6 +45,7 @@ export interface PluginTab {
   readonly pluginId: string;
   readonly panelId: string;
   readonly title?: string;
+  readonly workspaceId?: string;
 }
 
 export type PreviewTab = ResourceTab | WebTab | PanelTab | SkillTab | PluginTab;
@@ -141,7 +142,10 @@ export function previewTabKey(tab: PreviewTab | string, cwd?: string): string {
   }
   if (tab.kind === 'resource') return previewResourceKey(tab.resource, cwd);
   if (tab.kind === 'web') return `web:${tab.url}`;
-  if (tab.kind === 'plugin') return `plugin:${tab.pluginId}:${tab.panelId}`;
+  if (tab.kind === 'plugin') {
+    const key = `plugin:${tab.pluginId}:${tab.panelId}`;
+    return tab.workspaceId === undefined ? key : `${key}:workspace:${encodeURIComponent(tab.workspaceId)}`;
+  }
   return tab.kind === 'panel' ? `panel:${tab.agentId}` : `skill:builtin:${tab.name}`;
 }
 
@@ -181,10 +185,18 @@ export function openPreviewTab(
   const existingIndex = state.tabs.findIndex((t) => previewTabKey(t, cwd) === key);
   if (existingIndex !== -1) {
     const existing = state.tabs[existingIndex];
+    if (tab.kind === 'plugin' && existing?.kind === 'plugin') {
+      const title = tab.title?.trim() ? tab.title : existing.title;
+      if (title === existing.title && tab.workspaceId === existing.workspaceId) {
+        return state.active === key ? state : { ...state, active: key };
+      }
+      const updated = [...state.tabs];
+      updated[existingIndex] = { ...tab, title };
+      return { tabs: updated, active: key };
+    }
     if (
       (tab.kind === 'panel' && tab.title && existing?.kind === 'panel') ||
       (tab.kind === 'web' && tab.title && existing?.kind === 'web') ||
-      (tab.kind === 'plugin' && tab.title !== undefined && tab.title.trim() !== '' && existing?.kind === 'plugin') ||
       (tab.kind === 'resource' &&
         existing?.kind === 'resource' &&
         tab.resource.source.kind === 'session-copy' &&

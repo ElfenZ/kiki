@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useI18n } from '#/i18n';
 import { usePhoneMode } from '#/lib/layoutHooks';
 import { PluginPanelHost } from '../capabilities/PluginPanelHost';
+import { scopeKey } from '../capabilities/pluginUsage';
 import { Icon, resolvePluginSlotIconName } from '../icons';
 import { PreviewHeaderActionsPortal, usePreviewHeaderSlot } from './PreviewHeaderSlot';
 import { CAPTION_ACTION_CLASS, HEADER_ACTION_CLASS } from './shared';
@@ -22,6 +23,7 @@ export function PreviewPluginView({
   panelId,
   title,
   sessionId,
+  workspaceId,
   visible,
   isFullscreen = false,
   onToggleFullscreen,
@@ -34,6 +36,7 @@ export function PreviewPluginView({
   readonly panelId: string;
   readonly title?: string;
   readonly sessionId?: string;
+  readonly workspaceId?: string;
   readonly visible: boolean;
   readonly isFullscreen?: boolean;
   readonly onToggleFullscreen?: () => void;
@@ -52,11 +55,11 @@ export function PreviewPluginView({
   const iconName = resolvePluginSlotIconName({ pluginId, panelId, fallback: 'plugin' });
 
   const reload = useCallback(() => {
-    void queryClient.invalidateQueries({
-      queryKey: ['plugin-panel-document', pluginId, panelId],
+    void queryClient.resetQueries({
+      queryKey: ['plugin-panel-document', pluginId, panelId, scopeKey(workspaceId === undefined ? undefined : { workspace_id: workspaceId })],
     });
     setReloadKey((current) => current + 1);
-  }, [panelId, pluginId, queryClient]);
+  }, [panelId, pluginId, queryClient, workspaceId]);
 
   useEffect(() => {
     if (externalReloadNonce !== undefined && externalReloadNonce > 0) reload();
@@ -145,7 +148,7 @@ export function PreviewPluginView({
           panelId={panelId}
           title={title ?? panelId}
           sessionId={sessionId}
-          workspaceId={undefined}
+          workspaceId={workspaceId}
           variant="workspace"
         />
       </div>

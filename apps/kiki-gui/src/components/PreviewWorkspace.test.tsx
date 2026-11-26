@@ -3504,6 +3504,44 @@ describe('PreviewWorkspace plugin panel tabs & session bridge', () => {
     expect(reloadedIframe).not.toBe(initialIframe);
   });
 
+  it('keeps the same panel distinct per workspace and reloads only the selected iframe', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const probe = makeRoot();
+    function WorkspacePanelProbe() {
+      const preview = useMediaPreview();
+      return ['ws-a', 'ws-b'].map((id) => (
+        <button key={id} type="button" data-open-workspace={id}
+          onClick={() => preview?.openPluginPanel?.('kiki-phone', 'preview', id, id)}>
+          {id}
+        </button>
+      ));
+    }
+    await renderSettled(probe.root, <QueryClientProvider client={queryClient}>
+      <MemoryRouter><MediaPreviewProvider><WorkspacePanelProbe /></MediaPreviewProvider></MemoryRouter>
+    </QueryClientProvider>);
+    const clickWorkspace = async (id: string) => {
+      await act(async () => { probe.container.querySelector<HTMLButtonElement>(`[data-open-workspace="${id}"]`)!.click(); });
+      await flushMicrotasks();
+    };
+    const frames = () => [...workspace().querySelectorAll('iframe[data-plugin-panel="kiki-phone:preview"]')];
+    await clickWorkspace('ws-a');
+    const [frameA] = frames();
+    expect(frameA).toBeDefined();
+    await clickWorkspace('ws-b');
+    const [, frameB] = frames();
+    expect(frameB).toBeDefined();
+    expect(frames()).toEqual([frameA, frameB]);
+    await clickWorkspace('ws-a');
+    expect(frames()).toEqual([frameA, frameB]);
+    await act(async () => {
+      workspace().querySelector<HTMLButtonElement>('[data-plugin-panel-reload]')!.click();
+    });
+    await flushMicrotasks();
+    expect(frames()).toHaveLength(2);
+    expect(frames()[0]).not.toBe(frameA);
+    expect(frames()[1]).toBe(frameB);
+  });
+
   it('opens plugin panels inside the session PreviewWorkspace from PluginComposerSlots and external Sidebar opener without navigating to /capabilities', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const slots: readonly PluginGuiSlotContribution[] = [
@@ -4107,7 +4145,7 @@ describe('WorkspacePanelsControl direct 1-click inline buttons', () => {
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
             <I18nProvider>
-              <MediaPreviewProvider cwd="/work">
+              <MediaPreviewProvider cwd="/work" sessionId="sess-panels">
                 <PreviewToggleButton sessionId="sess-panels" />
                 <OpenButton path="/work/src/server.ts" />
               </MediaPreviewProvider>

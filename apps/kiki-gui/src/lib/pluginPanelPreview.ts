@@ -21,6 +21,7 @@ export interface SessionPluginPanelOpenRequest {
   readonly pluginId: string;
   readonly panelId: string;
   readonly title?: string;
+  readonly workspaceId?: string;
 }
 
 export interface SessionPluginPanelSnapshot {
@@ -107,6 +108,7 @@ function drainQueuedForOpener(entry: RegisteredOpener): void {
     pluginId: pending.pluginId,
     panelId: pending.panelId,
     title: pending.title,
+    workspaceId: pending.workspaceId,
   });
 }
 

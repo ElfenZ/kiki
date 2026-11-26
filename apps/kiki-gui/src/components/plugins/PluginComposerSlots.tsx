@@ -377,13 +377,13 @@ export function useExecutePluginSlotAction() {
           return true;
         }
         if (mediaPreview?.openPluginPanel !== undefined && mediaPreview.sessionId === sessionId) {
-          mediaPreview.openPluginPanel(pluginId, action.panelId, label);
+          mediaPreview.openPluginPanel(pluginId, action.panelId, label, sessionId === undefined ? workspaceId : undefined);
           return true;
         }
         if (
           sessionId !== undefined && sessionId !== '' &&
           requestSessionPluginPanelOpen(
-            { pluginId, panelId: action.panelId, title: label },
+            { pluginId, panelId: action.panelId, title: label, workspaceId },
             sessionId,
           )
         ) {

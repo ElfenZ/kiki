@@ -518,6 +518,7 @@ export function PreviewWorkspace({
               panelId={tab.panelId}
               title={tab.title}
               sessionId={sessionId}
+              workspaceId={tab.workspaceId}
               visible={isTabActive && !hidden}
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}

@@ -508,6 +508,8 @@ function NewSessionPageContent({
   const sendDisabled = !state.selectionReady || state.creationPending;
   const showTargetHint = !state.targetReady && !state.workspacesLoading && state.workspacesError === null;
   const mentionScopeKey = cwd !== '' ? `cwd:${cwd}` : `ws:${state.effectiveWorkspace?.id ?? ''}`;
+  const previewWorkspaceId = cwd === '' ? state.effectiveWorkspace?.id
+    : findWorkspaceByRoot(state.workspaces, cwd, !/^(?:[a-zA-Z]:[\\/]|\\\\)/.test(cwd))?.id;
   const starters = useMemo(() => heroStarters(workspaceChipLabel(state)), [state]);
 
   const fsSearch = useMemo(
@@ -629,8 +631,9 @@ function NewSessionPageContent({
   return (
     <>
       <MediaPreviewProvider
-        key={mentionScopeKey}
+        key={JSON.stringify([scopeId, previewWorkspaceId ?? mentionScopeKey])}
         cwd={cwd !== '' ? cwd : state.effectiveWorkspace?.root}
+        workspaceId={previewWorkspaceId}
         registerSessionOpener={false}
       >
         <PreviewSeat seat={seat} />
@@ -653,7 +656,7 @@ function NewSessionPageContent({
                 </h1>
                 <PhoneRemoteSpaceLine />
               </div>
-              <WorkspacePanelsControl workspaceId={cwd === '' ? state.effectiveWorkspace?.id : undefined} />
+              <WorkspacePanelsControl workspaceId={previewWorkspaceId} />
             </header>,
             slots.header,
           )
