@@ -275,6 +275,8 @@ export const personaRoomEn = {
   'room.addThread': 'Add {name}',
   'room.adjustBudget': 'Adjust limit',
   'room.allPersonasIn': 'Every persona is already in this room.',
+  'room.archiveSelected': 'Archive',
+  'room.archiveSelectedSkipped': 'Skipped {count} conversations with worktrees.',
   'room.asking': 'Asking you',
   'room.attachmentCopied': 'Copied path for {name}',
   'room.attachmentCopyNameAction': 'Copy file name',

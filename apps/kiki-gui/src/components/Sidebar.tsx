@@ -25,7 +25,7 @@
 
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Popover } from '@base-ui/react/popover';
-import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useLocation } from 'react-router-dom';
 
@@ -943,16 +943,22 @@ export function Sidebar({
   // the room menu need the live path.
   const location = useLocation();
   const [menu, setMenu] = useState<{ item: ConversationListItem; x: number; y: number } | null>(null);
-  // Ctrl/⌘-click multi-select, for pulling several threads into one room.
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  const selectionAnchor = useRef<string | null>(null);
+  const [bulkArchiving, setBulkArchiving] = useState(false);
+  const clearSelection = useCallback((anchor: string | null = null) => {
+    selectionAnchor.current = anchor;
+    setSelected((current) => current.size === 0 ? current : new Set());
+  }, []);
   const [roomDraft, setRoomDraft] = useState<readonly Session[] | null>(null);
   const [joiningRoom, setJoiningRoom] = useState<readonly Session[] | null>(null);
   const threadCommsEnabled = useThreadCommsEnabled(client);
   const toggleSelected = (session: Session) => {
+    selectionAnchor.current = session.id;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(session.id)) next.delete(session.id);
-      else if (next.size < ROOM_MAX_MEMBERS) next.add(session.id);
+      else next.add(session.id);
       return next;
     });
   };
@@ -965,11 +971,11 @@ export function Sidebar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || anyOverlayOpen() || isEditableTarget(event.target)) return;
       event.preventDefault();
-      setSelected(new Set());
+      clearSelection();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => { window.removeEventListener('keydown', onKeyDown, true); };
-  }, [selected.size]);
+  }, [selected.size, clearSelection]);
   const [renaming, setRenaming] = useState<ConversationListItem | null>(null);
   const [renamedTitles, setRenamedTitles] = useState<ReadonlyMap<string, { readonly from: string; readonly to: string }>>(() => new Map());
   const renameSequences = useRef(new Map<string, number>());
@@ -1454,7 +1460,9 @@ export function Sidebar({
       for (const src of multiSpaceSources) {
         if (!src.isRemote || !matchesSpaceScope(spaceScope, src.spaceKey)) continue;
         for (const remoteSession of src.sessions) {
-          if (remoteSession.archived === true || remoteSession.private === true) continue;
+          const archived = remoteSession.archived === true;
+          if ((filters.archived === 'hide' && archived) || (filters.archived === 'only' && !archived)) continue;
+          if (remoteSession.private === true || privateFilter === 'only') continue;
           if (!seenIds.has(remoteSession.id)) {
             seenIds.add(remoteSession.id);
             merged.push(remoteSession);
@@ -1463,8 +1471,8 @@ export function Sidebar({
       }
     }
     return merged;
-  }, [searchMounted, narrowsBeyondWorkspace, visibleSessions, sessions, spaceScope, currentSpaceKey, multiSpaceSources]);
-  const search = useSessionSearch({
+  }, [searchMounted, narrowsBeyondWorkspace, visibleSessions, sessions, spaceScope, currentSpaceKey, multiSpaceSources, filters.archived, privateFilter]);
+  const rawSearch = useSessionSearch({
     text: deferredSearchInput,
     sessions: searchableSessions,
     workspaces: workspaceOptions,
@@ -1474,6 +1482,25 @@ export function Sidebar({
     excludedSessionIds,
     includeToolOutput,
   });
+  const archiveStatus = useMemo(() => new Map(sessions.map((item) => [item.id, item.archived === true])), [sessions]);
+  const unknownArchiveIds = rawSearch.active && filters.archived !== 'include'
+    ? [...new Set(rawSearch.hits.map((hit) => hit.session_id))].filter((id) => !archiveStatus.has(id))
+    : [];
+  const archivedObservations = useQueries({ queries: unknownArchiveIds.map((id) => ({
+    queryKey: ['sessions', 'search-archive-scope', scopeId, id] as const,
+    queryFn: ({ signal }: { signal: AbortSignal }) => client.getSession(id, { signal }).then((item) => item.archived === true),
+    staleTime: 15_000,
+    retry: false,
+  })) });
+  const observedArchive = new Map(unknownArchiveIds.map((id, index) => [id, archivedObservations[index]?.data]));
+  const search: SessionSearchState = filters.archived === 'include' ? rawSearch : {
+    ...rawSearch,
+    hits: rawSearch.hits.filter((hit) => {
+      const archived = archiveStatus.get(hit.session_id) ?? observedArchive.get(hit.session_id);
+      return filters.archived === 'only' ? archived === true : archived !== true;
+    }),
+    contentPending: rawSearch.contentPending || archivedObservations.some((query) => query.isPending),
+  };
 
   // `/` focuses search from anywhere that is not typing somewhere else; other
   // surfaces ask for the same thing through `requestSessionSearch()`.
@@ -1819,6 +1846,36 @@ export function Sidebar({
     refreshSessions();
     navigateAwayFromArchived(ids);
   };
+  const archiveSelected = async (picked: readonly Session[]) => {
+    if (bulkArchiving) return;
+    setBulkArchiving(true);
+    setActionError(null);
+    setActionNotice(null);
+    const confirmed = new Set<string>();
+    const failures: string[] = [];
+    const eligible = picked.filter((item) => item.worktree === undefined && item.archived !== true);
+    try {
+      for (const item of eligible) {
+        try {
+          const result = await client.archiveSession(item.id, { include_attached: false });
+          const own = result.outcomes?.find((outcome) => outcome.id === item.id);
+          if (own?.ok === true || (own === undefined && result.archived)) confirmed.add(item.id);
+          else failures.push(own?.ok === false ? own.message : t('sidebar.archiveUnconfirmed'));
+        } catch (cause) {
+          failures.push(sessionActionErrorText(locale, cause));
+        }
+      }
+      if (confirmed.size > 0) markSessionsArchived(confirmed);
+      else if (eligible.length > 0) refreshSessions();
+      setSelected((current) => new Set([...current].filter((id) => !confirmed.has(id))));
+      if (failures.length > 0) setActionError(failures.join(' · '));
+      const skipped = picked.length - eligible.length;
+      if (skipped > 0) setActionNotice(t('room.archiveSelectedSkipped', { count: skipped }));
+    } finally {
+      setBulkArchiving(false);
+    }
+  };
+
   const markRoomsArchived = (ids: ReadonlySet<string>) => {
     if (ids.size === 0) return;
     queryClient.setQueryData<RoomListItem[]>(ROOM_ITEMS_QUERY_KEY, (old) => old === undefined ? old : old.map((room) => (
@@ -2753,6 +2810,34 @@ export function Sidebar({
     };
   }, [listWindowed, ephemeralSessions.length, filterChips.length]);
 
+  const selectableSessions = useMemo(() => flatSessionEntries.flatMap((entry) => {
+    if (entry.kind !== 'row' || entry.item.kind !== 'session') return [];
+    const { item } = entry;
+    return (item.spaceKey ?? currentSpaceKey) !== currentSpaceKey
+      || item.session.archived === true || isSubagentSession(item.session) ? [] : [item.session];
+  }), [flatSessionEntries, currentSpaceKey]);
+  const pickedSessions = selectableSessions.filter((item) => selected.has(item.id));
+  const selectRange = (session: Session, additive: boolean) => {
+    const from = selectableSessions.findIndex((item) => item.id === selectionAnchor.current);
+    const to = selectableSessions.findIndex((item) => item.id === session.id);
+    if (from < 0 || to < 0) {
+      toggleSelected(session);
+      return;
+    }
+    const range = selectableSessions.slice(Math.min(from, to), Math.max(from, to) + 1).map((item) => item.id);
+    setSelected((current) => new Set(additive ? [...current, ...range] : range));
+  };
+  useLayoutEffect(() => {
+    const available = new Set(selectableSessions.map((item) => item.id));
+    if (selectionAnchor.current !== null && !available.has(selectionAnchor.current)) selectionAnchor.current = null;
+    setSelected((current) => {
+      if (current.size === 0) return current;
+      const remaining = [...current].filter((id) => available.has(id));
+      return remaining.length === current.size ? current : new Set(remaining);
+    });
+  }, [selectableSessions]);
+  useEffect(() => { clearSelection(); }, [scopeId, clearSelection]);
+
   const stickyHeaderIndices = useMemo(() => {
     if (groupBy !== 'workspace') return [];
     const indices: number[] = [];
@@ -3049,6 +3134,20 @@ export function Sidebar({
               <Icon name="close" size={12} />
             </button>
           )}
+        </div>
+        <div data-search-archive-scope role="group" aria-label={t('sidebar.searchArchiveScope')}
+          className="mt-1 grid grid-cols-3 gap-0.5 rounded-lg bg-ink/[0.04] p-0.5">
+          {([
+            ['hide', 'sidebar.searchArchive.hide'],
+            ['include', 'sidebar.searchArchive.include'],
+            ['only', 'sidebar.searchArchive.only'],
+          ] as const).map(([archived, label]) => (
+            <button key={archived} type="button" data-search-archived={archived} aria-pressed={filters.archived === archived}
+              onClick={() => { setFilters({ archived }); }}
+              className="min-h-7 rounded-md px-0.5 text-[11.5px] leading-tight text-ink-soft hover:text-ink aria-pressed:bg-paper aria-pressed:font-medium aria-pressed:text-selected-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:min-h-10">
+              {t(label)}
+            </button>
+          ))}
         </div>
         </div>
         ) : null}
@@ -3365,15 +3464,20 @@ export function Sidebar({
           <div data-session-selection role="status"
             className="sticky top-0 z-[2] mb-1 flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2 text-[12.5px] text-ink shadow-[var(--kiki-sheet-shadow)]">
             <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{t('room.selectionCount', { count: selected.size })}</span>
+            <button type="button" data-session-selection-archive disabled={bulkArchiving}
+              onClick={() => { void archiveSelected(pickedSessions); }}
+              className="h-7 shrink-0 rounded-md px-1.5 font-medium transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink disabled:opacity-55">
+              {t('room.archiveSelected')}
+            </button>
             <button type="button" data-session-selection-room
-              disabled={threadCommsEnabled === false || selected.size < 2}
+              disabled={threadCommsEnabled === false || selected.size < 2 || selected.size > ROOM_MAX_MEMBERS}
               title={threadCommsEnabled === false ? t('room.commsOff') : selected.size < 2 ? t('room.threadsNeeded') : undefined}
-              onClick={() => { setRoomDraft(sessions.filter((item) => selected.has(item.id))); }}
+              onClick={() => { setRoomDraft(pickedSessions); }}
               className="h-7 shrink-0 rounded-md px-2 font-medium transition-colors hover:bg-ink/[0.05] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink disabled:cursor-not-allowed disabled:opacity-55">
               {t('room.fromThreads')}
             </button>
             <button type="button" data-session-selection-clear aria-label={t('room.clearSelection')} title={t('room.clearSelection')}
-              onClick={() => { setSelected(new Set()); }}
+              onClick={() => { clearSelection(); }}
               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md pointer-coarse:h-10 pointer-coarse:w-10 text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink">
               <Icon name="close" size={12} />
             </button>
@@ -3664,9 +3768,13 @@ export function Sidebar({
                         parentTitle={relation === undefined
                           ? undefined
                           : titleOf.get(relation.parentId) ?? t('sidebar.thread.unknownParent')}
-                        onOpen={() => { openSessionRow(session, rowSpaceKey); }}
-                        selected={!isRemoteRow && selected.has(session.id)}
-                        onToggleSelect={isRemoteRow || session.archived === true || isSubagentSession(session) ? undefined : () => { toggleSelected(session); }}
+                        onOpen={() => {
+                          clearSelection(rowSpaceKey === currentSpaceKey ? session.id : null);
+                          openSessionRow(session, rowSpaceKey);
+                        }}
+                        selected={rowSpaceKey === currentSpaceKey && selected.has(session.id)}
+                        onToggleSelect={rowSpaceKey !== currentSpaceKey || session.archived === true || isSubagentSession(session) ? undefined : () => { toggleSelected(session); }}
+                        onSelectRange={rowSpaceKey !== currentSpaceKey || session.archived === true || isSubagentSession(session) ? undefined : (additive) => { selectRange(session, additive); }}
                         onMenu={(x, y, toggle) => {
                           setMenu((current) =>
                             toggle && current?.item.key === item.key ? null : { item, x, y });
@@ -3795,8 +3903,9 @@ export function Sidebar({
           privateBusy={pendingPrivacy.has(menuItem.id)}
           threadCommsEnabled={menuItem.isRemote === true ? false : threadCommsEnabled}
           onJoinRoom={() => {
-            const ids = selected.has(menuItem.id) && selected.size >= 2 ? selected : new Set([menuItem.id]);
-            setJoiningRoom(sessions.filter((item) => ids.has(item.id)));
+            setJoiningRoom(selected.has(menuItem.id) && pickedSessions.length >= 2 && pickedSessions.length <= ROOM_MAX_MEMBERS
+              ? pickedSessions
+              : [menuItem.session]);
             setMenu(null);
           }}
         />
@@ -4030,6 +4139,7 @@ const SessionRow = memo(function SessionRow({
   temporary = false,
   selected = false,
   onToggleSelect,
+  onSelectRange,
   justRenamed = false,
   archiving = false,
   archiveError,
@@ -4065,6 +4175,7 @@ const SessionRow = memo(function SessionRow({
   selected?: boolean;
   /** Ctrl/⌘-click toggles selection; absent for rows that cannot join a room. */
   onToggleSelect?: () => void;
+  onSelectRange?: (additive: boolean) => void;
   /** Brief confirmation tick shown right after an inline rename lands. */
   justRenamed?: boolean;
   /** Its archive is in flight: the row keeps its place and says so. */
@@ -4175,6 +4286,11 @@ const SessionRow = memo(function SessionRow({
       <button
         type="button"
         onClick={(event) => {
+          if (event.shiftKey && onSelectRange !== undefined) {
+            event.preventDefault();
+            onSelectRange(event.metaKey || event.ctrlKey);
+            return;
+          }
           if ((event.metaKey || event.ctrlKey) && onToggleSelect !== undefined) {
             event.preventDefault();
             onToggleSelect();

@@ -1696,6 +1696,20 @@ describe('Sidebar filters', () => {
     expect(onFiltersChange).toHaveBeenLastCalledWith({ status: ['unread'], workspaces: [], archived: 'hide' });
   });
 
+  it('uses the same archive scope in search and the sidebar filters', async () => {
+    const onFiltersChange = vi.fn();
+    const { container, render } = await mount({ ...listed(), onFiltersChange });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-search-toggle]')!.click(); });
+    const scope = (value: string) => container.querySelector<HTMLButtonElement>(`[data-search-archived="${value}"]`)!;
+    expect(scope('hide').getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { scope('include').click(); });
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ status: [], workspaces: [], archived: 'include' });
+    await render({ ...listed(), onFiltersChange, filters: { status: [], workspaces: [], archived: 'include' } });
+    expect(scope('include').getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { scope('only').click(); });
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ status: [], workspaces: [], archived: 'only' });
+  });
+
   it('keeps a chosen status on offer after its last session left it, so it can be turned off', async () => {
     const onFiltersChange = vi.fn();
     const { container } = await mount({ ...listed(), filters: { status: ['running'], workspaces: [], archived: 'hide' }, onFiltersChange });
@@ -1878,6 +1892,30 @@ describe('Sidebar session menu location & link group', () => {
     await settle();
     expect(roomRest.addMember).toHaveBeenCalledWith('example-room', { kind: 'thread', sessionId: 'one' });
     expect(document.querySelector('[data-join-room-dialog]')).toBeNull();
+  });
+
+  it('selects a range in either direction across the displayed groups and archives it without worktrees', async () => {
+    const first = session('range-first');
+    const middle = { ...session('range-middle'), worktree: { worktree_id: 'wt-range', source_root: 'C:/fixture/project' } } as Session;
+    const last = session('range-last');
+    const { container } = await mount({
+      sessions: [last, first, middle],
+      sessionGroups: [{ key: 'today', label: 'Today', items: [first, middle] }, { key: 'week', label: 'This week', items: [last] }],
+    });
+    const click = (id: string, shiftKey: boolean) => act(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-session-row="${id}"] > button`)!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    });
+    const picked = () => [...container.querySelectorAll<HTMLElement>('[data-session-selected]')].map((row) => row.dataset.sessionRow);
+    await click(first.id, false);
+    await click(last.id, true);
+    expect(picked()).toEqual([first.id, middle.id, last.id]);
+    await click(last.id, false);
+    await click(first.id, true);
+    expect(picked()).toEqual([first.id, middle.id, last.id]);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-session-selection-archive]')!.click(); });
+    await settle();
+    expect(archiveSession.mock.calls.map(([id]) => id)).toEqual([first.id, last.id]);
   });
 
   it('keeps multi-selected threads through the empty-room chooser into real room creation', async () => {
