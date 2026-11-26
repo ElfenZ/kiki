@@ -312,10 +312,9 @@ export function PreviewWorkspace({
     [cwd, normalizedTabs, onActivate, preview],
   );
 
-  // The shared rail owns the first Escape even if this listener runs before
-  // SessionView's rail closer. The next unclaimed Escape exits fullscreen.
+  // Let the shared rail and foreground overlays handle Escape first.
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (hidden || normalizedTabs.length === 0 || (!isFullscreen && sessionId !== undefined)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || anyOverlayOpen()) return;
       const sharedRail = workspaceNavigation?.sharedRail;
@@ -329,11 +328,12 @@ export function PreviewWorkspace({
         return;
       }
       event.preventDefault();
-      exitFullscreen();
+      if (isFullscreen) exitFullscreen();
+      else onCollapse();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
-  }, [exitFullscreen, isFullscreen, workspaceNavigation?.sharedRail]);
+  }, [exitFullscreen, hidden, isFullscreen, normalizedTabs.length, onCollapse, sessionId, workspaceNavigation?.sharedRail]);
 
   const resolvePreviewBounds = useCallback((handle: HTMLElement) => {
     const workspaceEl = workspaceRef.current ?? handle.closest<HTMLElement>('[data-preview-workspace]');
@@ -346,6 +346,7 @@ export function PreviewWorkspace({
     return { startValue: clampPreviewWidth(measuredStart, viewportWidth, maxAvailable), min: 320, max };
   }, [width]);
 
+  const pointerResize = useRef<{ startWidth: number; moved: boolean } | null>(null);
   const { startResize, onKeyDown: onResizerKeyDown, reset: resetPreviewWidth } = usePaneResize({
     value: width,
     min: 320,
@@ -354,6 +355,12 @@ export function PreviewWorkspace({
     resolveBounds: resolvePreviewBounds,
     onChange: (nextWidth, final) => {
       const zoom = cssZoomFactor();
+      const drag = pointerResize.current;
+      if (drag !== null) {
+        if (final) pointerResize.current = null;
+        if (!drag.moved && Math.abs(nextWidth - drag.startWidth) * zoom < 3) return;
+        drag.moved = true;
+      }
       const viewportWidth = unzoomedViewport().width;
       const maxAvailable = measurePreviewMaxAvailableWidth(workspaceRef.current, viewportWidth, zoom);
       onWidthChange(clampPreviewWidth(nextWidth, viewportWidth, maxAvailable), final);
@@ -408,8 +415,12 @@ export function PreviewWorkspace({
           aria-label={t('preview.resetWidth')}
           tabIndex={0}
           title={t('preview.resetWidth')}
-          onPointerDown={(event) => { if (!isFullscreen) startResize(event); }}
-          onKeyDown={onResizerKeyDown}
+          onPointerDown={(event) => {
+            if (event.button !== 0 || isFullscreen) return;
+            pointerResize.current = { startWidth: resolvePreviewBounds(event.currentTarget).startValue, moved: false };
+            startResize(event);
+          }}
+          onKeyDown={(event) => { if (pointerResize.current === null) onResizerKeyDown(event); }}
           onDoubleClick={resetPreviewWidth}
         />
       ) : null}

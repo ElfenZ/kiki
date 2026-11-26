@@ -42,7 +42,7 @@ import { LazyMediaLightbox, LazyPreviewWorkspace } from './preview/PreviewLoadBo
 import { PreviewWebView } from './preview/WebTabView';
 import { DEFAULT_PREVIEW_WIDTH, readWorkspaceTextViaSession } from './preview/shared';
 import type { KikiClient } from '../lib/client';
-import { anyOverlayOpen } from '../lib/uiBusy';
+import { anyOverlayOpen, registerOverlay } from '../lib/uiBusy';
 import { ConversationShell, useConversationShell, useRegisterSeat } from './ConversationShell';
 
 const FILES: Record<string, string> = {
@@ -3540,6 +3540,22 @@ describe('PreviewWorkspace plugin panel tabs & session bridge', () => {
     expect(frames()).toHaveLength(2);
     expect(frames()[0]).not.toBe(frameA);
     expect(frames()[1]).toBe(frameB);
+
+    const pressEscape = async () => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      await act(async () => { window.dispatchEvent(event); });
+      return event.defaultPrevented;
+    };
+    const unregister = registerOverlay('test-foreground-popover');
+    try {
+      expect(await pressEscape()).toBe(false);
+      expect(workspace().hidden).toBe(false);
+    } finally {
+      unregister();
+    }
+    expect(await pressEscape()).toBe(true);
+    expect(workspace().hidden).toBe(true);
+    expect(await pressEscape()).toBe(false);
   });
 
   it('opens plugin panels inside the session PreviewWorkspace from PluginComposerSlots and external Sidebar opener without navigating to /capabilities', async () => {
@@ -3592,6 +3608,13 @@ describe('PreviewWorkspace plugin panel tabs & session bridge', () => {
     // Stayed on /s/sess-1 and opened inside PreviewWorkspace!
     expect(probe.container.querySelector('[data-location-probe]')?.getAttribute('data-location-probe')).toBe('/s/sess-1');
     expect(workspace().querySelector('[data-preview-tab="plugin:kiki-phone:preview"]')).not.toBeNull();
+
+    const frame = workspace().querySelector('iframe[data-plugin-panel="kiki-phone:preview"]');
+    await act(async () => { chip.click(); });
+    expect(workspace().hidden).toBe(true);
+    await act(async () => { chip.click(); });
+    expect(workspace().hidden).toBe(false);
+    expect(workspace().querySelector('iframe[data-plugin-panel="kiki-phone:preview"]')).toBe(frame);
 
     // Close the tab, then trigger via the cross-surface session opener (as Sidebar does outside MediaPreviewProvider).
     await act(async () => {
@@ -3990,6 +4013,13 @@ describe('PreviewWorkspace multi-pane choreography & sibling-aware resize', () =
         resizer.dispatchEvent(new PointerEvent('pointerup', { clientX: 400, bubbles: true }));
       });
       expect(previewEl.style.width).toBe('532px');
+
+      await act(async () => {
+        resizer.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 752, bubbles: true }));
+        resizer.dispatchEvent(new PointerEvent('pointermove', { clientX: 1700, bubbles: true }));
+        resizer.dispatchEvent(new PointerEvent('pointerup', { clientX: 1700, bubbles: true }));
+      });
+      expect(previewEl.style.width).toBe('320px');
 
       // Double-clicking the resizer resets to DEFAULT_PREVIEW_WIDTH (420px), not MAX_PREVIEW_WIDTH (760px).
       await act(async () => {

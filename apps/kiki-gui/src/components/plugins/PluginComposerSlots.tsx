@@ -376,14 +376,20 @@ export function useExecutePluginSlotAction() {
           onOpenPanel(pluginId, action.panelId);
           return true;
         }
+        const panelWorkspaceId = sessionId === undefined ? workspaceId : undefined;
         if (mediaPreview?.openPluginPanel !== undefined && mediaPreview.sessionId === sessionId) {
-          mediaPreview.openPluginPanel(pluginId, action.panelId, label, sessionId === undefined ? workspaceId : undefined);
+          if (mediaPreview.previewPanelOpen && mediaPreview.activePluginPanelKey === `${pluginId}:${action.panelId}`
+            && mediaPreview.activePluginWorkspaceId === panelWorkspaceId) {
+            mediaPreview.togglePreviewPanel();
+          } else {
+            mediaPreview.openPluginPanel(pluginId, action.panelId, label, panelWorkspaceId);
+          }
           return true;
         }
         if (
           sessionId !== undefined && sessionId !== '' &&
           requestSessionPluginPanelOpen(
-            { pluginId, panelId: action.panelId, title: label, workspaceId },
+            { pluginId, panelId: action.panelId, title: label, toggle: true },
             sessionId,
           )
         ) {

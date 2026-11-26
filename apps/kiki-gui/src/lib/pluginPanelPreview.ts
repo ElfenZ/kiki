@@ -22,6 +22,7 @@ export interface SessionPluginPanelOpenRequest {
   readonly panelId: string;
   readonly title?: string;
   readonly workspaceId?: string;
+  readonly toggle?: boolean;
 }
 
 export interface SessionPluginPanelSnapshot {

@@ -511,6 +511,8 @@ export function MediaPreviewProvider({
   openPluginPanelRef.current = openPluginPanel;
   const activePluginPanelKeyRef = useRef(activePluginPanelKey);
   activePluginPanelKeyRef.current = activePluginPanelKey;
+  const activePluginWorkspaceIdRef = useRef(activePluginWorkspaceId);
+  activePluginWorkspaceIdRef.current = activePluginWorkspaceId;
   const openerHandleRef = useRef<ReturnType<typeof registerSessionPluginPanelOpener> | null>(null);
 
   useEffect(() => {
@@ -518,8 +520,12 @@ export function MediaPreviewProvider({
     const handle = registerSessionPluginPanelOpener({
       sessionId,
       agentId: snapshotAgentId,
-      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId }) => {
-        openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
+      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId, toggle }) => {
+        if (toggle && activePluginPanelKeyRef.current === `${pluginId}:${panelId}` && activePluginWorkspaceIdRef.current === requestedWorkspaceId) {
+          togglePanel();
+        } else {
+          openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
+        }
       },
       activePluginPanelKey: activePluginPanelKeyRef.current,
     });
@@ -528,16 +534,20 @@ export function MediaPreviewProvider({
       openerHandleRef.current = null;
       handle.unregister();
     };
-  }, [registerSessionOpener, sessionId, snapshotAgentId]);
+  }, [registerSessionOpener, sessionId, snapshotAgentId, togglePanel]);
 
   useEffect(() => {
     openerHandleRef.current?.update({
-      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId }) => {
-        openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
+      open: ({ pluginId, panelId, title, workspaceId: requestedWorkspaceId, toggle }) => {
+        if (toggle && activePluginPanelKeyRef.current === `${pluginId}:${panelId}` && activePluginWorkspaceIdRef.current === requestedWorkspaceId) {
+          togglePanel();
+        } else {
+          openPluginPanelRef.current(pluginId, panelId, title, requestedWorkspaceId);
+        }
       },
       activePluginPanelKey,
     });
-  }, [openPluginPanel, activePluginPanelKey]);
+  }, [openPluginPanel, activePluginPanelKey, togglePanel]);
 
   const api = useMemo<MediaPreviewApi>(
     () => ({
