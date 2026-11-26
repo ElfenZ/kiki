@@ -946,6 +946,9 @@ export function Sidebar({
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const selectionAnchor = useRef<string | null>(null);
   const [bulkArchiving, setBulkArchiving] = useState(false);
+  const [deleteRequest, setDeleteRequest] = useState<{ targets: readonly Session[]; skipped: number } | null>(null);
+  const deletingRef = useRef(false);
+  const [deletingSessions, setDeletingSessions] = useState(false);
   const clearSelection = useCallback((anchor: string | null = null) => {
     selectionAnchor.current = anchor;
     setSelected((current) => current.size === 0 ? current : new Set());
@@ -1873,6 +1876,62 @@ export function Sidebar({
       if (skipped > 0) setActionNotice(t('room.archiveSelectedSkipped', { count: skipped }));
     } finally {
       setBulkArchiving(false);
+    }
+  };
+
+  const canDeleteArchived = (item: Session) => item.archived === true && !item.busy && sessionStatusOf(item) === 'idle';
+  const requestDelete = (items: readonly Session[]) => {
+    if (deletingRef.current) return;
+    setMenu(null);
+    setActionNotice(null);
+    setActionError(null);
+    const targets = items.filter(canDeleteArchived);
+    if (targets.length === 0) {
+      setActionError(t('sidebar.deleteArchived.ineligible'));
+      return;
+    }
+    setDeleteRequest({ targets, skipped: items.length - targets.length });
+  };
+  const deleteConfirmed = async () => {
+    if (deleteRequest === null || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeletingSessions(true);
+    const deleted = new Set<string>();
+    const failures: string[] = [];
+    try {
+      for (const target of deleteRequest.targets) {
+        if (deleted.has(target.id)) continue;
+        const title = resolveTitle(sessionLabel(target, untitled));
+        try {
+          const fresh = await client.getSession(target.id);
+          if (!canDeleteArchived(fresh)) {
+            failures.push(`${title}: ${t('sidebar.deleteArchived.ineligible')}`);
+            continue;
+          }
+          const outcome = await client.deleteArchivedSession(target.id);
+          for (const id of outcome.deleted_ids) deleted.add(id);
+          for (const failure of outcome.failed) failures.push(`${failure.title ?? title}: ${failure.message}`);
+          if (!deleted.has(target.id) && !outcome.failed.some((failure) => failure.id === target.id)) {
+            failures.push(`${title}: ${t('sidebar.deleteArchived.unconfirmed')}`);
+          }
+        } catch (error) {
+          failures.push(`${title}: ${sessionActionErrorText(locale, error)}`);
+        }
+      }
+      setSelected((current) => new Set([...current].filter((id) => !deleted.has(id))));
+      if (failures.length > 0) setActionError(failures.join(' · '));
+      if (deleted.size > 0) setActionNotice(t('sidebar.deleteArchived.done', { count: deleted.size }));
+      invalidatePersonaSessionLists(queryClient);
+      await Promise.allSettled([
+        queryClient.invalidateQueries({ queryKey: ['sessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['archived-sessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['global-search'] }),
+      ]);
+      navigateAwayFromArchived(deleted);
+    } finally {
+      deletingRef.current = false;
+      setDeletingSessions(false);
+      setDeleteRequest(null);
     }
   };
 
@@ -2814,9 +2873,10 @@ export function Sidebar({
     if (entry.kind !== 'row' || entry.item.kind !== 'session') return [];
     const { item } = entry;
     return (item.spaceKey ?? currentSpaceKey) !== currentSpaceKey
-      || item.session.archived === true || isSubagentSession(item.session) ? [] : [item.session];
+      || isSubagentSession(item.session) ? [] : [item.session];
   }), [flatSessionEntries, currentSpaceKey]);
   const pickedSessions = selectableSessions.filter((item) => selected.has(item.id));
+  const pickedUnarchived = pickedSessions.filter((item) => item.archived !== true);
   const selectRange = (session: Session, additive: boolean) => {
     const from = selectableSessions.findIndex((item) => item.id === selectionAnchor.current);
     const to = selectableSessions.findIndex((item) => item.id === session.id);
@@ -3462,17 +3522,24 @@ export function Sidebar({
         ) : null}
         {selected.size > 0 ? (
           <div data-session-selection role="status"
-            className="sticky top-0 z-[2] mb-1 flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2 text-[12.5px] text-ink shadow-[var(--kiki-sheet-shadow)]">
+            className="sticky top-0 z-[2] mb-1 flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg bg-panel px-2 text-[12.5px] text-ink shadow-[var(--kiki-sheet-shadow)]">
             <span className="min-w-0 flex-1 truncate font-medium tabular-nums">{t('room.selectionCount', { count: selected.size })}</span>
-            <button type="button" data-session-selection-archive disabled={bulkArchiving}
-              onClick={() => { void archiveSelected(pickedSessions); }}
+            {pickedUnarchived.length > 0 ? <button type="button" data-session-selection-archive disabled={bulkArchiving || deletingSessions}
+              onClick={() => { void archiveSelected(pickedUnarchived); }}
               className="h-7 shrink-0 rounded-md px-1.5 font-medium transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink disabled:opacity-55">
               {t('room.archiveSelected')}
-            </button>
+            </button> : null}
+            {pickedSessions.some((item) => item.archived === true) ? (
+              <button type="button" data-session-selection-delete disabled={bulkArchiving || deletingSessions}
+                onClick={() => { requestDelete(pickedSessions); }}
+                className="h-7 shrink-0 rounded-md px-1.5 font-medium text-danger hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-danger disabled:opacity-55">
+                {t('sidebar.deleteArchived.confirm')}
+              </button>
+            ) : null}
             <button type="button" data-session-selection-room
-              disabled={threadCommsEnabled === false || selected.size < 2 || selected.size > ROOM_MAX_MEMBERS}
-              title={threadCommsEnabled === false ? t('room.commsOff') : selected.size < 2 ? t('room.threadsNeeded') : undefined}
-              onClick={() => { setRoomDraft(pickedSessions); }}
+              disabled={threadCommsEnabled === false || pickedUnarchived.length < 2 || pickedUnarchived.length > ROOM_MAX_MEMBERS}
+              title={threadCommsEnabled === false ? t('room.commsOff') : pickedUnarchived.length < 2 ? t('room.threadsNeeded') : undefined}
+              onClick={() => { setRoomDraft(pickedUnarchived); }}
               className="h-7 shrink-0 rounded-md px-2 font-medium transition-colors hover:bg-ink/[0.05] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink disabled:cursor-not-allowed disabled:opacity-55">
               {t('room.fromThreads')}
             </button>
@@ -3773,8 +3840,8 @@ export function Sidebar({
                           openSessionRow(session, rowSpaceKey);
                         }}
                         selected={rowSpaceKey === currentSpaceKey && selected.has(session.id)}
-                        onToggleSelect={rowSpaceKey !== currentSpaceKey || session.archived === true || isSubagentSession(session) ? undefined : () => { toggleSelected(session); }}
-                        onSelectRange={rowSpaceKey !== currentSpaceKey || session.archived === true || isSubagentSession(session) ? undefined : (additive) => { selectRange(session, additive); }}
+                        onToggleSelect={rowSpaceKey !== currentSpaceKey || isSubagentSession(session) ? undefined : () => { toggleSelected(session); }}
+                        onSelectRange={rowSpaceKey !== currentSpaceKey || isSubagentSession(session) ? undefined : (additive) => { selectRange(session, additive); }}
                         onMenu={(x, y, toggle) => {
                           setMenu((current) =>
                             toggle && current?.item.key === item.key ? null : { item, x, y });
@@ -3899,12 +3966,15 @@ export function Sidebar({
           onAction={(action) => { runAction(menuItem.session, action); }}
           onArchive={() => { archive(menuItem.session, menuItem.key, menuItem.spaceKey); }}
           onRestore={() => { restore(menuItem.session, menuItem.spaceKey); }}
+          onDeleteArchived={menuItem.session.archived === true && (menuItem.spaceKey ?? currentSpaceKey) === currentSpaceKey
+            ? () => { requestDelete([menuItem.session]); }
+            : undefined}
           archiving={pendingArchives.has(menuItem.key)}
           privateBusy={pendingPrivacy.has(menuItem.id)}
           threadCommsEnabled={menuItem.isRemote === true ? false : threadCommsEnabled}
           onJoinRoom={() => {
-            setJoiningRoom(selected.has(menuItem.id) && pickedSessions.length >= 2 && pickedSessions.length <= ROOM_MAX_MEMBERS
-              ? pickedSessions
+            setJoiningRoom(selected.has(menuItem.id) && pickedUnarchived.length >= 2 && pickedUnarchived.length <= ROOM_MAX_MEMBERS
+              ? pickedUnarchived
               : [menuItem.session]);
             setMenu(null);
           }}
@@ -4043,6 +4113,20 @@ export function Sidebar({
             }
           }}
           onClose={closeRenameEditor}
+        />
+      ) : null}
+      {deleteRequest !== null ? (
+        <ConfirmDialog
+          open
+          title={t('sidebar.deleteArchived.title', { count: deleteRequest.targets.length })}
+          body={t('sidebar.deleteArchived.consequence')}
+          consequences={deleteRequest.skipped > 0 ? [t('sidebar.deleteArchived.skipped', { count: deleteRequest.skipped })] : undefined}
+          confirmLabel={t('sidebar.deleteArchived.confirm')}
+          confirmData={{ 'data-delete-session-confirm': '' }}
+          overlayId="sidebar-delete-archived"
+          busy={deletingSessions}
+          onConfirm={() => { void deleteConfirmed(); }}
+          onCancel={() => { if (!deletingRef.current) setDeleteRequest(null); }}
         />
       ) : null}
       {deletingRoom !== null ? (

@@ -58,6 +58,7 @@ import {
 
 const searchMessages = vi.fn();
 const getSession = vi.fn<(id: string) => Promise<Session>>();
+const deleteArchivedSession = vi.fn<(id: string) => Promise<import('@kiki/protocol').DeleteArchivedSessionsResponse>>();
 const retrySearchIndexer = vi.fn(async () => ({ retried: true }));
 const setWorkspacePinnedCatalog = vi.fn(async () => {});
 const listEphemeralSessions = vi.fn(async (_query?: { before_id?: string; page_size?: number }): Promise<{ items: Session[]; has_more?: boolean; next_cursor?: string }> => ({ items: [] }));
@@ -113,6 +114,7 @@ vi.mock('../state/connection', () => {
   const readConnection = () => ({
     client: {
       getSession,
+      deleteArchivedSession,
       getRequestGovernance: async () => ({ domainId: 'this-service', runtimeEpoch: 'epoch-example', seq: 1, asOf: '2026-01-01T12:00:00Z', active: 3, queued: 2, coverage: { native: 'managed', external: 'unmanaged' }, dimensions: [], rules: [], waiting: [] }),
       searchMessages,
       retrySearchIndexer,
@@ -262,6 +264,7 @@ beforeAll(() => {
 beforeEach(() => {
   searchMessages.mockReset();
   getSession.mockReset();
+  deleteArchivedSession.mockReset();
   getSession.mockRejectedValue(new Error('Thread not found'));
   retrySearchIndexer.mockClear();
   setWorkspacePinnedCatalog.mockClear();
@@ -1916,6 +1919,44 @@ describe('Sidebar session menu location & link group', () => {
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-session-selection-archive]')!.click(); });
     await settle();
     expect(archiveSession.mock.calls.map(([id]) => id)).toEqual([first.id, last.id]);
+  });
+
+  it('confirms archived-only deletion and keeps running, failed and unarchived selections after reload', async () => {
+    const gone = { ...session('delete-gone'), archived: true };
+    const failed = { ...session('delete-failed'), archived: true };
+    const running = { ...session('delete-running'), archived: true, busy: true, executing: true };
+    const active = session('delete-active');
+    const items = [gone, failed, running, active];
+    const props = (sessions: Session[]) => ({
+      sessions, filters: { status: [], archived: 'include' as const, workspaces: [] },
+      sessionGroups: [{ key: 'today', label: 'Today', items: sessions }],
+    });
+    getSession.mockImplementation(async (id) => items.find((item) => item.id === id)!);
+    deleteArchivedSession.mockImplementation(async (id) => id === failed.id
+      ? { deleted_ids: [], failed: [{ id, message: 'Still on disk' }] }
+      : { deleted_ids: [id], failed: [] });
+    const { container, render } = await mount(props(items));
+    const press = async (node: HTMLButtonElement) => act(async () => { node.click(); });
+    await act(async () => {
+      for (const item of items) container.querySelector<HTMLButtonElement>(`[data-session-row="${item.id}"] > button`)!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    });
+    const bulk = () => container.querySelector<HTMLButtonElement>('[data-session-selection-delete]')!;
+    await press(bulk());
+    const confirm = () => document.querySelector<HTMLButtonElement>('[data-delete-session-confirm]')!;
+    expect(confirm().closest('[role="alertdialog"]')?.textContent).toContain('including those not expanded or loaded');
+    expect(getSession).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(confirm()).toBeNull();
+    expect(deleteArchivedSession).not.toHaveBeenCalled();
+    await press(bulk());
+    await press(confirm());
+    await settle();
+    expect(deleteArchivedSession.mock.calls.map(([id]) => id)).toEqual([gone.id, failed.id]);
+    expect(container.textContent).toContain('Still on disk');
+    await render(props([failed, running, active]));
+    for (const item of [failed, running, active]) expect(container.querySelector(`[data-session-row="${item.id}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-session-row="${gone.id}"]`)).toBeNull();
   });
 
   it('keeps multi-selected threads through the empty-room chooser into real room creation', async () => {
