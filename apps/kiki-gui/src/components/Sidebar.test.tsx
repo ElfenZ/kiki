@@ -1909,7 +1909,7 @@ describe('Sidebar session menu location & link group', () => {
       container.querySelector<HTMLButtonElement>(`[data-session-row="${id}"] > button`)!
         .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
     });
-    const picked = () => [...container.querySelectorAll<HTMLElement>('[data-session-selected]')].map((row) => row.dataset.sessionRow);
+    const picked = () => [...container.querySelectorAll<HTMLElement>('[data-session-selected]')].map((row) => row.dataset['sessionRow']);
     await click(first.id, false);
     await click(last.id, true);
     expect(picked()).toEqual([first.id, middle.id, last.id]);
