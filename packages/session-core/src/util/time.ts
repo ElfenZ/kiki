@@ -3,17 +3,28 @@
 import { translate, type Locale } from '../i18n/locale';
 
 export function relativeTime(iso: string, locale: Locale = 'en'): string {
+  return formatRelativeTime(iso, locale, false);
+}
+
+export function relativeTimeCompact(iso: string, locale: Locale = 'en'): string {
+  return formatRelativeTime(iso, locale, true);
+}
+
+function formatRelativeTime(iso: string, locale: Locale, compact: boolean): string {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - then) / 1000));
-  if (seconds < 10) return translate(locale, 'time.justNow');
-  if (seconds < 60) return translate(locale, 'time.secondsAgo', { n: seconds });
+  if (seconds < 60) {
+    if (compact) return translate(locale, 'time.compactNow');
+    if (seconds < 10) return translate(locale, 'time.justNow');
+    return translate(locale, 'time.secondsAgo', { n: seconds });
+  }
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return translate(locale, 'time.minutesAgo', { n: minutes });
+  if (minutes < 60) return translate(locale, compact ? 'time.compactMinutes' : 'time.minutesAgo', { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return translate(locale, 'time.hoursAgo', { n: hours });
+  if (hours < 24) return translate(locale, compact ? 'time.compactHours' : 'time.hoursAgo', { n: hours });
   const days = Math.floor(hours / 24);
-  if (days < 7) return translate(locale, 'time.daysAgo', { n: days });
+  if (days < 7) return translate(locale, compact ? 'time.compactDays' : 'time.daysAgo', { n: days });
   const date = new Date(then);
   return date.toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', {
     month: 'short',
