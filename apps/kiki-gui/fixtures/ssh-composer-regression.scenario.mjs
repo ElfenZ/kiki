@@ -1,23 +1,29 @@
 import nativeSsh from './native-ssh.scenario.mjs';
-import { sessionRecord } from './helpers.mjs';
-
-const atDaysAgo = (days) => new Date(Date.now() - days * 86400_000).toISOString();
+import { commitAssistant, promptDone, streamSteps, turnEnd, turnStart, workChanged } from './helpers.mjs';
 
 export default {
   ...nativeSsh,
+  onPrompt: (_text, _sid, session) => {
+    const turn = session.messages.filter((message) => message.role === 'user').length;
+    const reply = 'Checked the active SSH context.';
+    return [
+      turnStart(turn), workChanged(true),
+      ...streamSteps('assistant.delta', turn, reply),
+      turnEnd(turn), commitAssistant('$SID', reply), promptDone(), workChanged(false),
+    ];
+  },
   agentPanel: {
     context: 'live', owner: { profile: 'agent', agent_id: 'main' }, available: true,
     profile: { name: 'agent', restrict_models_to_menu: false }, targets: [],
   },
-  sessions: [
-    ...nativeSsh.sessions,
-    ...Array.from({ length: 32 }, (_, index) => {
-      const days = index < 16 ? 1 : index < 24 ? 4 : 30;
-      return sessionRecord(`session_group_${index}`, {
-        title: `Workspace investigation ${index + 1}: a long conversation title about implementation and verification`,
-        created_at: atDaysAgo(days),
-        updated_at: atDaysAgo(days),
-      });
-    }),
-  ],
+  ssh: {
+    ...nativeSsh.ssh,
+    hosts: [
+      ...nativeSsh.ssh.hosts,
+      ...Array.from({ length: 24 }, (_, index) => {
+        const number = String(index + 1).padStart(2, '0');
+        return { id: `worker-${number}`, name: `Worker ${number}`, hostname: `worker-${number}.example.test`, agentAccess: 'offered' };
+      }),
+    ],
+  },
 };
