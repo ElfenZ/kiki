@@ -55,6 +55,50 @@ async function answer(page, confirm) {
 
 const scenarios = [
   {
+    name: 'sidebar-delete-archived',
+    fixture: 'archived-conversations',
+    matrix: ['theme', 'width'],
+    async run({ page, shot, link, control, view }) {
+      await page.route(`**/api/sessions/${PARTIAL}:delete-archived`, async (route) => {
+        await control({ action: 'delete_archived_fail_next', session_id: PARTIAL });
+        await route.continue();
+      });
+      const layout = { sidebarMode: 'sessions', sidebarCollapsed: false, groupBy: 'none', filters: { status: [], workspaces: [], archived: 'include' } };
+      await page.evaluate((prefs) => localStorage.setItem('kiki.layout', JSON.stringify(prefs)), layout);
+      await page.goto(link(`/s/${LIVE}`));
+      const openSidebar = async () => {
+        if (view.width < 640) await page.locator('button[aria-controls="app-sidebar"]').click();
+      };
+      await openSidebar();
+      const sidebar = page.locator('[data-session-sidebar]:visible');
+      const row = (id) => sidebar.locator(`[data-session-row="${id}"]`);
+      for (const id of [RELEASES, PARTIAL, LIVE]) {
+        await row(id).locator(':scope > button').click({ modifiers: ['Control'] });
+      }
+      const remove = sidebar.locator('[data-session-selection-delete]');
+      const dialog = page.getByRole('alertdialog');
+      await remove.click();
+      const warning = view.locale === 'zh' ? '含未展开或未加载的' : 'including those not expanded or loaded';
+      await dialog.getByText(new RegExp(warning)).waitFor();
+      await shot('g02-sidebar-delete-confirm');
+      await answer(page, false);
+      await dialog.waitFor({ state: 'hidden' });
+      await row(RELEASES).waitFor();
+      await remove.click();
+      await answer(page, true);
+      await dialog.waitFor({ state: 'hidden' });
+      await row(RELEASES).waitFor({ state: 'detached' });
+      await row(PARTIAL).waitFor();
+      await row(LIVE).waitFor();
+      await shot('g02-sidebar-delete-partial');
+      await page.reload();
+      await openSidebar();
+      await row(PARTIAL).waitFor();
+      expect(await row(RELEASES).count() === 0, 'Deleted conversation returned on reload');
+      await row(LIVE).waitFor();
+    },
+  },
+  {
     name: 'archive-settings-entry',
     fixture: 'archived-conversations',
     matrix: ['width'],
