@@ -12,6 +12,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { runProof } from '../proof/runner.mjs';
+import { WORKSPACE_A, WORKSPACE_B } from '../fixtures/plugin-panel-actions.scenario.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SID = 'session_fixture_pipeline';
@@ -130,12 +131,129 @@ const CORDIS_SLOTS_PAYLOAD = {
   ],
 };
 
+const panelSlots = Array.from({ length: 5 }, (_, index) => ({
+  slot: 'composer-toolbar', pluginId: 'cordis-proof', id: `panel-${index + 1}`,
+  label: { default: `Panel ${index + 1}`, zh: `面板 ${index + 1}` },
+  order: index, tone: 'neutral',
+  action: { kind: 'open_plugin_panel', panelId: `panel-${index + 1}` },
+}));
+
+async function verifyPanelActions({ page, link, shot, view }) {
+  const send = (route, data) => route.fulfill({ json: { code: 0, msg: 'ok', data } });
+  await page.route('**/api/plugins/gui-slots**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const many = params.has('session_id') || params.get('workspace_id') === WORKSPACE_B;
+    return send(route, { slots: many ? panelSlots : panelSlots.slice(0, 2) });
+  });
+  const documents = [];
+  await page.route('**/api/plugins/cordis-proof/panels/*/document**', (route) => {
+    const workspace = new URL(route.request().url()).searchParams.get('workspace_id');
+    documents.push(workspace);
+    const scope = workspace === WORKSPACE_A ? 'Workshop A' : workspace === WORKSPACE_B ? 'Workshop B' : 'Missing workspace';
+    return send(route, { html: `<!doctype html><meta name="color-scheme" content="light dark"><style>body{font:16px system-ui;margin:20px}input{font:inherit;max-width:100%}</style><h2>${scope}</h2><p>Document ${documents.length}</p><label>Panel note <input></label>` });
+  });
+  const group = page.locator('[data-workspace-panels-group]');
+  const actions = group.locator('[data-workspace-panel-item]');
+  const overflow = group.locator('[data-workspace-panels-trigger]');
+  const menu = page.locator('[data-workspace-panels-popover]');
+  const preview = page.locator('[data-preview-workspace]:visible');
+  const frame = preview.locator('iframe[data-plugin-panel="cordis-proof:panel-1"]');
+  const content = frame.contentFrame();
+  const note = content.getByRole('textbox', { name: 'Panel note' });
+  const mobile = view.width < 640;
+  const openFirst = async () => {
+    if (mobile) {
+      await overflow.click();
+      await menu.locator('[data-workspace-panel-item="cordis-proof:panel-1"]').click();
+    } else {
+      await actions.filter({ has: page.locator('svg') }).first().click();
+    }
+  };
+  await page.goto(link(`/new?workspace=${WORKSPACE_A}`));
+  if (mobile) {
+    await overflow.waitFor();
+    assert.equal(await actions.count(), 0);
+    await overflow.click();
+    await menu.locator('[data-workspace-panel-item="cordis-proof:panel-2"]').waitFor();
+    assert.equal(await menu.locator('[data-workspace-panel-item]').count(), 2);
+    await shot('g16-new-narrow-overflow');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+  } else {
+    await actions.nth(1).waitFor();
+    assert.equal(await actions.count(), 2);
+    assert.equal(await overflow.count(), 0);
+    await shot('g16-new-two-direct');
+  }
+  await openFirst();
+  await content.getByRole('heading', { name: 'Workshop A' }).waitFor();
+  assert.equal(await frame.count(), 1);
+  assert.match(new URL(page.url()).pathname, /^\/new$/);
+  assert.deepEqual(documents, [WORKSPACE_A]);
+  if (!mobile) {
+    await note.fill('Retained in A');
+    await openFirst();
+    await preview.waitFor({ state: 'hidden' });
+    await shot('g18-same-action-collapses');
+    await openFirst();
+    await note.waitFor();
+    assert.equal(await note.inputValue(), 'Retained in A');
+    assert.equal(await frame.count(), 1);
+    assert.deepEqual(documents, [WORKSPACE_A]);
+    await shot('g17-a-reused');
+    await preview.locator('[data-plugin-panel-reload]').click();
+    await content.getByText('Document 2').waitFor();
+    assert.equal(await note.inputValue(), '');
+    await shot('g17-a-explicit-reload');
+    const handle = preview.getByRole('separator');
+    const box = await handle.boundingBox();
+    assert.ok(box, 'Preview resize handle is visible');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(1, box.y + box.height / 2, { steps: 8 });
+    const edge = await preview.boundingBox();
+    await page.mouse.up();
+    assert.ok(edge && edge.width <= view.width && edge.width > 320, 'Drag clamps at the viewport edge');
+    await shot('g18-preview-edge-clamp');
+    await page.goto(link(`/new?workspace=${WORKSPACE_B}`));
+    await openFirst();
+    await content.getByRole('heading', { name: 'Workshop B' }).waitFor();
+    assert.deepEqual(documents, [WORKSPACE_A, WORKSPACE_A, WORKSPACE_B]);
+    assert.equal(await note.inputValue(), '');
+    await shot('g17-b-isolated');
+    await overflow.click();
+    await menu.waitFor();
+    await shot('g18-overlay-before-esc');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    await preview.waitFor();
+    await shot('g18-overlay-dismissed-preview-stays');
+    await page.keyboard.press('Escape');
+    await preview.waitFor({ state: 'hidden' });
+  }
+  await page.goto(link(`/s/${SID}`));
+  await overflow.click();
+  await menu.locator('[data-workspace-panel-item="cordis-proof:panel-5"]').waitFor();
+  assert.equal(await actions.count(), mobile ? 0 : 3);
+  assert.equal(await menu.locator('[data-workspace-panel-item]').count(), mobile ? 5 : 2);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+  await shot('g16-session-five-overflow');
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+}
+
 const result = await runProof({
   root,
   label: 'cordis-slots',
   argv: process.argv.slice(2),
   jobTimeoutMs: 120_000,
   scenarios: [
+    {
+      name: 'plugin-panel-actions',
+      fixture: 'plugin-panel-actions',
+      matrix: ['theme', 'width'],
+      run: verifyPanelActions,
+    },
     {
       name: 'cordis-slots',
       fixture: 'tool-pipeline',
@@ -168,7 +286,10 @@ const result = await runProof({
         });
 
         await page.goto(link(`/s/${SID}`));
-        await page.locator('[data-plugin-composer-slots]').waitFor();
+        await page.locator('[data-add-menu-trigger]').click();
+        await page.locator('[data-add-search]').fill('Stage review');
+        await page.locator('[data-add-extension="cordis-git:stage-review"]').waitFor();
+        await page.keyboard.press('Escape');
         await page.locator('[data-plugin-status-capsules]').waitFor({ state: 'attached' });
 
         // Unfold the settled history steps ("Worked 3 steps") so the Write tool card appears.
@@ -189,7 +310,7 @@ const result = await runProof({
 
         if (view.width >= 1024) {
           await page.locator('[data-plugin-sidebar-panel="cordis-git:worktree-lens"]').waitFor();
-          await page.locator('[data-plugin-inspector-tab="cordis-lsp:symbol-outline"]').waitFor();
+          assert.equal(await page.locator('[data-plugin-inspector-tab], [data-plugin-inspector-open]').count(), 0, 'Inspector plugin panels must not register a second entry outside preview');
         }
 
         const assertNoHorizontalOverflow = async () => {
@@ -236,6 +357,6 @@ const result = await runProof({
   ],
 });
 
-if (result.failed > 0) {
+if (result.failed.length > 0) {
   process.exitCode = 1;
 }
