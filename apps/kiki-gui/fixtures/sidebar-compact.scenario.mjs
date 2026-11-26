@@ -8,6 +8,8 @@ const sessions = Array.from({ length: 24 }, (_, index) => sessionRecord(`session
   busy: index === 0,
   executing: index === 0,
   pending_interaction: index === 1 ? 'question' : 'none',
+  last_seq: index === 2 ? 6 : 0,
+  last_turn_reason: index === 2 ? 'completed' : undefined,
   residency: index % 5 === 3 ? 'cold' : 'resident',
 }));
 

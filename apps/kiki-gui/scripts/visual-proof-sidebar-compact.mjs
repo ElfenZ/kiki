@@ -8,6 +8,47 @@ const result = await runProof({
   argv: process.argv.slice(2),
   label: 'sidebar-compact',
   scenarios: [{
+    name: 'sidebar-behaviors',
+    fixture: 'sidebar-compact',
+    async run({ page, link, shot }) {
+      await page.evaluate(() => {
+        localStorage.setItem('kiki.layout', JSON.stringify({ groupBy: 'workspace', sortBy: 'updated-desc', sidebarMode: 'sessions', sidebarCollapsed: false, sidebarWidth: 300 }));
+      });
+      await page.goto(link('/s/session_compact_0'));
+      const sidebar = page.locator('[data-session-sidebar]:visible');
+      const row = (index) => sidebar.locator(`[data-session-row="session_compact_${index}"]`);
+      const button = (index) => row(index).locator(':scope > button');
+      await button(0).click();
+      assert.equal(await row(10).count(), 0, 'The first workspace starts paged');
+      await sidebar.locator('[data-session-group-more="wd_current_000000000001"]').click();
+      await button(12).click({ modifiers: ['Shift'] });
+      await row(10).locator(':scope > button[aria-pressed="true"]').waitFor();
+      assert.equal(await row(0).getAttribute('data-session-selected'), 'true');
+      assert.equal(await row(12).getAttribute('data-session-selected'), 'true');
+      await row(10).scrollIntoViewIfNeeded();
+      await shot('g01-shift-across-workspaces-and-page');
+      await button(12).click();
+      await button(0).click({ modifiers: ['Shift'] });
+      assert.equal(await row(0).getAttribute('data-session-selected'), 'true');
+      assert.equal(await row(12).getAttribute('data-session-selected'), 'true');
+      await sidebar.locator('[data-session-selection-clear]').click();
+      await sidebar.locator('[data-search-toggle]').click();
+      await sidebar.locator('[data-search-archived="include"]').click();
+      assert.equal(await sidebar.locator('[data-search-archived="include"]').getAttribute('aria-pressed'), 'true');
+      await shot('g01-search-includes-archive');
+      await sidebar.locator('[data-search-archived="hide"]').click();
+      await sidebar.locator('[data-search-toggle]').click();
+      await sidebar.locator('[data-filter-menu-toggle]').click();
+      await page.locator('[data-status-filter="unread"]').click();
+      await page.keyboard.press('Escape');
+      await row(2).waitFor();
+      assert.equal(await sidebar.locator('[data-session-row]').count(), 1);
+      await shot('g06-finished-unread-only');
+      await button(2).click();
+      await row(2).waitFor({ state: 'detached' });
+      await shot('g06-opened-session-leaves-filter');
+    },
+  }, {
     name: 'sidebar-compact',
     fixture: 'sidebar-compact',
     matrix: ['theme', 'width'],
