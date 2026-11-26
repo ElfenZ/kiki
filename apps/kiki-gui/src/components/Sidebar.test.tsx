@@ -1679,6 +1679,23 @@ describe('Sidebar filters', () => {
     expect(menu.querySelector('[data-status-filter="idle"]')).not.toBeNull();
   });
 
+  it('offers finished unread from the bell without treating running or blocked sessions as finished', async () => {
+    const finished = { ...session('completed-unread'), last_seq: 8, last_turn_reason: 'completed' as const };
+    const running = { ...session('running-unread'), last_seq: 8, busy: true, executing: true };
+    const blocked = { ...session('blocked-unread'), last_seq: 8, busy: true, pending_interaction: 'approval' as const };
+    const cleaning = { ...session('cleanup-unread'), last_seq: 8, busy: true, cleanup_pending: true };
+    const onFiltersChange = vi.fn();
+    const { container } = await mount({ ...listed(), sessions: [finished, running, blocked, cleaning], onFiltersChange });
+    const menu = await openFilterMenu(container);
+    const unread = menu.querySelector<HTMLButtonElement>('[data-status-filter="unread"]');
+    expect(unread?.textContent).toContain('Recently finished');
+    expect(menu.querySelector('[data-status-filter="running"]')).not.toBeNull();
+    expect(menu.querySelector('[data-status-filter="needs-me"]')).not.toBeNull();
+    expect(menu.querySelector('[data-status-filter="cleanup-pending"]')).not.toBeNull();
+    await act(async () => { unread?.click(); });
+    expect(onFiltersChange).toHaveBeenLastCalledWith({ status: ['unread'], workspaces: [], archived: 'hide' });
+  });
+
   it('keeps a chosen status on offer after its last session left it, so it can be turned off', async () => {
     const onFiltersChange = vi.fn();
     const { container } = await mount({ ...listed(), filters: { status: ['running'], workspaces: [], archived: 'hide' }, onFiltersChange });

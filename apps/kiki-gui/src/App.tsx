@@ -79,6 +79,7 @@ import {
   arrangePinnedFirst,
   dedupeSessions,
   flattenSidebarUnitsToSessions,
+  finishedUnreadConversationKeys,
   groupConversationItems,
   hasSidebarGroupsCapability,
   mergeMultiSpaceConversationItems,
@@ -890,6 +891,7 @@ function NormalApp() {
     spaceScope: activeSpaceScope,
     activeConversationKey,
   });
+  const finishedUnreadKeys = useMemo(() => finishedUnreadConversationKeys(inboxTriage.inbox), [inboxTriage.inbox]);
   const sidebarBadge = useMemo<SidebarBadge | undefined>(() => {
     const current = inboxTriage.inbox;
     return current.total === 0
@@ -936,9 +938,11 @@ function NormalApp() {
       }
     }
     return groupConversationItems(items, {
+      fallbackLocalSpaceKey: spaceKey,
       groupBy: layoutPrefs.groupBy,
       workspaces: mergedWorkspaces,
       filters: listFilters,
+      finishedUnreadKeys,
       nowMs: Date.now(),
       order: layoutPrefs.sortBy,
       labels: {
@@ -963,6 +967,7 @@ function NormalApp() {
     seen,
     rawPersonaDirectory,
     listFilters,
+    finishedUnreadKeys,
     layoutPrefs.groupBy,
     layoutPrefs.sortBy,
     t,
@@ -986,6 +991,7 @@ function NormalApp() {
       groupBy: layoutPrefs.groupBy,
       workspaces: mergedWorkspaces,
       filters: listFilters,
+      finishedUnreadKeys,
       nowMs: Date.now(),
       order: layoutPrefs.sortBy,
       labels: {
@@ -1011,6 +1017,7 @@ function NormalApp() {
     layoutPrefs.groupBy,
     layoutPrefs.sortBy,
     listFilters,
+    finishedUnreadKeys,
     t,
     seenV2,
     spaceKey,

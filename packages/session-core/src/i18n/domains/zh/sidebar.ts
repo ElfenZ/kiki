@@ -309,6 +309,7 @@ export const sidebarZh = {
   'sidebar.status.working': '运行中',
   'sidebar.statusIdle': '空闲',
   'sidebar.statusNeedsMe': '等我处理',
+  'sidebar.statusRecentlyFinished': '新近收尾',
   'sidebar.statusRunning': '运行中',
   'sidebar.statusTag.approval': '待批准',
   'sidebar.statusTag.question': '待回答',

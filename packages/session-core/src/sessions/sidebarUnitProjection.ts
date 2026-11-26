@@ -17,6 +17,7 @@ import {
 } from '../settings/sessionReadState';
 import { roomRefLink } from './conversationLinks';
 import {
+  conversationFilterStatus,
   roomWorkspaceId,
   type ConversationListItem,
   type NamedConversationWorkspace,
@@ -237,6 +238,7 @@ export interface ProjectSidebarUnitGroupsOptions {
   readonly groupBy: 'time' | 'workspace' | 'none';
   readonly workspaces: readonly NamedConversationWorkspace[];
   readonly filters: SessionFilterInput;
+  readonly finishedUnreadKeys?: ReadonlySet<string>;
   readonly nowMs: number;
   readonly order?: SessionSortOrder;
   readonly labels?: TimeGroupLabels;
@@ -321,6 +323,8 @@ function memberMatchesFilters(
   filters: SessionFilterInput,
   workspaceSet: ReadonlySet<string>,
   statusSet: ReadonlySet<string>,
+  spaceKey: string,
+  finishedUnreadKeys: ReadonlySet<string> | undefined,
 ): boolean {
   const archived = row.archived === true;
   if (filters.archived === 'hide' && archived) return false;
@@ -330,7 +334,11 @@ function memberMatchesFilters(
   if (privateFilter === 'hide' && isPrivate) return false;
   if (privateFilter === 'only' && !isPrivate) return false;
   if (workspaceSet.size > 0 && !workspaceSet.has(row.workspace_id)) return false;
-  if (statusSet.size > 0 && !statusSet.has(sessionStatusOf(session))) return false;
+  if (statusSet.size > 0) {
+    const key = encodeConversationRef({ spaceKey, kind: 'session', id: session.id });
+    const status = finishedUnreadKeys?.has(key) === true ? 'unread' : sessionStatusOf(session);
+    if (!statusSet.has(status)) return false;
+  }
   return true;
 }
 
@@ -425,7 +433,7 @@ export function projectSidebarUnitGroups(
         if (options.shouldHideRow?.(unit.row, session, source.spaceKey, source.isRemote) === true) {
           continue;
         }
-        if (!memberMatchesFilters(unit.row, session, options.filters, workspaceSet, statusSet)) {
+        if (!memberMatchesFilters(unit.row, session, options.filters, workspaceSet, statusSet, source.spaceKey, options.finishedUnreadKeys)) {
           continue;
         }
         const item = makeSidebarSessionItem(unit.row, session, source, seenV2, fallbackLocalSpaceKey, fallbackLocalSeen);
@@ -506,7 +514,7 @@ export function projectSidebarUnitGroups(
             droppedLoadedCount += 1;
             continue;
           }
-          if (!memberMatchesFilters(row, session, options.filters, workspaceSet, statusSet)) {
+          if (!memberMatchesFilters(row, session, options.filters, workspaceSet, statusSet, fragment.source.spaceKey, options.finishedUnreadKeys)) {
             droppedLoadedCount += 1;
             continue;
           }
@@ -650,7 +658,7 @@ export function projectSidebarUnitGroups(
   }
   const filteredRooms = filterSessions(roomItems, { ...options.filters, status: [] }).filter((item) =>
     options.filters.status.length === 0
-    || options.filters.status.includes(item.needs_you ? 'needs-me' : item.busy ? 'running' : 'idle'),
+    || options.filters.status.includes(conversationFilterStatus(item, options.finishedUnreadKeys)),
   );
 
   // Drop any standalone row already covered by a group in the same space.

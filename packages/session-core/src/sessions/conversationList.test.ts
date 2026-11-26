@@ -4,7 +4,7 @@ import { buildConversationInbox, groupConversationItems, mergeConversationItems,
 import { conversationRefLink, parseConversationLink, roomRefLink } from './conversationLinks';
 import { projectAttachedConversationGroups } from './attachedRecency';
 import { dedupeSessions, mergeSessionActivity, type SessionListData, type SessionSortOrder } from './sessionList';
-import { forgetRoomSeen, markRoomSeen, markSessionSeen, resetSessionSeen, roomUnreadCount, sessionSeenSnapshot } from '../settings';
+import { encodeConversationRef, forgetRoomSeen, markRoomSeen, markSessionSeen, resetSessionSeen, roomUnreadCount, sessionSeenSnapshot } from '../settings';
 
 function room(patch: Partial<RoomListItem> = {}): RoomListItem {
   return { kind: 'room', id: 'example', title: 'Room', workspace: 'ws-room', createdAt: '2026-01-01T00:00:00Z', updatedAt: new Date(2026, 0, 3, 12).toISOString(), lastSeq: 3, memberCount: 2, busy: false, needsYou: false, pendingInteraction: 'none', failed: false, pinned: false, archived: false, ...patch };
@@ -22,6 +22,19 @@ const filters = { archived: 'hide' as const, status: [], workspaces: [] };
 afterEach(() => resetSessionSeen());
 
 describe('conversation list and read state', () => {
+  it('filters completed unread sessions and rooms by their scoped inbox keys', () => {
+    const threads = [session({ id: 'completed' }), session({ id: 'running', busy: true, executing: true }),
+      session({ id: 'blocked', pending_interaction: 'approval' }), session({ id: 'cleanup', busy: true, cleanup_pending: true })];
+    const rooms = [room({ id: 'done-room' }), room({ id: 'running-room', busy: true }), room({ id: 'budget-room', needsYou: true })];
+    const items = mergeConversationItems(threads, rooms, {});
+    const options = { groupBy: 'none' as const, workspaces, nowMs: 0,
+      filters: { ...filters, status: ['unread'] as const }, fallbackLocalSpaceKey: 'local',
+      finishedUnreadKeys: new Set([encodeConversationRef({ spaceKey: 'local', kind: 'session', id: 'completed' }),
+        encodeConversationRef({ spaceKey: 'local', kind: 'room', id: 'done-room' })]) };
+    const result = groupConversationItems(items, options).flatMap((group) => group.items.map((item) => item.id));
+    expect(result.sort()).toEqual(['completed', 'done-room']);
+    expect(groupConversationItems(items, { ...options, finishedUnreadKeys: new Set() })).toEqual([]);
+  });
   it('resolves the room own root for projections, grouping, filtering and inbox without borrowing a thread workspace', () => {
     const rooms = [room({ workspace: '/rooms' }), room({ id: 'unknown', workspace: '/unregistered' })];
     const items = mergeConversationItems([session()], rooms, {}, 'updated-desc', workspaces);

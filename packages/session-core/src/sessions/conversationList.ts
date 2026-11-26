@@ -7,7 +7,8 @@ import {
 } from '../settings/sessionReadState';
 import { buildInboxModel, type InboxSource, type UnifiedInboxEntry } from './inbox';
 import { roomRefLink } from './conversationLinks';
-import { filterSessions, groupSessionsByTime, groupSessionsByWorkspace, isPinnedSession, SESSION_PIN_META_KEY, sortSessionItems, type SessionFilterInput, type SessionGroup, type SessionListEntry, type SessionSortOrder, type TimeGroupLabels } from './sessionList';
+import { filterSessions, groupSessionsByTime, groupSessionsByWorkspace, isPinnedSession, SESSION_PIN_META_KEY, sessionStatusOf, sortSessionItems, type SessionFilterInput, type SessionGroup, type SessionListEntry, type SessionSortOrder, type TimeGroupLabels } from './sessionList';
+import type { SessionStatusFilter } from '../settings/layoutPrefs';
 
 type ConversationFields = SessionListEntry & {
   readonly key: string;
@@ -69,6 +70,18 @@ export function mergeConversationItems(sessions: readonly Session[], rooms: read
   return sortSessionItems([...threads, ...roomItems], order);
 }
 
+export function conversationFilterStatus(
+  item: ConversationListItem,
+  finishedUnreadKeys?: ReadonlySet<string>,
+  fallbackLocalSpaceKey = '',
+): SessionStatusFilter {
+  const key = encodeConversationRef({ spaceKey: item.spaceKey ?? fallbackLocalSpaceKey, kind: item.kind, id: item.id });
+  if (finishedUnreadKeys?.has(key) === true) return 'unread';
+  if (item.kind === 'session') return sessionStatusOf(item.session);
+  if (item.needs_you || item.pending_interaction === 'approval' || item.pending_interaction === 'question') return 'needs-me';
+  return item.busy ? 'running' : 'idle';
+}
+
 /** Shared time/workspace/no-group layout, with the same pin and filter semantics as threads. The
  * workspace list only needs identity, a group label and the root that resolves a room's own
  * reference, so the metadata-only catalog entry groups exactly like the full wire `Workspace`. */
@@ -76,6 +89,8 @@ export function groupConversationItems(items: readonly ConversationListItem[], o
   readonly groupBy: 'time' | 'workspace' | 'none';
   readonly workspaces: readonly NamedConversationWorkspace[];
   readonly filters: SessionFilterInput;
+  readonly finishedUnreadKeys?: ReadonlySet<string>;
+  readonly fallbackLocalSpaceKey?: string;
   readonly nowMs: number;
   readonly order?: SessionSortOrder;
   readonly labels?: TimeGroupLabels;
@@ -85,7 +100,8 @@ export function groupConversationItems(items: readonly ConversationListItem[], o
     ? { ...item, workspace_id: roomWorkspaceId(item.room.workspace, options.workspaces) }
     : { ...item, updated_at: item.session.own_updated_at ?? item.session.updated_at });
   const visible = filterSessions(resolved, { ...options.filters, status: [] }).filter((item) =>
-    options.filters.status.length === 0 || options.filters.status.includes(item.needs_you ? 'needs-me' : item.busy ? 'running' : 'idle'));
+    options.filters.status.length === 0
+    || options.filters.status.includes(conversationFilterStatus(item, options.finishedUnreadKeys, options.fallbackLocalSpaceKey)));
   const sorted = sortSessionItems(visible, options.order ?? 'updated-desc');
   if (options.groupBy === 'time') return groupSessionsByTime(sorted, options.nowMs, options.labels);
   if (options.groupBy === 'workspace') return groupSessionsByWorkspace(sorted, options.workspaces, undefined, options.ungroupedLabel, options.labels?.pinned);

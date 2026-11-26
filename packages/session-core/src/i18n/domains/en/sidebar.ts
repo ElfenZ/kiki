@@ -309,6 +309,7 @@ export const sidebarEn = {
   'sidebar.status.working': 'Running',
   'sidebar.statusIdle': 'Idle',
   'sidebar.statusNeedsMe': 'Needs me',
+  'sidebar.statusRecentlyFinished': 'Recently finished',
   'sidebar.statusRunning': 'Running',
   'sidebar.statusTag.approval': 'Awaiting approval',
   'sidebar.statusTag.question': 'Awaiting answer',

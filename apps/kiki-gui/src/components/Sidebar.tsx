@@ -51,6 +51,7 @@ import {
   pinMetadataPatch,
   projectAttachedConversationGroups,
   roomRefLink,
+  finishedUnreadConversationKeys,
   sessionRowState,
   sidebarUnitRows,
   type ConversationListItem,
@@ -2112,7 +2113,7 @@ export function Sidebar({
   const filterChips: { key: string; label: string; clear: () => void }[] = [
     ...filters.status.map((status) => ({
       key: `status:${status}`,
-      label: t(status === 'running' ? 'sidebar.statusRunning' : status === 'needs-me' ? 'sidebar.statusNeedsMe' : status === 'cleanup-pending' ? 'sidebar.rowState.cleanupPending' : 'sidebar.statusIdle'),
+      label: t(status === 'running' ? 'sidebar.statusRunning' : status === 'unread' ? 'sidebar.statusRecentlyFinished' : status === 'needs-me' ? 'sidebar.statusNeedsMe' : status === 'cleanup-pending' ? 'sidebar.rowState.cleanupPending' : 'sidebar.statusIdle'),
       clear: () => { toggleStatus(status); },
     })),
     ...filters.workspaces.map((id) => ({
@@ -2156,16 +2157,29 @@ export function Sidebar({
   // among the archived ones the list shows: an entry with nothing behind it
   // ("process cleanup unconfirmed" on a quiet day) is a choice nobody can use.
   const presentStatuses = useMemo(() => {
-    const candidateSessions = multiSpaceSources !== undefined && multiSpaceSources.length > 0
-      ? multiSpaceSources.flatMap((source) => (matchesSpaceScope(spaceScope, source.spaceKey) ? source.sessions : []))
-      : sessions;
-    return new Set<SessionStatusFilter>(candidateSessions
-      .filter((session) => (filters.archived === 'only' ? session.archived === true
-        : filters.archived === 'hide' ? session.archived !== true : true))
-      .filter((session) => (privateFilter === 'only' ? session.private === true
-        : privateFilter === 'hide' ? session.private !== true : true))
-      .map((session) => sessionStatusOf(session)));
-  }, [multiSpaceSources, spaceScope, sessions, filters.archived, privateFilter]);
+    const finishedUnread = finishedUnreadConversationKeys(unifiedInbox);
+    const sources = multiSpaceSources !== undefined && multiSpaceSources.length > 0
+      ? multiSpaceSources.filter((source) => matchesSpaceScope(spaceScope, source.spaceKey))
+      : [{ spaceKey: currentSpaceKey, sessions }];
+    const statuses = new Set<SessionStatusFilter>();
+    for (const source of sources) {
+      for (const session of source.sessions) {
+        if (filters.archived === 'only' ? session.archived !== true : filters.archived === 'hide' && session.archived === true) continue;
+        if (privateFilter === 'only' ? session.private !== true : privateFilter === 'hide' && session.private === true) continue;
+        if (filters.workspaces.length > 0 && !filters.workspaces.includes(session.workspace_id)) continue;
+        const key = encodeConversationRef({ spaceKey: source.spaceKey, kind: 'session', id: session.id });
+        statuses.add(finishedUnread.has(key) ? 'unread' : sessionStatusOf(session));
+      }
+    }
+    if (filters.archived !== 'only' && privateFilter !== 'only') {
+      for (const item of unifiedInbox.active) {
+        if (item.ref.kind !== 'room' || (filters.workspaces.length > 0 && !filters.workspaces.includes(item.workspaceId))) continue;
+        if (finishedUnread.has(item.encodedKey)) statuses.add('unread');
+        else if (item.needsYou) statuses.add('needs-me');
+      }
+    }
+    return statuses;
+  }, [multiSpaceSources, spaceScope, currentSpaceKey, sessions, filters.archived, filters.workspaces, privateFilter, unifiedInbox]);
 
   const toggleGroupCollapsed = useCallback((key: string) => {
     setCollapsedGroups((current) => {
@@ -3613,9 +3627,11 @@ export function Sidebar({
                   const session = item.session;
                   const rowSpaceKey = item.spaceKey ?? currentSpaceKey;
                   const isRemoteRow = item.isRemote === true;
-                  const rowSeenSeq = isRemoteRow
-                    ? (seenV2[encodeConversationRef({ spaceKey: rowSpaceKey, kind: 'session', id: session.id })]?.seq ?? 0)
-                    : (seen[session.id] ?? 0);
+                  const mark = seenV2[encodeConversationRef({ spaceKey: rowSpaceKey, kind: 'session', id: session.id })];
+                  const epoch = session.attention_cursor?.epoch;
+                  const rowSeenSeq = mark?.epoch !== undefined && epoch !== undefined && mark.epoch !== epoch
+                    ? 0
+                    : (mark?.seq ?? (rowSpaceKey === currentSpaceKey ? seen[session.id] : undefined) ?? 0);
                   const remoteSpaceName = isRemoteRow && spaceScope === ALL_SPACE_SCOPE ? item.spaceName : undefined;
                   const remoteOffline = isRemoteRow && healthBySpace?.get(rowSpaceKey)?.state === 'offline';
                   const memberShowPin = groupBy === 'none' || unitGroupId !== undefined;
@@ -5677,6 +5693,7 @@ function SidebarFilterMenu({
   const privateFilter = filters.private ?? 'hide';
   const allStatuses: readonly { value: SessionStatusFilter; label: string }[] = [
     { value: 'running', label: t('sidebar.statusRunning') },
+    { value: 'unread', label: t('sidebar.statusRecentlyFinished') },
     { value: 'needs-me', label: t('sidebar.statusNeedsMe') },
     { value: 'cleanup-pending', label: t('sidebar.rowState.cleanupPending') },
     { value: 'idle', label: t('sidebar.statusIdle') },

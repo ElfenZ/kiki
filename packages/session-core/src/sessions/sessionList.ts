@@ -2,6 +2,7 @@
  * client-local pin state keyed off the wire `Session.metadata`. */
 
 import type { PageResponse, Session, SessionAttentionCursor, SessionWorkChangedEvent, Workspace } from '@kiki/protocol';
+import type { SessionStatusFilter } from '../settings/layoutPrefs';
 
 export type SessionListPage = PageResponse<Session> & { readonly next_cursor?: string };
 
@@ -532,7 +533,7 @@ export function sessionStatusOf(
 }
 
 export interface SessionFilterInput {
-  readonly status: readonly ('running' | 'needs-me' | 'cleanup-pending' | 'idle')[];
+  readonly status: readonly SessionStatusFilter[];
   readonly workspaces: readonly string[];
   readonly archived: 'hide' | 'include' | 'only';
   readonly private?: 'hide' | 'include' | 'only';

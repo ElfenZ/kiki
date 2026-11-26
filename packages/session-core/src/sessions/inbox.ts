@@ -450,6 +450,13 @@ export interface UnifiedInboxOptions {
   readonly activeConversationKey?: string;
 }
 
+/** The completed-unread slice of the bell, excluding read viewing pins and woken reminders. */
+export function finishedUnreadConversationKeys(inbox: UnifiedInboxModel): ReadonlySet<string> {
+  return new Set(inbox.active
+    .filter((item) => item.triageClass === 'active' && item.unread && !item.needsYou && item.reason !== 'running')
+    .map((item) => item.encodedKey));
+}
+
 export const EMPTY_UNIFIED_INBOX: UnifiedInboxModel = {
   active: [],
   working: [],
