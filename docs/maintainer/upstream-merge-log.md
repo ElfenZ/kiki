@@ -142,3 +142,109 @@ Local HEAD: `88a28cb07`. Shards: ① engine core, ② server/protocol, ③ oauth
 - `15da84606` workspace-grouped sessions：Kiki 基座自行定义。
 - `f1208c8d7` 标题摘录：不接收上游用户可见标题策略。
 - `4b9888b73` dangerous bash：不接收上游强制审批策略；仅分析器能力另立 opt-in policy lane，manual/auto 默认开、yolo 默认关。
+
+---
+
+## 2026-11-26 — Rebase local customizations onto kiki-v0.6.0
+
+| Date | Upstream commit | Disposition | Local HEAD | Notes |
+| --- | --- | --- | --- | --- |
+| 2026-11-26 | `ad79fb96e` (`kiki-v0.6.0`) | adopt as base; replay local changes | `91337acd5` | No upstream merge. The 85-item local inventory was evaluated item by item; changes not already covered by the tag were replayed or explicitly left out. `git rev-list --count --no-merges kiki-v0.6.0..HEAD` returned 80 before this documentation landed. |
+
+The old merge branch had 28 transcript test failures and took 10.7 s to open the cold subagent paths. The tag had one transcript failure and took 1.15 s for the four cold paths. Starting from the tag kept its implementation. The old local cold-open overhaul was left out: no local transcript UI overhaul, WebSocket rewrite, or index-format upgrade was replayed.
+
+### Replay batches
+
+| Inventory group | Local commits (oldest first per item) |
+| --- | --- |
+| M01–M14 · Models and profiles | M01: `f6cee79c2`; M02: `f6cee79c2`, `f87d25ea4`; M03: `f6cee79c2`, `f87d25ea4`, `df11b6417`, `c7a072761`; M04: `f6cee79c2`, `c7a072761`; M05: `92597e5a5`, `f87d25ea4`, `df11b6417`; M06: `92597e5a5`; M07: `87845bd8a`, `1c160603f`, `1cfd876d1`; M08: `699060afb`, `10e866d9e`; M09: `ceed63f94`, `a1daceaf2`; M10: `b932ebb1b`; M11: `0652a85f8`, `df11b6417`; M12: `0652a85f8`, `304f70494`, `f87d25ea4`, `df11b6417`; M13: `7d9bb1390`, `460828857`; M14: `857feda05`, `d564525bb` |
+| B · Runtime and providers | B01: `ce4e286be`; B02: `69a8637f9`; B03: `0cf6da160`; B04: `d580b875d`; B05: `bd0ec62c2`; B06: `0d8b5b33f`; B07: `a517c8772`, `ed0ceac3e`; B10: `1a73e0706`; B11: `a1691647d`; B12: `f11708765`, `6f23825dc`; B19: `89311bd0e`; B20: `7294a1a03`; B21: `8eaf9fee8` |
+| G · GUI and session workflows | G01: `aad16bf94`, `d07ec7212`; G02: `3f28fa0e2`; G03: `fa83a01d8`; G04: `18f695d72`; G06: `925a3ceb1`; G09: `bc7ec127d`, `b8b252475`, `96125c9ea`; G10: `adb95e002`, `781e2026f`, `25d9f0b77`, `f6bb0deaa`; G11: `3b429291d`; G12: `b2f7292c0`, `ac3f54092`, `3fe6a81b5`; G13: `4e5ac5d20`, `ac3f54092`; G14: `ccb095e43`, `9b5152898`; G15: `c36191933`; G16: `7799aa794`; G17: `386f321b0`; G18: `836803160`; G19: `32b584fb6`, `36d2f583c`, `c8f11cead`; G20: `ad68c595a` |
+| D · Documentation and verification tooling | D03: `e14985d60`, `96919468b`, `c9cd9aeb5`, `fb3120f48`, `3939e975d`, `6d0377c35`, `ad9bf61e7`, `91ac35229`, `d4b3e143c`, `17f0b37bd` |
+
+Items without a commit in this range were not independently replayed. D03 contains visual acceptance work; D08 user and maintainer documentation lands separately from the implementation commits.
+
+### Intentional omissions and tag contracts
+
+| Inventory | Disposition | Notes |
+| --- | --- | --- |
+| B08 | reject local optimization | Median new empty-session time was 1,962 ms on the tag versus 2,016 ms on the old local implementation. The local shortcut had no measured benefit, so the tag's creation path stayed. |
+| B18 | reject local fallback | User decision: keep the tag's explicit compaction failure for abnormal tool output instead of restoring the old rescue branch. |
+| G05 / G07 / G08 | covered by tag | Keep the tag's activity markers, cold-session folding, and sidebar mode and navigation layout. |
+| G16 | adapt | Retain the tag threshold of more than four shortcuts (rather than more than two in the old local UI), as confirmed by the user. Above four, three shortcuts stay inline and the rest go into the menu; the narrow header folds all of them. Keep the restored workspace targeting on the New session page. |
+| G02 | adapt UI; keep tag API | Use the existing `delete-archived` contract only for archived conversations. The sidebar also skips running or pending targets. It asks again before sending any delete request. |
+| D04 | reject old version metadata | Keep the 0.6.0 release metadata; do not restore the old 0.5.2 labels. |
+| Multi-device mesh | defer | No local multi-device mesh replay in this batch. |
+
+G02 confirmation copy:
+
+| Locale | Title | Consequence | Confirm |
+| --- | --- | --- | --- |
+| English | Permanently delete {count} selected? | This also permanently deletes every archived child conversation, including those not expanded or loaded. This cannot be undone. | Delete permanently |
+| 中文 | 永久删除选中的 {count} 个会话？ | 将同时永久删除其全部已归档子会话（含未展开或未加载的）。删除后无法恢复。 | 永久删除 |
+
+### Cross-cutting notes
+
+- G12 and G13 crossed commit boundaries at `b2f7292c0` and `4e5ac5d20` because they share the new-session draft flow: `NewSessionDraft.tsx` picked up the draft recovery call before the G13 helper landed. `ac3f54092` repaired the shared import and type wiring.
+- B07's three failing requester tests exercised the official message-thread path with `api.example.test`. `ed0ceac3e` corrected the fixture to `api.anthropic.com`; it did not change production behavior.
+- B12's Windows ACL ordering fix is defensive: grant the sandbox permissions after the Chrome resource update. The tag also intermittently produced `EPERM`; the evidence does not establish a replay-only regression.
+- B01 (`ce4e286be`, `106c2cfe1`) preserves the tag default for REST edit and regenerate: a busy session returns `40901` (`session.busy`). Only `stop_active_work: true` stops active work before rewriting; the GUI opts in for both actions. Cancellation is wired for external executions, compaction and background tasks, with no separate end-to-end test for those three paths.
+- M09 initially put copy in the flat dictionary and failed `i18n.test.ts`; `a1daceaf2` moved the keys into their locale domains.
+
+### Verification
+
+The second round ran the full HEAD test plan and reran affected files on the tag; it did not run the full tag test plan. The table shows the original comparison snapshot, before serial triage and fixture fixes. Reported files include a collection failure in `agent-core-v2`. Sources: `.tmp/regress2/comparison.json` and `.tmp/regress2/serial-check/`.
+
+| Package | HEAD files reported / planned | Passed | Failed | Skipped | Pending |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `GUI` | 373/373 | 7,487 | 184 | 0 | 0 |
+| `session-core` | 67/67 | 2,247 | 0 | 0 | 0 |
+| `agent-core-v2` | 585/585 | 14,457 | 252 | 51 | 0 |
+| `kap-server` | 254/259 | 3,599 | 108 | 27 | 10 |
+| `klient` | 32/32 | 601 | 5 | 25 | 0 |
+| `protocol` | 40/40 | 675 | 0 | 0 | 0 |
+| `oauth` | 23/23 | 457 | 0 | 2 | 0 |
+| `cordis-runtime` | 1/1 | 20 | 0 | 0 | 0 |
+
+The raw comparison flagged 58 cases that failed on HEAD and passed on the tag: 30 GUI, 2 `agent-core-v2`, 25 `kap-server`, and 1 `klient`. Serial triage attributed 27 to test fixtures and assertions, addressed in `c25c8d0de`, `0c0aad97f`, `7a5a76829`, and `91337acd5`. The other 31 were timing or environment differences, or failures reproduced on both sides. No product regression was confirmed in those 58 cases.
+
+Failures reproduced on the tag include four `klient` video cases, `spaceStorage`, Composer approvals `aria-label` checks, four `loop.test.ts` cases, the `AgentWorkspace` approval case, and dozens of GUI `Transcript.test.tsx` failures involving jsdom and virtualized scrolling. The initial comparison matched 77 Transcript failures on both sides.
+
+The second-round JSON lists 9 `oauth`, 4 `cordis-runtime`, and 6 `session-core` cases with no same-name match in the historical tag files. All passed on HEAD. The first-round table below shows the earlier net increase of three passing `session-core` cases versus the tag; the second-round snapshot has three more passes than that replay snapshot.
+
+| Coverage gap in the initial comparison | Serial follow-up |
+| --- | --- |
+| `kap-server` `messages.integration.ts` | The HEAD full-file run reached the 880 s budget without complete JSON. Four shared targets selected with `-t` passed on both sides; seven focused B01 cases passed on HEAD. This is not full-file coverage. |
+| `kap-server` `sessionEventBroadcaster.test.ts` | Full-file serial runs timed out on both sides. |
+| `agent-core-v2` `liveReload.test.ts` | Both sides failed collection: unresolved `@/tui/utils/printable-key`. |
+| `kap-server` `threadBridge.integration.ts` | HEAD passed 20 cases; the tag fixture hit `ENOENT` while creating its temp directory, so the run did not establish tag behavior. |
+| `kap-server` `searchService.integration.ts` and `snapshot.integration.ts` | Serial results filled the gaps: 40 passed on each side for search; 58 passed and the same three failed on each side for snapshot. |
+
+The recorded root lint runs both failed: HEAD had 348 errors and the tag had 371. Sources: `.tmp/replay-g2-head-lint.log` and `.tmp/replay-g2-tag-lint.log`.
+
+Tag baseline: five transcript files reported 303 passed, one failed and one skipped; the four cold-subagent reads together took 1,153 ms. Cold-open bench A measured 259 ms and C 15 ms; these are measured timings, not a claim that all benchmark assertions passed. The failed transcript case was the WebSocket detach/reconnect contract in `test/transcript.integration.ts:732`.
+
+First-round comparison (before the G batch; replay snapshot `a1daceaf2`). Counts are pass/fail/skip. The `klient` tag column contains the rerun sample, not the full package. Sources: `.tmp/regress/comparison.json` and `.tmp/regress/shards.jsonl`.
+
+| Package | Replay snapshot | Tag |
+| --- | ---: | ---: |
+| `session-core` | 2244/0/0 | 2241/0/0 |
+| `oauth` | 457/0/2 | 448/0/2 |
+| `protocol` | 675/0/0 | 675/0/0 |
+| `cordis-runtime` | 20/0/0 | 16/0/0 |
+| `klient` | 602/4/25 | 18/4/0 (sample only) |
+
+The snapshot added three passing `session-core` cases, four passing `cordis-runtime` cases and nine passing `oauth` discovery cases. The four `klient` failures in `invalid-input-matrix.test.ts` are the same video cases on the tag and the replay snapshot.
+
+| Item | Result |
+| --- | --- |
+| M07 | Four GUI and three `modelSwitchIntegration` regressions fixed in `1cfd876d1`. |
+| B07 | Three `llmRequester` fixture failures corrected in `ed0ceac3e`. |
+| B12 | One `kikiBrowser` failure addressed by the defensive ordering change in `6f23825dc`; the tag also showed intermittent Windows permission errors. |
+| Task manager | Intermittent timing variance was observed; no source change was attributed to it. |
+
+### Data rehearsal
+
+A 0.6.0 server started against a data copy, reported healthy in 6.3 s and published the v7 session index in about 8.9 s. Forty-two TCP samples found only the `127.0.0.1` listener. The old sessions in the original home had no file changes; the active original session was excluded from that claim. First reads of the main transcript tail for the three largest sessions took 186–457 ms. This was a server read measurement, not GUI render time. Evidence: `.tmp/rehearsal-v060/confirmed-run.md`.
+
+Rollback was not exercised. Code inspection indicates that the older reader would reproject if its v6 index is absent and reject a format-32 transcript checkpoint, then reread the canonical wire (the saved conversation event log). The older code does not look up objects stored only in the new content-addressed store (CAS); old aliases, if present, are a separate path.
