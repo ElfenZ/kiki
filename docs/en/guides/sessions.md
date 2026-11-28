@@ -54,9 +54,13 @@ Changing **Include tool output** updates matches and counts without mixing pages
 
 The sidebar and quick switcher distinguish a failed or unavailable content search from no matches. Use **Retry** when offered; local title matches and your query stay in place.
 
+In sidebar search, choose **Exclude archived**, **Include archived**, or **Archived only** to set which conversations the search covers.
+
 ## Starting and resuming sessions
 
 On the **New session** page in the desktop app or browser you can pick an existing workspace, type an absolute project directory, or choose **Automatically create a workspace** (the default when nothing is registered yet). With the automatic option, your first send creates a directory under `$KIKI_HOME/workspaces/` (default: `~/.kiki/workspaces/`), registers it, and opens the session there. If you picked a workspace explicitly and it was deleted since, it stays invalid until you choose another one or switch to automatic — Kiki will not quietly open a different workspace. [Data locations](../configuration/data-locations.md#directory-layout) has the layout and what cleanup touches.
+
+When you type a directory, the workspace menu follows it. If the path matches a registered workspace, the menu selects that workspace. Otherwise it shows **Custom folder · {name}** with the folder name, and the session uses the path you entered.
 
 When one workspace is selected in the sidebar, **New session** uses that workspace. A failed workspace list is not an empty list: your draft and choices stay in place. Use **Retry**, explicitly choose automatic creation, or enter an absolute folder path.
 
@@ -122,6 +126,12 @@ The same menu also offers **Copy thread link** and **Add to conversation**, whic
 Archiving a thread also archives its attached conversations, including deeper descendants and conversations not loaded in the sidebar. A thread explicitly shown at top level, together with its descendants, stays independent when its ancestor is archived; archiving that top-level thread itself still includes its attached conversations. A filter or workspace group that merely displays a child as a top-level row does not make it independent. If only some conversations are archived, retry to finish the remaining ones. Restoring a thread restores only that thread, not every previously archived descendant.
 
 Archive preserves history and keeps the worktree unless you select **Also remove its worktree** in the confirmation. If archiving is refused, the dialog shows the reason and keeps your choice for retry; the worktree is not removed. Resolve the reported issue before retrying. After a successful archive, worktree removal still keeps checkouts with uncommitted changes or unpushed commits.
+
+To select a range, hold `Ctrl` (or `Command` on macOS) and click the first conversation, then hold `Shift` and click the last. The range can cross visible groups, but excludes subagent rows and conversations from other spaces. Choose **Archive** in the selection bar to archive just the selected conversations; it skips rows with a worktree (a separate Git checkout) and does not automatically include attached descendants.
+
+**Delete permanently** in the selection bar applies only to idle, archived conversations. The confirmation asks "Permanently delete {count} selected?" and warns: "This also permanently deletes every archived child conversation, including those not expanded or loaded. This cannot be undone." Cancel to keep the conversations. If Kiki confirms only some deletions, the other rows stay available.
+
+The **Recently finished** status filter uses the same completed-but-unread set as the activity bell, rather than a time window. After you read a conversation and Kiki marks it as seen, it leaves that filter.
 
 Open **Settings → Sessions → Manage archived conversations** to browse saved archives by title, workspace and time. Search matches titles and workspaces across pages; opening a conversation reads its history without restoring it. Return to the archive manager to continue browsing.
 

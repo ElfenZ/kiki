@@ -260,6 +260,7 @@ Vibe 适配器把不支持的桶保留在 `queue.quarantined`，可通过 `GET /
 | `GET /api/providers/{provider_id}` | 读取供应商及凭证来源元数据；密钥值须通过 `POST /api/secrets:reveal` 读取 |
 | `PATCH /api/providers/{provider_id}` | 只修改提供的供应商字段 |
 | `DELETE /api/providers/{provider_id}` | 删除供应商（204） |
+| `POST /api/providers:probe` | 测试连接草稿，不保存；探测成功时也返回可用的模型元数据 |
 | `POST /api/providers/{provider_id}:refresh` | 刷新该供应商的模型元数据 |
 | `POST /api/providers:{action}` | 集合级动作：`refresh` / `refresh_oauth` / `import_catalog` / `import_registry` |
 | `GET /api/catalog/providers` | 浏览 models.dev 目录（服务端代理） |
@@ -271,11 +272,19 @@ Vibe 适配器把不支持的桶保留在 `queue.quarantined`，可通过 `GET /
 
 目录读取会立即返回最近获取的目录或内置快照，同时合并为一次后台更新。成功获取的目录在十分钟内有效；后台更新失败时，本地目录仍可读取，下一次自动尝试至少间隔十分钟。没有本地目录时，读取等待上游获取，失败则返回错误。显式 `import_catalog` 会等待必要的目录更新，再校验并保存所选条目；上游不可用时，可使用同一份缓存或内置条目。浏览目录不会向你已配置的供应商获取模型列表；这类请求需要显式执行 `refresh`。
 
+`POST /api/providers:probe` 成功时保留 `data: { ok: true, models }`，其中 `models` 是远端模型 ID 列表，也可能附带 `details`。每项含 `remote_id`，可选字段有 `display_name`、`max_context_size`、`max_output_size`、`capabilities`、`support_efforts` 和 `default_effort`。供应商刷新结果的 `discovered[].models` 也支持 `max_output_size` 和 `default_effort`。单个目录条目下的模型可能带 `max_output_size`；若供应商导入返回模型草稿，草稿可带 `default_effort`。
+
 创建模型时可选填 `protocol`：`openai`、`openai_responses`、`anthropic` 或 `google-genai`。PATCH 接受相同值；省略 `protocol` 保持原值，`"protocol": null` 清除本地覆盖。带上模型读取结果中的 `base_revision`，可在并发修改时拒绝写入。非法协议值返回 `config.invalid`（业务错误码 `40001`），不改变配置。
 
 模型读取分别返回已保存的 `protocol` 和求解后的 `effective_protocol`。已存值缺省表示继承供应商默认格式；列表中生效值缺省表示未能构建可用 requester。修改模型协议不会写供应商连接、凭据、请求身份或默认指针。配置示例和端点兼容要求见[模型请求格式覆盖](../configuration/providers.md#模型请求格式覆盖)。
 
 单个模型的响应还将已存的 `base_url` 覆盖值与只读的 `effective_base_url` 分开。后者依次取模型覆盖、供应商 URL、供应商环境配置和厂商默认地址；全部未解析到时省略。创建与 PATCH 只接受存储字段，提交时应排除 `effective_base_url`。
+
+### 插件面板桥
+
+调用 `POST /api/plugins/{plugin_id}/panels/{panel_id}/bridge`，传 `method: "plugin.openFile"`、相对工作区的 `path`，以及 `workspace_id` 或 `session_id`，两者须且只能提供一个。指定工作区时，以其登记的根目录为准；指定会话时，使用该会话的工作目录。成功响应为 `data: { result: { path } }`，其中 `path` 是解析后的宿主机路径。接口不返回文件内容，也不会自行打开预览。
+
+面板须在所选范围启用，且不能是设置面板。插件须声明文件系统权限，解析后的文件须位于目标根目录内。工作区运行环境不受支持时，返回 `40925`（`capability.unsupported`）。
 
 ### Recipe 与市场
 
@@ -566,7 +575,7 @@ Agent 空闲时，`agent_config` 里的 `thinking: null` 只清除会话上的�
 
 投影历史不变时，消息 ID 在会话卸载、重新加载和服务端重启后保持不变。显式 ID（包括提交的用户消息 ID）会保留。没有显式 ID 的旧消息使用 `msg_<session_id>_<补零位置序号>`。撤销会移除历史后缀；后来占据相同位置的消息可能复用已移除的序号型 ID。压缩保留完整消息历史及其 ID，并追加一条拥有独立 ID 的摘要。历史改写后应重新加载历史，不要把序号型 ID 当成已删除内容的永久身份。
 
-编辑和重新生成都要求会话空闲，并携带当前会话视图的 `expected_cursor: { seq, epoch }`。编辑会替换完整 `content` 数组，包括附件；重新生成沿用所选终态 Assistant 回复对应的原用户输入。预检拒绝不会改变对话历史；成功受理的改写保留 `user_message_id`，并取得新的 `prompt_id`。
+编辑和重新生成都须携带当前会话视图的 `expected_cursor: { seq, epoch }`。会话正忙时，两种操作默认返回 `40901`（`session.busy`），不改动历史，与既有 REST 客户端的行为一致。只有传入 `stop_active_work: true` 时，服务端才会先停止当前工作再改写；Kiki GUI 的两种操作都会传此参数。停止失败或超过 15 秒时，这类请求返回 `40901`，`details` 含 `cleanup: true` 和 `reason`，历史保持原样。若本次操作暂停了运行中的 Goal 且其仍处于暂停状态，失败响应还可能带 `goal_paused: true`。编辑会替换完整 `content` 数组，包括附件；重新生成沿用所选终态 Assistant 回复对应的原用户输入。成功受理的改写保留 `user_message_id`，并取得新的 `prompt_id`。
 
 需要恢复丢失的响应时，可提供 `operation_id`，并在重试同一次操作时保持该 ID 和完整请求体不变。与已受理请求匹配的重试返回原回执，不再启动一次运行，即使原上传文件已经过期也能恢复。修改请求体或开始新操作时应使用新 ID。同一 ID 携带不同输入会返回 `40938`；游标过期会返回 `40937`，应先刷新会话视图，再开始新操作。响应状态不确定时，手动重试原操作，不要自动提交另一操作。
 
@@ -651,7 +660,9 @@ REST 提交的提示词与界面输入一样，在转录中显示为普通用户
 
 仅当消息明确依赖已有的显式切换操作时，使用 `after_model_switch`。不要同时携带新的模型、思考强度、profile、execution 或上下文选择：服务端会拒绝混合选择，不会静默换成旧依赖的绑定。独立的手动压缩通过 `compaction.started`、`compaction.completed` 或 `compaction.cancelled` 报告自身进度；它不会受理或执行待发送消息的模型选择。
 
-独立的原生模型切换会在下一次模型请求前应用，无需提交提示词，也不会中断当前请求。`mode: "compact"` 需要生成对话摘要时，提交或重试切换会在校验目标绑定与上下文容量后先返回 `preparing` 回执，摘要在后台完成后再放行依赖消息。其 `thinking` 输入可用字符串显式指定力度，用 `null` 清除手选值，并按 persona 固定值、目标 model-profile 默认值、模型默认值的顺序解析。省略 `thinking` 时，同一模型（包括其别名）保留当前力度，换模型则重新解析上述默认值。要跨模型保留手选力度，须显式发送该值。
+独立的原生模型切换会在下一次模型请求前应用，无需提交提示词，也不会中断当前请求。`mode: "compact"` 需要生成对话摘要时，提交或重试切换会在校验目标绑定与上下文容量后先返回 `preparing` 回执，摘要在后台完成后再放行依赖消息。其 `thinking` 输入可用字符串显式指定力度，用 `null` 清除手选值，并按 persona 固定值、目标 model-profile 默认值、模型默认值的顺序解析。省略 `thinking` 时，同一模型（包括其别名）保留当前力度，换模型则重新解析上述默认值。要为目标模型指定档位，可通过 `thinking` 传该值。
+
+使用所有者凭据调用模型切换接口时，可省略 `thinking` 并传 `carryThinkingEffort: true`；目标绑定支持时会沿用用户亲选的档位。若无法沿用，完成回执可能带 `thinkingAdjustedFrom`（原档位），`binding.thinking` 则是实际应用的档位。回执也可能带 `thinkingEffortUserSelected`，表示结果是否为用户显式选择。会话访问令牌不接受 `carryThinkingEffort`；请省略该字段，或显式传入允许的 `thinking`。
 
 对于显式切换操作，受理发送不表示切换已完成。切换失败或持久化完成状态不确定时，原消息仍保留在队列中，切换显示可恢复的状态；按同一操作重试即可继续已受理的投递，已取消的切换不会被重新启用。与模型切换无关的 execution 选择仍须独立启动轮次。重启后，立即发送只让选中项绕过恢复确认，其他恢复的提示词仍等待确认。中止已追加的提示词会取消它所加入的轮次，不会取消后续轮次。普通 `:abort` 对不存在或已经结束的提示词返回 `40402`；从队列移除条目时使用 `?queued_only=true`。
 

@@ -39,6 +39,8 @@ A session is driven by one **main agent**, which can dispatch **subagents** for 
 - **Main agent**: selected at session start with `--agent <name>` or `--agent-file <path>`, or switched in the GUI's profile selector. Profiles with `main: true` in frontmatter appear as main-agent candidates.
 - **Subagent**: dispatched automatically by the main agent during the conversation, works in an isolated context, and brings back only its final conclusion. You can also name one directly, e.g. "use explore to map the files first".
 
+The GUI can remember a [default profile for new conversations](./agents-and-subagents.md#selecting-the-main-agent). That local preference leaves existing bindings and the CLI defaults alone.
+
 Both `prompt_overrides` and the body inside each `model_profiles` entry can branch on where the agent actually runs. Omit a branch or set it to `same` to use the common declaration, `off` to skip that declaration, or supply an object to replace it for that position. Subagents use the common declaration. These branches change prompts only, not model selection or permissions, and top-level `main: true` still only marks a main-agent candidate. [Model cognition](../configuration/config-files.md#models) supports the same selection for overlay, steering and anchor files.
 
 ```yaml
@@ -86,6 +88,8 @@ model_profiles:
 ```
 
 This menu holds `fast-model` and `review-model`, and the default needs no duplicate entry. Models are compared by the executor's canonical identities, not by alias suffix. Changing the default changes the menu: unless the old default is also listed in `model_profiles`, replacing it drops that model and adds the new one.
+
+A profile effort rule may include `off` to allow or recommend explicitly disabling thinking on a model that supports it. Omitting the rule leaves the inherited policy in place; selecting **Default** in the conversation removes a manual effort selection rather than selecting `off`. See the [field reference](./agents-and-subagents.md#agent-file-format).
 
 The switch adds one hard allow domain. It does not change selection priority and does not pick the first menu entry for you. Kiki captures the profile's original default and menu after directory and scope resolution and freezes them with the binding, so explicit dispatch parameters, route / lease pins, a saved effective model, and a lease that replaces `model_profiles` cannot widen it. Replacing entries with a subset or an empty list neither erases nor narrows that frozen menu — use `allowed_models` for an extra hard restriction.
 

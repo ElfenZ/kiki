@@ -33,10 +33,11 @@ subagent 由 main agent 自行判断何时派发，你也可以直接指定："�
 
 主 `agent` profile 默认就有三个子 Agent 工具，不需要实验开关：`AgentRun`、`AgentList` 和 `AgentSend`。内置 subagent profile 没有它们。每个调用方只能看到自己直接创建的子 Agent——孙级或别人创建的都不是有效目标。
 
-`AgentRun` 启动新的子 Agent，或继续已有的。每次调用都需要 `prompt` 和一个 3–5 个词的短 `description` 供界面展示。新派生还可以设置：
+`AgentRun` 启动新的子 Agent，或继续已有的。每次调用都需要 `prompt`。新派发还可填写以下参数：
 
 | 参数 | 说明 |
 | --- | --- |
+| `description` | 新建子 Agent 时必填的简短标签。`resume` 时可省略，沿用原标签；需要为本次续跑指定新标签时再填写。 |
 | `profile` | 运行哪个 subagent 角色。省略时用显式配置的 `[subagent].default_profile`；没有该键则用内建通用 subagent。显式留空必须指定目标。 |
 | `profile_file` | subagent role 的 Markdown 文件，绝对路径或工作区相对路径。它是角色定义而非共享提示词模板，且与 `profile`、`route`、`resume` 互斥。 |
 | `route` | 基础 profile 的具名 route。 |
@@ -65,7 +66,7 @@ subagent 由 main agent 自行判断何时派发，你也可以直接指定："�
 
 三种模式都保留同一个子 Agent ID、任务笔记、Todo、完整历史与工作区根目录。省略 `model_alias` 和 `effort` 会保留已保存的绑定，即使新建子 Agent 默认自动选模。显式传 `model_alias: "auto"` 会依据已保存的角色和当前硬约束选一次：选中同一规范模型，无需确认换模；选中不同模型，则和显式指定具体 alias 一样，用 `context_mode` 或下文的旧参数确认。`compact` 与 `fresh` 只重建原生 Kiki 上下文；外部执行器会拒绝，不会替换远端会话。`[model_switch].default_mode` 不改变普通 resume 的默认方式。
 
-例如，`AgentRun({ resume: "saved_child", context_mode: "compact", prompt: "继续剩余检查。", description: "继续剩余检查" })` 会先压缩，再沿用原模型继续；加上获准的 `model_alias`，则在摘要之后换到该模型。
+例如，`AgentRun({ resume: "saved_child", context_mode: "compact", prompt: "继续剩余检查。" })` 会先压缩，再沿用原模型和任务标签。加上获准的 `model_alias`，则在摘要之后换到该模型。
 
 旧参数继续有效：`allow_model_change: true` 确认换模并保留上下文，`new_window: true` 选择全新上下文并同时确认换模。两个旧参数都为 true 时，`new_window: true` 优先；`new_window: false` 不否决 `allow_model_change: true`。`allow_model_change: true` 要求同时有 `resume` 和 `model_alias`，`new_window: true` 要求有 `resume`。不要在设置 `context_mode` 的同时把任一旧参数设为 `true`；旧参数为 `false` 时会被忽略。
 
@@ -93,7 +94,7 @@ Agent 任务默认 2 小时超时，全局限制用 `[subagent] timeout_ms` 或 
 
 原生子 Agent 轮次遇到[上游连接中断](../configuration/providers.md#通过-websocket-增量传输-responses)会自动重试，先撤掉不完整输出再重发。重试预算耗尽后，任务变为 `failed`，通知中会附恢复说明。用 `AgentRun` 的 `resume` 指定该子 Agent 的 id，即可沿用原有上下文继续。
 
-`AgentSend` 把子 Agent 继续工作所需的输入交给它。native 子 Agent 运行中时，消息在下一个 step 边界进入当前工作；Codex 和支持 steer 的 ACP 子 Agent 可以在运行期间收到。已经停止的子 Agent，包括运行刚好在消息进入上下文前结束的情况，会沿用原来的模型、profile、工具和上下文继续，这次运行结束时照常通知父 Agent。已保存的消息按顺序留在这同一个绑定上。`queued` 表示消息已保存，不表示运行已经开始。如果继续无法启动，已保存的消息仍在队列里，发送方会收到原因、error code、目标和原来的 message id。用 AgentRun 继续同一个子 Agent：resume 设为该 agent id，prompt 设为空字符串，description 设为简短标签。不要再次调用 AgentSend，不要在 prompt 里重复这条已保存的消息，也不要设置 new_window。外部 resume 失败时不会另开一个新的远端会话。ACP 恢复使用已保存的原会话，不取决于权限模式的配置方式。提示词投递前若进程重连，Kiki 会先恢复并验证实际会话的模型、思考与权限控制；远端不支持 resume/load、绑定变化或控制状态无法验证时会停止投递。若启动在任何远端会话或提示词形成前就失败，`AgentRun` 可以重新构造执行器。Kiki 在发送提示词前保存 ACP 会话和 Codex thread 引用。外部 resume 一旦已尝试投递或结果未知，同一个操作就不会再次发送提示词，重启 Kiki 后也一样；先检查原远端会话和已保存的任务结果，再决定下一步。确认尚未发送的失败仍可重试。用 `name` 或 agent id 指定目标。
+`AgentSend` 把子 Agent 继续工作所需的输入交给它。native 子 Agent 运行中时，消息在下一个 step 边界进入当前工作；Codex 和支持 steer 的 ACP 子 Agent 可以在运行期间收到。已经停止的子 Agent，包括运行刚好在消息进入上下文前结束的情况，会沿用原来的模型、profile、工具和上下文继续，这次运行结束时照常通知父 Agent。已保存的消息按顺序留在这同一个绑定上。`queued` 表示消息已保存，不表示运行已经开始。如果继续无法启动，已保存的消息仍在队列里，发送方会收到原因、error code、目标和原来的 message id。用 AgentRun 继续同一个子 Agent：`resume` 设为该 Agent ID，`prompt` 设为空字符串。省略 `description` 即沿用原标签。不要再次调用 AgentSend，不要在 prompt 里重复这条已保存的消息，也不要设置 new_window。外部 resume 失败时不会另开一个新的远端会话。ACP 恢复使用已保存的原会话，不取决于权限模式的配置方式。提示词投递前若进程重连，Kiki 会先恢复并验证实际会话的模型、思考与权限控制；远端不支持 resume/load、绑定变化或控制状态无法验证时会停止投递。若启动在任何远端会话或提示词形成前就失败，`AgentRun` 可以重新构造执行器。Kiki 在发送提示词前保存 ACP 会话和 Codex thread 引用。外部 resume 一旦已尝试投递或结果未知，同一个操作就不会再次发送提示词，重启 Kiki 后也一样；先检查原远端会话和已保存的任务结果，再决定下一步。确认尚未发送的失败仍可重试。用 `name` 或 agent id 指定目标。
 
 `AgentNotify` 方向相反，只有 subagent 可用：它把一条 fire-and-forget 消息排进父 Agent 邮箱，父 Agent 运行时在下一个 step 边界读到，空闲时在下一次运行时读取。main agent 没有父 Agent，永远拿不到它。在 `config.toml` 里设 `[agents] notify_parent = false` 可全局关闭，默认开启。
 
@@ -448,6 +449,8 @@ model_profiles:
 
 Subagent 绑定中，`allowed_models`、`deny_models`、`allowed_efforts` 在所有作用域都是硬约束：profile、`spawn_constraints`、caller lease 与匹配的 `model_profiles` 条目。允许集合求交，禁止项累积。违规返回 `profile.constraint_violation`，包含规则来源、允许 / 禁止值、有效值与绑定值来源。Advisory 角色派遣、显式 pin、人工切换模型 / 档位与恢复都不能放宽它们。机器级 `[subagent].deny_models` 增加另一道硬边界；route sidecar 不能声明模型硬列表字段。外部 executor 完成规范化后，还会按其实际生效模型 ID 再检查。
 
+在 `allowed_efforts` 或 `preferred_efforts` 中写 `off`，表示允许或推荐明确关闭思考，前提是模型支持。候选模型中有支持项时，GUI 档案的思考规则会显示**关闭**。不声明规则时沿用上层；显式的 `off` 是一个档位，与空列表不同。
+
 ```yaml
 model_alias: fast-model
 allowed_models: [fast-model, review-model]
@@ -571,6 +574,8 @@ kiki -p --agent reviewer "审查这个分支上的改动"
 ```
 
 这些 flag 只决定新建会话使用哪个 profile；GUI 可以在提交下一条消息时请求切换主档，同一 TUI 进程内之后新建的会话（例如 `/new`）使用默认 Agent。main agent 的选模以你为准，优先于 profile 规则：偏离推荐不警告，硬规则违规只显示非阻断提示。
+
+在 GUI **新会话**页打开档案选择器，对可用的主档案选择**设为新会话默认**。选择器会在当前空间和连接中标注**新会话默认**。点**恢复 Kiki**可切回内置选项。若已保存的档案不可用，请另选档案或恢复 Kiki；已有会话仍保留各自的绑定。
 
 定制 main agent 时，在正文中引用 `${parent_prompt}` 或 `${base_prompt}`，即可保留有效默认提示词里已有的环境、工作区指令、Skill 和 plugin 注入。`${builtin_prompt}` 始终是出厂默认，即使存在 `SYSTEM.md`；只想保留 plugin 指令时改用 `${plugin_sections}`。三者都不引用则完全拥有自己的提示词、不含 plugin 指令，适合自包含的 subagent。
 

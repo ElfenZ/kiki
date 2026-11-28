@@ -89,6 +89,12 @@ Plugin 的大部分内容是声明式的：Skills、Agent、提示词文本、�
 
 App 类型插件使用当前连接的 Kiki home 所拥有的共享后台服务，不是每个工作区一个进程。局部关闭不会停止这个服务或另一会话正在执行的工作；服务存在也不会让未开启的范围取得工具。全局停用与卸载仍在插件设置中管理。使用范围既不撤销安装同意，也不是受信插件代码的沙箱。
 
+### 插件面板快捷入口
+
+启用的插件若提供工作区面板快捷入口，会出现在页头**预览**旁边。页头够宽时，最多直接显示 4 个入口。超过 4 个时，保留前 3 个，其余放进可搜索的面板菜单；页头较窄时，所有入口都收进该菜单。**新会话**页的快捷入口会打开所选工作区的面板。
+
+同一面板在不同工作区有各自的页签。在原工作区再次打开该面板，只会切回已存在的页签。需要重新启动面板时，点预览标题栏的**重新加载**。
+
 ### 自定义 marketplace JSON
 
 浏览 marketplace 时，把 JSON 路径或 URL 传给 `/plugins marketplace <source>`，设置 [`KIKI_PLUGIN_MARKETPLACE_URL`](../configuration/env-vars.md)，或在 `config.toml` 中配置 `[plugins] marketplace_url`。优先级依次为命令 source、环境变量和配置；未指定自定义 source 时，Kiki 使用官方 [Kiki Plugins 目录](https://x-t-e-r.github.io/kiki-plugins/marketplace.json)。目录暂时无法访问时，仍可浏览随版本附带的元数据；安装插件包仍需能访问其下载地址。
@@ -517,6 +523,12 @@ return { output: text };
 自定义面板后端的 `handlePanelRequest(action, args, context)` 第三个参数是 `PluginPanelContext`。它可以列出模型、管理插件自己声明的密钥，但执行模型请求须通过已准入的工具调用。调用方断开、请求超过 60 秒或插件宿主停止时，`context.signal` 会中止；耗时较长的处理函数应在它触发时停止工作。浏览器面板可调用 `plugin.models.list`，客户端可调用 `klient.rest.plugins.models()` 或 `GET /api/plugins/models`，使用同一份目录。
 
 对于插件自有密钥，使用 `await context.credentials.status("apiKey")` 和 `await context.credentials.set("apiKey", value)`。状态返回 `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`，不返回密钥。字符串替换原值，`null` 清除。仅接受声明为密钥的字段，写入须声明 `permissions.secrets`。这些操作沿用 Kiki 的凭据存储。设置读取返回 `secretsConfigured`；更新设置时，省略字段保留原值，传字符串替换，传 `null` 清除。
+
+### 在内置预览中打开文件
+
+工作区面板可请求 GUI 在内置预览中打开已有文件。确认宿主 `init` 消息的 `capabilities` 中包含 `plugin.openFile`，再通过 `kiki.panel.v1` 通道向面板桥发送 `method: "plugin.openFile"` 和相对工作区的 `path`。宿主会指定当前的工作区或会话。成功时，面板收到的结果为 `{ opened: true }`，不含文件内容。
+
+插件须声明文件系统权限。设置面板、不支持的运行环境及所选工作区以外的文件会被拒绝。GUI 未声明该能力时，请提供其他文件访问入口。服务端请求格式见 [REST 面板桥](../server/rest-api.md#插件面板桥)。
 
 ### 面板二进制流
 

@@ -86,6 +86,12 @@ A reading timeout only bounds waiting; it never limits how much can be read. A c
 
 **Settings → Models & agents → Models** opens **Connections** (`/settings/ai?tab=providers`). To edit a model, expand its connection row, open its **Models** list, and click the model; the full editor opens in a side panel. **Defaults** (`/settings/ai?tab=defaults`) sets the models used for other tasks, and **Recipes** (`/settings/ai?tab=recipes`) holds the Recipe library. `/settings/ai?tab=providers&model=<model id>` opens that model's editor directly.
 
+When editing a connection, use **Available models** to find models and **Select visible models** to add the current search results together. In **Selected models**, mark the rows to remove or edit. **Remove selected** removes the marked rows; **Remove all** removes the entire selection. Add a removed model again before saving to restore its draft fields.
+
+Open **Edit common fields** to set a context window (the model's input budget), restrict available thinking efforts, or standardize how the request format is configured. Blank fields stay unchanged. The effort choices come from the intersection of the selected models' supported efforts, and the chosen value must preserve any set default effort. Protocol choices preserve the currently effective format for every selected model. Apply the changes to the drafts, then save. If saving stops partway, Kiki reports how many changes saved and keeps the pending edits.
+
+Gateway discovery accepts a JSON list or an object containing a `data` or `models` list. If the gateway supplies usable metadata, Kiki fills the draft with the model capabilities, context window, output limit and thinking settings it can read. A list of IDs alone still works; ambiguous directory matches are not guessed.
+
 Above the tabs, the **New sessions use** bar and the star on a model row set the global model for new sessions. The titles, fast model, and subagents listed beside it open **Defaults**, where you change them.
 
 In [**Connections → Decision models**](#connections), choose a decision connection or existing chat model independently for permission review and Memory Advisor, and use **Add decision service** in the same card to add Jev, a compatible System One service or a reranker using the existing connection credentials. Decision services need a remote model name, not a chat-model entry. A connection keeps its protocol, endpoint and key; each job can override its remote model name. Pair-score services are offered only for memory ranking. See [decision connections](../configuration/providers.md#decision-connections).
@@ -124,6 +130,8 @@ The dialog's three choices are saved rather than repeated each time: **Remind me
 ## Agents
 
 **Settings → Models & agents → Agents** (`/settings/agents`) is one page with no tabs. When a profile needs a fix, a **Needs attention** block appears. The agent list groups **Main agents** and **Helpers** for the selected workspace; open an entry to edit it. An agent's own **Child agents** policy stays with that entry, while the **Dispatch** section holds defaults that apply across agents. The **Advanced** fold contains subagent model rules and shared prompt fields, including the `[prompt]` overrides in `config.toml`. Agent identity and loading controls are under [**Advanced → Developer & labs → Engine parameters**](#engine-parameters). See [Agents and subagents](../customization/agents-and-subagents.md#capability-visibility) and [Prompt field overrides](../customization/prompt-fields.md).
+
+To choose the profile used for new GUI conversations, open the [profile selector on the New session page](../customization/agents-and-subagents.md#selecting-the-main-agent). This preference does not change an existing session.
 
 ## Engine parameters
 
@@ -227,6 +235,12 @@ The main agent of each session uses the executor's own tools through the existin
 ## Composer
 
 **Settings → App → General** (`/settings/general`) holds **Persist composer drafts** on the **Composer & session** card. It controls whether new-session choices (model, effort, workspace, working directory, profile) and per-session draft text are written to this browser. Turning it off clears the saved store. See [Workspace and session management](./sessions.md#session-storage).
+
+On the same settings page, **Recent models (1–30)** changes how many models the [picker](./interface.md#input-box) shows under **Recently used**. The default is 10, saved on this device for the current space and connection.
+
+## Appearance
+
+In **Settings → App → Appearance → Typefaces**, change **Interface font** to change menus, buttons and titles. A skin that declares a separate heading font takes precedence for titles. **Assistant replies** controls the font for long replies separately.
 
 ## Dispatch capabilities
 

@@ -39,6 +39,8 @@ Kiki 按作用域发现 profile 文件，作用域越具体，优先级越高：
 - **main agent**：启动会话时用 `--agent <名字>` 或 `--agent-file <路径>` 指定，或在 GUI 的 profile 选择器中切换。Frontmatter 里 `main: true` 的 profile 会出现在 main agent 候选里。
 - **subagent**：由 main agent 在对话中自动派发，拥有独立上下文，只把最终结论带回。你也可以直接要求"用 explore 先梳理一遍"来指定。
 
+GUI 可记住[新会话默认档案](./agents-and-subagents.md#选择-main-agent)。这项本地偏好不改动已有绑定，也不改变 CLI 的默认值。
+
 `prompt_overrides` 和各 `model_profiles` 条目里的正文都可以按 Agent 实际所处的身份分支：省略或写 `same` 使用共用声明，写 `off` 停用该声明，写对象则为该身份整组替换。Subagent 使用共用声明。这些分支只影响提示词，不改变选模或权限；顶层 `main: true` 仍只是标记 main agent 候选。[模型 cognition](../configuration/config-files.md#models) 的 overlay、steering 和 anchor 文件按同一规则选择。
 
 ```yaml
@@ -86,6 +88,8 @@ model_profiles:
 ```
 
 这份菜单包含 `fast-model` 和 `review-model`，默认模型不必再写一个空条目。模型按执行器的规范身份比较，不看 alias 尾缀。换默认模型也会改变菜单：旧默认若未单独列在 `model_profiles` 中，替换后它就不再获准。
+
+模型支持关闭思考时，档案的思考规则可保存 `off`，用于允许或推荐明确关闭思考。不声明规则时沿用上层策略；在对话中选**默认**只会清除手选档位，不会选中 `off`。见[字段说明](./agents-and-subagents.md#agent-文件格式)。
 
 开关增加一层硬允许域。它不改变选模优先级，也不会自动选菜单第一项。Kiki 在按目录与作用域选定 profile 后捕获原始默认和菜单并随绑定冻结，因此显式派发参数、route / lease pin、已保存的实际模型，以及替换了 `model_profiles` 的 lease 都无法放宽它；把条目换成子集或空列表也不会收窄冻结的菜单——额外的硬限制请用 `allowed_models`。
 

@@ -89,6 +89,12 @@ Turning a plugin off removes its tools, Skills, commands, plugin agents, hooks a
 
 App-activated plugins use a shared background service owned by the connected Kiki home, not a separate process per workspace. A local off does not stop that service or another session's running work, and its presence does not make tools available in scopes where the plugin is off. Manage global disable and uninstall in Plugin settings. Scope selection neither revokes installation consent nor sandboxes trusted plugin code.
 
+### Plugin panel shortcuts
+
+An enabled plugin that contributes a workspace panel shortcut appears in the header near **Preview**. On a wide header, up to four shortcuts are shown directly. With more than four, the first three stay visible and the rest move into the searchable panels menu. On a narrow header, all shortcuts move into that menu. The shortcut on the **New session** page opens the panel for the selected workspace.
+
+The same panel opens in a separate tab for each workspace. Reopening the panel in its original workspace switches to its existing tab. Choose **Reload** in the preview header to restart the panel in that tab.
+
 ### Custom marketplace JSON
 
 Pass a marketplace JSON path or URL to `/plugins marketplace <source>`, set [`KIKI_PLUGIN_MARKETPLACE_URL`](../configuration/env-vars.md), or configure `[plugins] marketplace_url` in `config.toml`; the command wins over the environment variable, which wins over the config. With no custom source, Kiki uses the official [Kiki Plugins catalog](https://x-t-e-r.github.io/kiki-plugins/marketplace.json). If the catalog cannot be reached, the bundled metadata still lets you browse it; installing a package still needs access to its download URL.
@@ -516,6 +522,12 @@ Events are `started` (resolved model and connection), `delta`, `reset` (discard 
 A custom panel backend receives `PluginPanelContext` as the third argument of `handlePanelRequest(action, args, context)`. It can list models and manage its own declared secret settings, but model execution requires an admitted tool call. `context.signal` aborts when the caller disconnects, the request runs longer than 60 seconds, or the plugin host stops; long-running handlers should stop work when it fires. A browser panel can use `plugin.models.list`; a client can use `klient.rest.plugins.models()` or `GET /api/plugins/models` for the same catalog.
 
 For a plugin-owned secret, use `await context.credentials.status("apiKey")` and `await context.credentials.set("apiKey", value)`. Status returns `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`, never the secret. A string replaces the value; `null` clears it. Only declared secret fields are accepted, and writing requires `permissions.secrets`. These calls use Kiki's existing credential storage. Settings reads return `secretsConfigured`; settings patches keep an omitted secret, replace a supplied string and clear a supplied `null`.
+
+### Opening files in native preview
+
+A workspace panel can ask the GUI to show an existing file in the built-in preview. Check the host's `init` message for `plugin.openFile` in `capabilities`, then send a panel bridge request on `kiki.panel.v1` with `method: "plugin.openFile"` and a workspace-relative `path`. The host adds the active workspace or session target. On success the panel receives `{ opened: true }` as its result; it does not receive the file bytes.
+
+The plugin must declare filesystem permission. Settings panels, unsupported runtimes and files outside the selected workspace are refused. When the GUI does not advertise the capability, offer another way to access the file. The [REST bridge](../server/rest-api.md#plugin-panel-bridge) describes the authenticated server request.
 
 ### Binary panel streams
 
