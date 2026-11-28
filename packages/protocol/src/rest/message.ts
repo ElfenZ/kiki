@@ -51,12 +51,14 @@ export const editMessageRequestSchema = /* @__PURE__ */ promptExecutionOverrides
   content: z.array(editableMessageContentSchema).min(1),
   expected_cursor: expectedSessionCursorSchema,
   operation_id: z.string().min(1).optional(),
+  stop_active_work: z.boolean().optional(),
 });
 export type EditMessageRequest = z.infer<typeof editMessageRequestSchema>;
 
 export const regenerateMessageRequestSchema = /* @__PURE__ */ promptExecutionOverridesSchema.extend({
   expected_cursor: expectedSessionCursorSchema,
   operation_id: z.string().min(1).optional(),
+  stop_active_work: z.boolean().optional(),
 });
 export type RegenerateMessageRequest = z.infer<typeof regenerateMessageRequestSchema>;
 

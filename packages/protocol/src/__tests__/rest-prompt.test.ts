@@ -266,6 +266,10 @@ describe('skill activation & message REST schemas', () => {
         expected_cursor,
       }),
     ).toMatchObject({ model: 'example-model', plan_mode: true, expected_cursor });
+    expect(editMessageRequestSchema.parse({ content: [{ type: 'text', text: 'x' }], expected_cursor }).stop_active_work).toBeUndefined();
+    expect(editMessageRequestSchema.parse({ content: [{ type: 'text', text: 'x' }], expected_cursor, stop_active_work: true }).stop_active_work).toBe(true);
+    expect(regenerateMessageRequestSchema.parse({ expected_cursor }).stop_active_work).toBeUndefined();
+    expect(regenerateMessageRequestSchema.parse({ expected_cursor, stop_active_work: true }).stop_active_work).toBe(true);
 
     expect(
       editMessageRequestSchema.safeParse({ content: [{ type: 'thinking', thinking: 'hidden' }], expected_cursor }).success,

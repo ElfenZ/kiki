@@ -194,6 +194,7 @@ export interface MessageRunOverrides {
   readonly permission_mode?: PermissionMode;
   readonly plan_gate?: PromptPlanGate;
   readonly plan_mode?: boolean;
+  readonly stop_active_work?: boolean;
 }
 
 export interface EditMessageRequest extends MessageRunOverrides {

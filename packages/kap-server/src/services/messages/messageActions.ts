@@ -104,7 +104,9 @@ async function rewriteMessage(
     await assertCursor(deps.broadcaster, session.id, body.expected_cursor);
     const execution = await prepareExecutionOverrides(agent, body);
     validatePromptRuntimeControls(agent.accessor, execution);
-    await quiesceSession(session, (paused) => { pausedGoal = paused; });
+    if (body.stop_active_work === true) {
+      await quiesceSession(session, (paused) => { pausedGoal = paused; });
+    }
     assertSessionIdle(session);
     const entries = await loadMessageHistoryEntries(deps.core, session.id);
     const target = requireTarget(entries, session.id, targetMessageId);

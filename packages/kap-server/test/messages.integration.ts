@@ -1093,6 +1093,23 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     ]);
   });
 
+  it('returns session.busy by default while a human interaction is pending', async () => {
+    const id = await createSession();
+    await seedMainAgentMessages(id, [
+      { id: 'busy_default_user', role: 'user', content: [{ type: 'text', text: 'prompt' }], toolCalls: [], origin: { kind: 'user' } },
+      { id: 'busy_default_assistant', role: 'assistant', content: [{ type: 'text', text: 'reply' }], toolCalls: [] },
+    ]);
+    const session = getLiveSessionById(server!.core.accessor, id)!;
+    session.accessor.get(ISessionInteractionService).enqueue({ kind: 'question', payload: { questions: [] } });
+    const result = await postJson(`/api/sessions/${id}/messages/busy_default_user:edit`, {
+      content: [{ type: 'text', text: 'must remain unchanged' }], expected_cursor: await cursor(id),
+    });
+    expect(result).toMatchObject({ code: 40901, details: { reason: 'pending_interaction' } });
+    expect(session.accessor.get(ISessionInteractionService).listPending()).toHaveLength(1);
+    expect((await getJson<PageWire>(`/api/sessions/${id}/messages?page_size=100`)).body.data.items)
+      .toContainEqual(expect.objectContaining({ id: 'busy_default_user', content: [{ type: 'text', text: 'prompt' }] }));
+  });
+
   it('cancels a pending interaction before editing history', async () => {
     const id = await createSession();
     await seedMainAgentMessages(id, [
@@ -1108,6 +1125,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     const result = await postJson(`/api/sessions/${id}/messages/busy_user:edit`, {
       content: [{ type: 'text', text: 'replacement' }],
       expected_cursor: await cursor(id),
+      stop_active_work: true,
     });
     expect(result.code, JSON.stringify(result)).toBe(0);
     expect(session.accessor.get(ISessionInteractionService).listPending()).toEqual([]);
@@ -1950,6 +1968,23 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     return { id, main, submitted };
   }
 
+  it.each(['edit', 'regenerate'] as const)('returns session.busy by default for %s while work is active', async (action) => {
+    const { id, main, submitted } = await startRunningRewriteFixture();
+    const path = `/api/sessions/${id}/messages/${submitted.data.user_message_id}:${action}`;
+    const body = {
+      expected_cursor: await stableCursor(id),
+      ...(action === 'edit' ? { content: [{ type: 'text', text: 'must not replace' }] } : {}),
+    };
+    const rejected = await postJson(path, body);
+    expect(rejected.code, JSON.stringify(rejected)).toBe(40901);
+    expect(rejected.details).toMatchObject({ reason: 'active_turn' });
+    expect(getLiveSessionById(server!.core.accessor, id)!.accessor.get(ISessionActivityView).state().busy).toBe(true);
+    expect((await readMainWireRecords(main)).filter((record) => record.type === 'context.undo')).toEqual([]);
+    modelRequestMode = 'complete';
+    await postJson(`/api/sessions/${id}/prompts/${submitted.data.prompt_id}:abort`, {});
+    await waitForTerminal(main);
+  });
+
   it.each(['edit', 'regenerate'] as const)('stops running and queued work to %s exactly once across concurrent retries', async (action) => {
     const { id, main, submitted } = await startRunningRewriteFixture();
     const queued = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
@@ -1960,6 +1995,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     const body = {
       operation_id: `running-${action}`,
       expected_cursor: await stableCursor(id),
+      stop_active_work: true,
       ...(action === 'edit' ? { content: [{ type: 'text', text: 'replacement' }] } : {}),
     };
     const [first, retry] = await Promise.all([postJson<PromptWire>(path, body), postJson<PromptWire>(path, body)]);
@@ -1981,7 +2017,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       const expected_cursor = await stableCursor(id);
       const started = performance.now();
       const rejected = await postJson(`/api/sessions/${id}/messages/${submitted.data.user_message_id}:edit`, {
-        operation_id: 'running-timeout', expected_cursor, content: [{ type: 'text', text: 'must not be written' }],
+        operation_id: 'running-timeout', expected_cursor, stop_active_work: true, content: [{ type: 'text', text: 'must not be written' }],
       });
       expect(rejected.code, JSON.stringify(rejected)).toBe(40901);
       expect(rejected.details).toMatchObject({ reason: 'active_turn', cleanup: true });
@@ -2014,6 +2050,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       const body = {
         operation_id: `goal-rewrite-${scenario}`,
         expected_cursor: await stableCursor(id),
+        stop_active_work: true,
         content: [{ type: 'text', text: 'replacement' }],
       };
       if (scenario === 'unchanged') modelRequestMode = 'pending';

@@ -1713,6 +1713,7 @@ describe('KikiClient message-closure routes', () => {
       expect(JSON.parse(init?.body as string)).toEqual({
         content: [{ type: 'text', text: 'rewritten' }],
         expected_cursor: { seq: 42, epoch: 'ep1' },
+        stop_active_work: true,
       });
       return okResponse({
         prompt_id: 'p1',
@@ -1727,6 +1728,7 @@ describe('KikiClient message-closure routes', () => {
     const result = await client.editMessage('s1', 'm1', {
       content: [{ type: 'text', text: 'rewritten' }],
       expected_cursor: { seq: 42, epoch: 'ep1' },
+      stop_active_work: true,
     });
     expect(result.prompt_id).toBe('p1');
     vi.unstubAllGlobals();
@@ -1741,6 +1743,7 @@ describe('KikiClient message-closure routes', () => {
       );
       expect(JSON.parse(init?.body as string)).toEqual({
         expected_cursor: { seq: 7, epoch: 'epoch-1' },
+        stop_active_work: true,
       });
       return okResponse({
         prompt_id: 'p2',
@@ -1752,7 +1755,7 @@ describe('KikiClient message-closure routes', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const client = new KikiClient({ baseUrl: 'http://127.0.0.1:8080', token: 'token' });
-    await client.regenerateMessage('s1', 'm9', { expected_cursor: { seq: 7, epoch: 'epoch-1' } });
+    await client.regenerateMessage('s1', 'm9', { expected_cursor: { seq: 7, epoch: 'epoch-1' }, stop_active_work: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     vi.unstubAllGlobals();
   });
@@ -2279,7 +2282,7 @@ describe('KikiClient compound action generation (F1)', () => {
   afterEach(() => vi.unstubAllGlobals());
   const actions = [
     { name: 'cancel', invoke: (client: KikiClient) => client.sessions.cancelTask('s1', 'task1') },
-    { name: 'edit', invoke: (client: KikiClient) => client.sessions.editMessage('s1', 'm1', { content: [{ type: 'text', text: 'edited' }], expected_cursor: { seq: 7, epoch: 'cold:s1' } }) },
+    { name: 'edit', invoke: (client: KikiClient) => client.sessions.editMessage('s1', 'm1', { content: [{ type: 'text', text: 'edited' }], expected_cursor: { seq: 7, epoch: 'cold:s1' }, stop_active_work: true }) },
     { name: 'approve', invoke: (client: KikiClient) => client.sessions.resolveApproval('s1', 'a1', { decision: 'approved' }) },
   ];
 

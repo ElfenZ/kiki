@@ -395,6 +395,19 @@ describe('prompt lifecycle events', () => {
 });
 
 describe('session prompt command contract', () => {
+  it('passes the opt-in stop field through message rewrite commands', () => {
+    const cursor = { seq: 1, epoch: 'epoch' };
+    expect(sessionCommandContract.edit.input.parse({ target: 'm1', body: {
+      content: [{ type: 'text', text: 'edited' }], expected_cursor: cursor, stop_active_work: true,
+    } })).toMatchObject({ body: { stop_active_work: true } });
+    expect(sessionCommandContract.regenerate.input.parse({ target: 'm1', body: {
+      expected_cursor: cursor, stop_active_work: true,
+    } })).toMatchObject({ body: { stop_active_work: true } });
+    expect(sessionCommandContract.edit.input.parse({ target: 'm1', body: {
+      content: [{ type: 'text', text: 'edited' }], expected_cursor: cursor,
+    } }).body).not.toHaveProperty('stop_active_work');
+  });
+
   it('exposes the edit-hold command', () => {
     const hold = sessionCommandContract.hold;
     expect(hold.method).toBe('POST');

@@ -1976,6 +1976,7 @@ describe('SessionController message closure', () => {
       permission_mode: undefined,
       plan_gate: undefined,
       plan_mode: undefined,
+      stop_active_work: true,
     });
     // Proactive local resync — the repaint does not wait on the WS frame.
     await waitFor(() => calls() > before);
@@ -1995,6 +1996,7 @@ describe('SessionController message closure', () => {
       permission_mode: undefined,
       plan_gate: undefined,
       plan_mode: undefined,
+      stop_active_work: true,
     });
     await waitFor(() => calls() > before);
     controller.close();
@@ -2046,6 +2048,7 @@ describe('SessionController message closure', () => {
       permission_mode: undefined,
       plan_gate: undefined,
       plan_mode: undefined,
+      stop_active_work: true,
     });
     expect(secondBody).toEqual(firstBody);
     controller.close();
