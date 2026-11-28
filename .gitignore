@@ -92,3 +92,7 @@ handover.md
 # Local private CCP chaos corpus manifest (use corpus-manifest.example.json in repo)
 scripts/ccp-chaos/corpus-manifest.json
 
+.kimi-code/
+.skills-manager/
+.trellis/
+.agents/skills/trellis-*/
