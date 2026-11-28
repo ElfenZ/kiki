@@ -977,6 +977,9 @@ export function visibleReplyMessages<T extends ReplySelectorMessage>(messages: r
   return selected;
 }
 
+import { resolveOutboundFilename } from './outboundFilename';
+export { resolveOutboundFilename };
+
 async function mediaBytes(part: ContentPart, store: ISessionMediaStore): Promise<ImVisibleMedia | undefined> {
   if (part.type !== 'image_url' && part.type !== 'audio_url' && part.type !== 'video_url') return undefined;
   const ref = part.type === 'image_url' ? part.imageUrl : part.type === 'audio_url' ? part.audioUrl : part.videoUrl;
