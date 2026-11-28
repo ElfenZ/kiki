@@ -2180,6 +2180,8 @@ describe('live and event chrome', () => {
     const media = window as unknown as { matchMedia?: unknown };
     const hadMatchMedia = 'matchMedia' in window;
     const originalMatchMedia = media.matchMedia;
+    const originalInput = document.documentElement.dataset['input'];
+    document.documentElement.dataset['input'] = 'touch';
     media.matchMedia = (query: string) => ({
       matches: query === '(hover: none)',
       media: query,
@@ -2219,6 +2221,8 @@ describe('live and event chrome', () => {
     } finally {
       if (hadMatchMedia) media.matchMedia = originalMatchMedia;
       else delete media.matchMedia;
+      if (originalInput === undefined) delete document.documentElement.dataset['input'];
+      else document.documentElement.dataset['input'] = originalInput;
     }
   });
 
@@ -3765,6 +3769,8 @@ describe('message row actions', () => {
     const media = window as unknown as { matchMedia?: unknown };
     const hadMatchMedia = 'matchMedia' in window;
     const originalMatchMedia = media.matchMedia;
+    const originalInput = document.documentElement.dataset['input'];
+    document.documentElement.dataset['input'] = 'touch';
     media.matchMedia = (query: string) => ({
       matches: query === '(hover: none)',
       media: query,
@@ -3815,6 +3821,8 @@ describe('message row actions', () => {
     } finally {
       if (hadMatchMedia) media.matchMedia = originalMatchMedia;
       else delete media.matchMedia;
+      if (originalInput === undefined) delete document.documentElement.dataset['input'];
+      else document.documentElement.dataset['input'] = originalInput;
     }
   });
 

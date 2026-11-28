@@ -83,9 +83,10 @@ vi.mock('./discovery', async (importOriginal) => ({
 }));
 
 vi.mock('./Composer', () => ({
-  Composer: ({ execution }: { execution: import('@kiki/protocol').ExecutionSelection }) => {
+  Composer: ({ execution, ...props }: { execution: import('@kiki/protocol').ExecutionSelection; [key: string]: unknown }) => {
     const executorInstance = execution.overrides?.executor_instance;
-    return <output data-seat-instance>{typeof executorInstance === 'string' ? executorInstance : 'default'}</output>;
+    const label = typeof executorInstance === 'string' ? executorInstance : 'default';
+    return <output data-seat-instance={label} {...props} execution={execution}>{label}</output>;
   },
 }));
 
@@ -100,7 +101,11 @@ vi.mock('./ConversationShell', () => {
   const slots = { header: null, dock: null, heroFooter, rail: null, footer: null, preview: null };
   return {
     useConversationShell: () => ({ slots }),
-    useRegisterSeat: (seat: import('./ConversationShell').ConversationSeat) => { firstRun.seat = seat; },
+    useOptionalConversationShell: () => null,
+    useRegisterSeat: (seat: import('./ConversationShell').ConversationSeat) => {
+      const composer = seat.composer as import('react').ReactElement<{ readonly children?: import('react').ReactNode }>;
+      firstRun.seat = { ...seat, composer: composer.props.children as import('react').ReactElement };
+    },
   };
 });
 
