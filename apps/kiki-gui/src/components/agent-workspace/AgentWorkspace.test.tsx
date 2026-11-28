@@ -3290,8 +3290,7 @@ it('useModelSwitchFlow handles confirm vs straight switch by rule, revision-guar
     expect.objectContaining({
       model: 'fixture/other',
       mode: 'fresh',
-      thinking: undefined,
-      carryThinkingEffort: true,
+      thinking: 'high',
       selectedFromModel: 'fixture/kiki-pro',
     }),
   );
