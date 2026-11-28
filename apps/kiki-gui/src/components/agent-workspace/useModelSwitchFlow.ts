@@ -256,13 +256,14 @@ export function useModelSwitchFlow({
           }
         } else {
           const automaticCarry = nativeExecution && choice.fromModel !== choice.toModel && choice.effortTouched === false;
-          const nextThinking = automaticCarry ? choice.effort
+          const nextThinking = automaticCarry ? undefined
             : choice.effortTouched === true ? choice.effort ?? null : choice.effort;
           const receipt = await client.switchAgentModel(sessionId, agentId, {
             operationId: randomUuid(),
             model: choice.toModel,
             mode: choice.mode,
             thinking: nextThinking,
+            ...(automaticCarry ? { carryThinkingEffort: true } : {}),
             selectedFromModel: choice.fromModel,
             intent: choice.mode === 'direct' ? 'setting' : undefined,
           });
