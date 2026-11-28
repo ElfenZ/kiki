@@ -86,7 +86,7 @@ vi.mock('./Composer', () => ({
   Composer: ({ execution, ...props }: { execution: import('@kiki/protocol').ExecutionSelection; [key: string]: unknown }) => {
     const executorInstance = execution.overrides?.executor_instance;
     const label = typeof executorInstance === 'string' ? executorInstance : 'default';
-    return <output data-seat-instance={label} {...props} execution={execution}>{label}</output>;
+    return <output data-seat-instance={label} {...props}>{label}</output>;
   },
 }));
 

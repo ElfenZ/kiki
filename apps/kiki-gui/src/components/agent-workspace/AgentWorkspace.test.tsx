@@ -162,7 +162,6 @@ vi.mock('../rail-variants/DefaultSections', async (importOriginal) => ({
   ProfileHead: ({ label }: { label: string }) => <div data-rail-profile-head>{label}</div>,
   CapabilitiesBlock: () => null,
 }));
-vi.mock('../rail-variants/SessionCronSection', () => ({ SessionCronSection: () => null, useSessionCronTasks: () => ({ tasks: [], activeTasks: [] }) }));
 vi.mock('../persona/PersonaSettingsUpdate', () => ({ PersonaSettingsUpdate: () => null }));
 vi.mock('../AgentPanelContainer', () => ({ AgentPanelContainer: () => null }));
 vi.mock('../RightRail', async (importOriginal) => {
