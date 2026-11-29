@@ -1921,7 +1921,7 @@ describe('Sidebar session menu location & link group', () => {
     expect(archiveSession.mock.calls.map(([id]) => id)).toEqual([first.id, last.id]);
   });
 
-  it('confirms archived-only deletion and keeps running, failed and unarchived selections after reload', async () => {
+  it('confirms deletion, archives first, and keeps running or failed selections after reload', async () => {
     const gone = { ...session('delete-gone'), archived: true };
     const failed = { ...session('delete-failed'), archived: true };
     const running = { ...session('delete-running'), archived: true, busy: true, executing: true };
@@ -1944,7 +1944,7 @@ describe('Sidebar session menu location & link group', () => {
     const bulk = () => container.querySelector<HTMLButtonElement>('[data-session-selection-delete]')!;
     await press(bulk());
     const confirm = () => document.querySelector<HTMLButtonElement>('[data-delete-session-confirm]')!;
-    expect(confirm().closest('[role="alertdialog"]')?.textContent).toContain('including those not expanded or loaded');
+    expect(confirm().closest('[role="alertdialog"]')?.textContent).toContain('archived first');
     expect(getSession).not.toHaveBeenCalled();
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
     expect(confirm()).toBeNull();
@@ -1952,7 +1952,8 @@ describe('Sidebar session menu location & link group', () => {
     await press(bulk());
     await press(confirm());
     await settle();
-    expect(deleteArchivedSession.mock.calls.map(([id]) => id)).toEqual([gone.id, failed.id]);
+    expect(deleteArchivedSession.mock.calls.map(([id]) => id)).toEqual([gone.id, failed.id, active.id]);
+    expect(archiveSession.mock.calls.map(([id]) => id)).toEqual([active.id]);
     expect(container.textContent).toContain('Still on disk');
     await render(props([failed, running, active]));
     for (const item of [failed, running, active]) expect(container.querySelector(`[data-session-row="${item.id}"]`)).not.toBeNull();

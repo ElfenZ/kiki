@@ -1879,13 +1879,13 @@ export function Sidebar({
     }
   };
 
-  const canDeleteArchived = (item: Session) => item.archived === true && !item.busy && sessionStatusOf(item) === 'idle';
+  const canDelete = (item: Session) => item.worktree === undefined && !item.busy && sessionStatusOf(item) === 'idle';
   const requestDelete = (items: readonly Session[]) => {
     if (deletingRef.current) return;
     setMenu(null);
     setActionNotice(null);
     setActionError(null);
-    const targets = items.filter(canDeleteArchived);
+    const targets = items.filter(canDelete);
     if (targets.length === 0) {
       setActionError(t('sidebar.deleteArchived.ineligible'));
       return;
@@ -1904,9 +1904,12 @@ export function Sidebar({
         const title = resolveTitle(sessionLabel(target, untitled));
         try {
           const fresh = await client.getSession(target.id);
-          if (!canDeleteArchived(fresh)) {
+          if (!canDelete(fresh)) {
             failures.push(`${title}: ${t('sidebar.deleteArchived.ineligible')}`);
             continue;
+          }
+          if (fresh.archived !== true) {
+            await client.archiveSession(target.id, { include_attached: false });
           }
           const outcome = await client.deleteArchivedSession(target.id);
           for (const id of outcome.deleted_ids) deleted.add(id);
@@ -3550,7 +3553,7 @@ export function Sidebar({
               className="h-7 shrink-0 rounded-md px-1.5 font-medium transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink disabled:opacity-55">
               {t('room.archiveSelected')}
             </button> : null}
-            {pickedSessions.some((item) => item.archived === true) ? (
+            {pickedSessions.length > 0 ? (
               <button type="button" data-session-selection-delete disabled={bulkArchiving || deletingSessions}
                 onClick={() => { requestDelete(pickedSessions); }}
                 className="h-7 shrink-0 rounded-md px-1.5 font-medium text-danger hover:bg-danger/10 focus-visible:outline-2 focus-visible:outline-danger disabled:opacity-55">
@@ -3987,7 +3990,7 @@ export function Sidebar({
           onAction={(action) => { runAction(menuItem.session, action); }}
           onArchive={() => { archive(menuItem.session, menuItem.key, menuItem.spaceKey); }}
           onRestore={() => { restore(menuItem.session, menuItem.spaceKey); }}
-          onDeleteArchived={menuItem.session.archived === true && (menuItem.spaceKey ?? currentSpaceKey) === currentSpaceKey
+          onDeleteArchived={(menuItem.spaceKey ?? currentSpaceKey) === currentSpaceKey && menuItem.session.worktree === undefined
             ? () => { requestDelete([menuItem.session]); }
             : undefined}
           archiving={pendingArchives.has(menuItem.key)}
