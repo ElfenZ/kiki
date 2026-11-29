@@ -2767,6 +2767,17 @@ describe('Sidebar workspace groups', () => {
     expect(container.querySelector('[data-session-group="ws_b"]')?.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('keeps one gap rhythm for folded and open workspace groups', async () => {
+    const { container } = await mount(grouped());
+    const open = container.querySelector('[data-session-group-block="ws_b"]');
+    expect(open?.getAttribute('data-session-group-folded')).toBeNull();
+    const openGap = open?.className;
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-session-group="ws_a"]')!.click(); });
+    const folded = container.querySelector('[data-session-group-block="ws_b"]');
+    expect(folded?.className).toBe(openGap);
+    expect(folded?.className).not.toContain('pt-3');
+  });
+
   it('remembers folds and "show all" per connection across remounts', async () => {
     const first = await mount(grouped());
     await act(async () => { first.container.querySelector<HTMLButtonElement>('[data-session-group="ws_a"]')!.click(); });

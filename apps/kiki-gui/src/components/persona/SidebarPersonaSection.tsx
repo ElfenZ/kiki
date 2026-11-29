@@ -813,9 +813,11 @@ export function SidebarPersonaSection({
             aria-expanded={!collapsed}
             aria-label={collapsed ? t('persona.expandSection') : t('persona.collapseSection')}
             onClick={() => { setSidebarPersonaSectionCollapsed(!collapsed); }}
-            className="row-interactive flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 text-left text-[12px] leading-4 font-medium text-section-ink transition-colors duration-[var(--kiki-motion-quick)] hover:text-ink"
+            className="row-interactive flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md px-1 text-left text-[13px] font-medium text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:text-ink"
           >
-            <DisclosureChevron open={!collapsed} size={12} className="shrink-0 text-ink-faint" />
+            <span className="flex w-4 shrink-0 items-center justify-center">
+              <DisclosureChevron open={!collapsed} size={12} className="shrink-0 text-ink-faint" />
+            </span>
             <span className="min-w-0 truncate">{t('persona.groupTitle')}</span>
             {collapsed && (collapsedLife !== 'idle' || collapsedUnreadTotal > 0) ? (
               <span data-sidebar-personas-attention className="ml-0.5 flex shrink-0 items-center gap-1">

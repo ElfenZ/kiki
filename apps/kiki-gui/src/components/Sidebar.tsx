@@ -3654,7 +3654,7 @@ export function Sidebar({
                     aria-label={entry.group.label}
                     data-session-group-block={entry.group.key}
                     data-session-group-folded={entry.collapsed ? '' : undefined}
-                    className={isActiveSticky || entry.isFirst ? '' : entry.collapsed ? 'pt-0.5' : 'pt-3'}
+                    className={isActiveSticky || entry.isFirst ? '' : 'pt-1'}
                   >
                     <WorkspaceGroupHeader
                       groupKey={entry.group.key}
