@@ -5617,7 +5617,7 @@ function ModelChip({
       // filter and effort row keep their height and the list scrolls, so a
       // tall catalog on the centred /new hero never slides its first line
       // under the page header.
-      panelClassName="composer-floating-panel max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-[min(448px,calc(100dvw-16px))] [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:shrink"
+      panelClassName="composer-floating-panel max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-[min(448px,calc(100dvw-16px))] [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:shrink [&>[data-select-body]]:min-h-0 [&>[data-select-body]]:shrink"
       buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-full ${
         modelSource === 'override' ? STATUS_SEGMENT_SET : ''
       } disabled:cursor-not-allowed disabled:opacity-60`}
