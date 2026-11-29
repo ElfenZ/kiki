@@ -16,9 +16,9 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `270825ae9` fix(security,engine): harden session-access isolation, persistence recovery, worker deadlines, and watch guards | adapt | `dbeb38789` | 保留本地 runLabel 检查并加入根目录真实路径准入重验证；包含原提交 Android 子集，尚未运行 Android 验证 |
 | 2026-11-29 | `c883a81c2` feat(gui): unify Paper-and-Ink typography, 2-state sidebar grammar, and task-first live runtime | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `060e718ae` fix(session,transcript,gui): harden submission, compaction, recovery, and reconnect state machine | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `b5a1dec8f` fix(agent-core-v2): unify foreground auto-detach, steer release, and tool foregroundPolicy | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `b5a1dec8f` fix(agent-core-v2): unify foreground auto-detach, steer release, and tool foregroundPolicy | defer | `—` | grep 对比发现本地已有部分 foreground detach 与 steer 释放，但缺上游的 `foregroundPolicy`、caller policy 与可选 skip-unstarted 配置契约；其余行为与默认值需和 4fe0816a8、1c3e5eb16 联合适配，暂 defer |
 | 2026-11-29 | `5d0badcdc` test(agent-core-v2): cover foregroundPolicy, auto-detach, steer release, and deep-scan regressions | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `5cd5ced9a` fix(kap-server): await abortDurably across prompt ingress and prompt abort route | defer | `—` | routes/prompts.ts:449 冲突，上游 queuedOnly 分支与本地 cancel 签名不同；abortDurably 前置需要结合 b5a1dec8f 评审 |
+| 2026-11-29 | `5cd5ced9a` fix(kap-server): await abortDurably across prompt ingress and prompt abort route | adapt | `—` | 已先核对本地取消接口：普通 abort 仅异步 dispatch，`abortQueued` 已是异步但未统一 flush；补充 `IAgentPromptService.abortDurably`，live/queued/restored 路径等待 wire flush，并将 routes/prompts.ts 两处普通取消改为 durable await。定向 agent prompt 测试通过；kap-server typecheck 通过。
 | 2026-11-29 | `096694b4f` fix: close 0.6.1 residual bugs, fixture parity gaps, and proof scripts | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `217d2f9e6` perf(kiki): flatten auto-grouped sessions, eliminate route-switch stalls, and share evicted-tail transcript flights | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `56dc94f3a` fix(agent-core-v2): gate createVideoUploader on supportsVideoUpload and refresh stale WinGet ffmpeg cache | adapt | `d89e2f7b8` | 媒体引擎四文件子集，126 项已有测试通过；adhocEndpoint 与上游新增测试未移植 |
@@ -26,12 +26,12 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `208d11629` test(kiki): align wallpaper new-session mark and flat threadCreate assertions with 0.6.1 contracts | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `19e2e45ae` test(kap-server): add foregroundPolicy to harnessMcp fixture tools | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `4ccbb954b` fix(core,gui): await super.dispose in coldCompactionService and avoid unbound method reference | adapt | `99f853fa9` | 仅等待 coldCompaction super.dispose；toolExecutorService.ts 补丁冲突，GUI 排除；缺专门定向测试，只有类型验证 |
-| 2026-11-29 | `299136382` perf: eliminate macOS notification XPC stall, build-storm watcher floods, preflight churn, and tools_list stampedes | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `25a5724e3` perf(agent-core-v2): bound whenSettled, eliminate fuzzy main-thread sort, skip no-op ignored mutations, and cache parsed ignore rules | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `299136382` perf: eliminate macOS notification XPC stall, build-storm watcher floods, preflight churn, and tools_list stampedes | defer | `—` | 差分包含 macOS notification、watcher flood、agents discovery、remote tools federation 多域改动；本地已有部分路径库存量控制，但未证明完整等价且无单一安全/数据完整性边界，暂 defer |
+| 2026-11-29 | `25a5724e3` perf(agent-core-v2): bound whenSettled, eliminate fuzzy main-thread sort, skip no-op ignored mutations, and cache parsed ignore rules | already-covered | `—` | 本地 `WorkspacePathIndex.whenSettled()` 已有显式等待；其余提交围绕当前路径库存量/ignore cache 细节，未发现仍缺的独立契约，跳过移植 |
 | 2026-11-29 | `ac580d7f8` feat(gui,session-core,transcript): unify 0.6.1 timeline dividers, copyable error callouts, footnotes, and scoped model display | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
-| 2026-11-29 | `bfd90e1f4` fix(transcript,session,server,core,sdk,cli,gui): harden timeline, injection boundaries, and perf scan findings | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `bfd90e1f4` fix(transcript,session,server,core,sdk,cli,gui): harden timeline, injection boundaries, and perf scan findings | defer | `—` | 差分虽含 transcript/session 安全边界，但同时跨 injection、room、SQLite mailbox、history、WS 与 GUI；未能从中抽出不依赖本地后续契约的安全或持久化损坏最小补丁，暂 defer |
 | 2026-11-29 | `e2d7be9de` fix(session,tui,gui): preserve promptless tail turn errors in TUI and align memory-provenance UUIDs | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `78e8edcb3` perf(backend): close 30 Scan P backend, engine, and server performance findings | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `78e8edcb3` perf(backend): close 30 Scan P backend, engine, and server performance findings | defer | `—` | grep/差分复核发现涉及 loop 调度、媒体安全、kaos shell 路径桥接及 kap-server session/mcp 多域性能与安全语义，未形成可独立验证的单一安全或持久化修复子集；暂 defer |
 | 2026-11-29 | `2176dc047` test(core,server): align loop inline snapshots and ThreadSend MCP schema assertions | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `5c7f9e12d` docs(gui): freeze src-tauri against new business logic and route shared state to TypeScript | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `8027f4587` chore: prepare Kiki 0.6.1 release | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
@@ -42,10 +42,10 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `2edf27813` ci(android): setup Android SDK before sdkmanager in unit test job | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `406767548` fix(gui): refine 0.6.1 typography, quota panel, live split, and timeline polish | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `b063cf883` fix(connections,klient): prevent cross-host view_signal 4008 loops and transient offline flashes | adapt | `511fe324c` | 远程 view_signal、连接状态与 klient 重连；78 项定向测试通过 |
-| 2026-11-29 | `4fe0816a8` feat(loop): make skipping unstarted tools on new input opt-in (default off) | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `765d1b818` fix(transcript,server,session-core): settle superseded and orphaned running prompts across crash recovery | defer | `—` | session-core/transcript 子集预检在 transcript/test/layers.test.ts:5810 冲突，恢复状态机前置未评审完成 |
+| 2026-11-29 | `4fe0816a8` feat(loop): make skipping unstarted tools on new input opt-in (default off) | defer | `—` | grep 未找到本地 `skipUnstartedToolsOnInput` 配置或完整 admission/steer 语义；该提交改变默认行为（新增可选开关，默认关闭）且依赖 b5a1dec8f 的 tool foregroundPolicy，暂 defer |
+| 2026-11-29 | `765d1b818` fix(transcript,server,session-core): settle superseded and orphaned running prompts across crash recovery | adapt | `1a429a7ae` | 按本地 transcript 测试结构适配冲突；冷/实时 attach 结算孤立 running prompt，turn.prompt 结算被取代 prompt；保留 skill inject、merged batch 与活动 prompt 语义。定向 transcript/session-core/kap-server 回归与三包 typecheck 通过；移除上游夹带且本地无对应源码变更的两项无关 transcript 断言。 |
 | 2026-11-29 | `da2d631f1` fix(daemon,kaos,workers): guard sync EPIPE, bound worker/SSH teardown, and repair stale CI fixtures | adapt | `3d06cf3f7` | 仅 EPIPE、runtimeHost 与 SQLite worker 关闭子集；SSH/plugin/CI 其余部分 defer；164 通过、21 跳过 |
-| 2026-11-29 | `1c3e5eb16` fix: bound tool abort/spawn handshakes, desktop quit teardown, and 1-click session recovery | defer | `—` | tool abort/spawn 与恢复流程跨域前置尚未适配验证 |
+| 2026-11-29 | `1c3e5eb16` fix: bound tool abort/spawn handshakes, desktop quit teardown, and 1-click session recovery | defer | `—` | 已检查 core/kaos 子集：关键 Bash 与 toolExecutor hunks 同时依赖 `b5a1dec8f` 的前台策略、steer 与 skip-unstarted 契约；独立摘取会改变取消/启动语义。其余 host-process/Windows tree 改动也与本地接口、生命周期须逐项适配，未找到可单独闭合且能证明有界的最小子集；本轮 defer，避免混带默认行为变化。
 | 2026-11-29 | `2ed6d4dfb` chore(ci): replace non-placeholder fixture path and fix klient http test lint | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `58751e1a0` fix(gui): eliminate pre-paint skin flash and fix live working timer accuracy | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `fecc78ad7` fix: support Fake-IP DoH subscription fetches, fix quota 0% pace/dial collision, custom-proxy Tavily quota, and StrictMode subscribe dedupe | adapt | `2de48fe89` | 手工移植 Fake-IP DoH 解析与固定公网地址；quota/GUI/StrictMode 部分未移植。纯安全边界测试通过。
@@ -53,8 +53,8 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `9e9a8d545` fix(0.6.1): default-enable subscription plugins safely, wire gateway pool quotas, preserve IM attachment extensions, and show live 1s subagent timers | adapt | `d9cdb861d` | 移植引擎与服务契约，丢弃 InspectorAgents GUI；扩展 quotaSources 可选字段 |
 | 2026-11-29 | `e5014b00d` chore(release): fix Android CI step assertion and scrub fixture placeholders | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `03aeb98e5` fix: harden URL subscription plugins, decouple plugin host cold boot, and deduplicate raw gateway pool quotas | adapt | `e6686b902` / `2de48fe89` | 新增共享 `networkSafety.ts`，移植 IPv4/IPv6 嵌入地址、NAT64/6to4/Teredo、Fake-IP 分类及订阅 URL 固定解析；插件 cold boot/raw quota 已在此前 d9cdb861d 部分处理。
-| 2026-11-29 | `75076234f` fix(engine,kap-server): offload cold wire replay, bound SQLite/tool watchdogs, and complete injection slimming | defer | `—` | 冷 wire/SQLite/watchdog 与 injection 跨域改动尚未适配验证 |
-| 2026-11-29 | `a87efbf4e` fix(windows): bundle self-contained zero-dep toolchain, PowerShell fallback, and SEA require TDZ guard | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `75076234f` fix(engine,kap-server): offload cold wire replay, bound SQLite/tool watchdogs, and complete injection slimming | defer | `—` | 已核对本地有 `ICpuWorkerService` 与 `wire.context` worker 投影，但没有 `wireJournalReader`；上游还改动 `IWireService`/流式读取及 kap-server 冷回放、SQLite 读队列与多项 injection 契约，不能只增 worker 文件安全替换。需先把 worker reader 接入本地 journal 读取/取消生命周期并完成定向回归，再重新评估；本轮不拼接不兼容的大补丁。
+| 2026-11-29 | `a87efbf4e` fix(windows): bundle self-contained zero-dep toolchain, PowerShell fallback, and SEA require TDZ guard | defer | `—` | 复核发现主要是 Windows toolchain/SEA 打包与运行时路径行为，未涉及本轮限定的安全/CVE、provider 协议不匹配或 wire/持久化损坏修复；暂 defer |
 | 2026-11-29 | `91dd815e8` fix(0.6.2): convert branch Merge to continuable checkpoint state machine and close GUI/timeline P0s | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `fcb0a601a` chore: prepare Kiki 0.6.2 release | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `59b64a116` fix(desktop): support Git for Windows 2.56+ ucrt64/clang64 toolchain staging | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
@@ -78,13 +78,13 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 
 以下仅按标题筛出，尚未完成 diff 级安全审查，全部未移植。
 
-- 1af2a417c 权限默认模式跨 trusted bridges 的生效
-- 5f8223f9e AGENTS.md 自编辑 veto 与 foregroundStartedAt 序列化
-- e7a4a4590 turn end 保留 steer prompts
-- 788fd20b0 close timeout sealed-epoch 崩溃
-- e1986c445 desktop local-owner gate、wire parity 与 atomic-fs
-- 80272f63b web bundle integrity
-- 9162f1d7d compaction 中流式工具取消与 toolChoice 协议约束
+- 1af2a417c 权限默认模式跨 trusted bridges 的生效（defer：provider/协议与 wire/持久化无关）
+- 5f8223f9e AGENTS.md 自编辑 veto 与 foregroundStartedAt 序列化（defer：行为与配置默认值，无安全/CVE、协议或持久化损坏边界）
+- e7a4a4590 turn end 保留 steer prompts（defer：行为变化；与当前 prompt 取消/steer 适配联动）
+- 788fd20b0 close timeout sealed-epoch 崩溃（defer：候选含 engine 生命周期改动，但需结合本地关闭状态机定向验证）
+- e1986c445 desktop local-owner gate、wire parity 与 atomic-fs（defer：desktop/0.7 release 范围；当前未发现可脱离桌面协议的最小修复）
+- 80272f63b web bundle integrity（defer：mobile/desktop 打包范围）
+- 9162f1d7d compaction 中流式工具取消与 toolChoice 协议约束（defer：engine 行为变化，未满足本轮限定的安全/CVE、provider 协议不匹配或 wire/持久化损坏条件）
 
 其余区间标题如下。
 

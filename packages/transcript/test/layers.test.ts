@@ -5393,12 +5393,12 @@ it('releases equal resident history regardless of object key order while preserv
   const snapshot = transcript.snapshot();
   const turn = snapshot.items[0];
   if (turn?.kind !== 'turn') throw new Error('missing turn');
-  const durable = { ...snapshot, items: [{ ...turn, steps: turn.steps.map(step => ({ ...step, frames: [...step.frames].reverse() })) }] };
+  const durable = { ...snapshot, items: [{ ...turn, steps: turn.steps.map(step => ({ ...step, frames: [...step.frames].toReversed() })) }] };
   expect(transcript.releaseDurableHistory(durable, { tailTurns: 0, maxBytes: 1 })).toEqual([]);
   const changed = { ...snapshot, items: [{ ...turn, prompt: 'different' }] };
   expect(transcript.releaseDurableHistory(changed, { tailTurns: 0, maxBytes: 1 })).toEqual([]);
   const reordered = JSON.parse(JSON.stringify(snapshot), (_key, value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value).reverse()) : value) as AgentTranscriptSnapshot;
+    ? Object.fromEntries(Object.entries(value).toReversed()) : value) as AgentTranscriptSnapshot;
   expect(JSON.stringify(reordered.items[0])).not.toBe(JSON.stringify(turn));
   expect(transcript.releaseDurableHistory(reordered, { tailTurns: 0, maxBytes: 1 })).toEqual(['t1']);
 });
@@ -5725,4 +5725,235 @@ it('normalizes empty parentToolCallId on subagent.spawned and keeps active subag
     state: 'completed',
     resultSummary: 'Final result',
   });
+});
+
+it('settles superseded running prompts when a distinct turn.prompt opens (including hidden peer_thread) without aborting mid-turn skill injects, merged batch launches, or tail running prompts on finish', () => {
+  const transcript = new AgentTranscript('main');
+  const reducer = new TranscriptFactReducer(transcript);
+  const adapter = new TranscriptWireAdapter('main');
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-crashed',
+    userMessageId: 'p-crashed',
+    createdAt: '2026-01-01T00:00:01.000Z',
+    message: { role: 'user', id: 'p-crashed', origin: { kind: 'user' }, content: [{ type: 'text', text: 'day-old prompt' }] },
+    time: 1000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-crashed',
+    committedAt: '2026-01-01T00:00:02.000Z',
+    time: 2000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'turn.prompt',
+    turnId: 13,
+    promptId: 'p-crashed',
+    input: [{ type: 'text', text: 'day-old prompt' }],
+    origin: { kind: 'user' },
+    managed: true,
+    time: 2100,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-skill-inject',
+    userMessageId: 'p-skill-inject',
+    createdAt: '2026-01-01T00:00:03.000Z',
+    message: { role: 'user', id: 'p-skill-inject', origin: { kind: 'skill_activation', trigger: 'user-slash' }, content: [{ type: 'text', text: '/review' }] },
+    time: 3000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-skill-inject',
+    committedAt: '2026-01-01T00:00:03.100Z',
+    time: 3100,
+  }));
+  expect(transcript.getPrompts().get('p-crashed')).toMatchObject({ status: 'running' });
+
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-peer-wake',
+    userMessageId: 'p-peer-wake',
+    createdAt: '2026-01-01T02:00:00.000Z',
+    message: { role: 'user', id: 'p-peer-wake', origin: { kind: 'peer_thread' }, content: [{ type: 'text', text: 'wake after restart' }] },
+    time: 7_200_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-peer-wake',
+    committedAt: '2026-01-01T02:00:01.000Z',
+    time: 7_201_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'turn.prompt',
+    turnId: 14,
+    promptId: 'p-peer-wake',
+    input: [{ type: 'text', text: 'wake after restart' }],
+    origin: { kind: 'peer_thread' },
+    managed: true,
+    time: 7_201_100,
+  }));
+  expect(transcript.getTurn('t13')?.state).toBe('running');
+  expect(transcript.getPrompts().get('p-crashed')).toMatchObject({
+    status: 'aborted',
+    finishedAt: '1970-01-01T02:00:01.000Z',
+  });
+
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-completed-no-receipt',
+    userMessageId: 'p-completed-no-receipt',
+    createdAt: '2026-01-01T02:30:00.000Z',
+    message: { role: 'user', id: 'p-completed-no-receipt', origin: { kind: 'user' }, content: [{ type: 'text', text: 'completed turn' }] },
+    time: 9_000_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-completed-no-receipt',
+    committedAt: '2026-01-01T02:30:01.000Z',
+    time: 9_001_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'turn.prompt',
+    turnId: 15,
+    promptId: 'p-completed-no-receipt',
+    input: [{ type: 'text', text: 'completed turn' }],
+    origin: { kind: 'user' },
+    managed: true,
+    time: 9_001_100,
+  }));
+  reducer.apply(adapter.add({
+    type: 'turn.ended',
+    turnId: 15,
+    reason: 'completed',
+    time: 9_005_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-batch-head',
+    userMessageId: 'p-batch-head',
+    createdAt: '2026-01-01T03:00:00.000Z',
+    message: { role: 'user', id: 'p-batch-head', origin: { kind: 'user' }, content: [{ type: 'text', text: 'batch head' }] },
+    time: 10_800_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.enqueued',
+    promptId: 'p-batch-tail',
+    userMessageId: 'p-batch-tail',
+    createdAt: '2026-01-01T03:00:00.500Z',
+    message: { role: 'user', id: 'p-batch-tail', origin: { kind: 'user' }, content: [{ type: 'text', text: 'batch tail' }] },
+    time: 10_800_500,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-batch-head',
+    committedAt: '2026-01-01T03:00:01.000Z',
+    time: 10_801_000,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.launch_committed',
+    promptId: 'p-batch-tail',
+    committedAt: '2026-01-01T03:00:01.001Z',
+    time: 10_801_001,
+  }));
+  expect(transcript.getPrompts().get('p-batch-head')).toMatchObject({ status: 'running' });
+  reducer.apply(adapter.add({
+    type: 'turn.prompt',
+    turnId: 16,
+    promptId: 'p-batch-head',
+    input: [{ type: 'text', text: 'batch head' }],
+    origin: { kind: 'user' },
+    managed: true,
+    time: 10_801_100,
+  }));
+  reducer.apply(adapter.add({
+    type: 'prompt.steered',
+    activePromptId: 'p-batch-head',
+    promptIds: ['p-batch-tail'],
+    content: [{ type: 'text', text: 'batch tail' }],
+    steeredAt: '2026-01-01T03:00:01.200Z',
+    time: 10_801_200,
+  }));
+  expect(transcript.getPrompts().get('p-completed-no-receipt')).toMatchObject({
+    status: 'completed',
+    finishedAt: '1970-01-01T02:30:05.000Z',
+  });
+  expect(transcript.getPrompts().get('p-batch-head')).toMatchObject({ status: 'running' });
+  expect(transcript.getPrompts().get('p-batch-tail')).toMatchObject({ status: 'completed' });
+
+  reducer.apply(adapter.finish());
+  expect(transcript.getTurn('t13')).toMatchObject({ state: 'cancelled', cancellation: 'recovery' });
+  expect(transcript.getPrompts().get('p-batch-head')).toMatchObject({ status: 'running' });
+});
+
+it('deduplicates toolCallId across stepUuid and synthetic stepId without regressing settled state or inflating toolCallCount', () => {
+  const transcript = new AgentTranscript('main');
+  transcript.apply([
+    {
+      op: 'turn.upsert',
+      turn: { kind: 'turn', turnId: 't1', ordinal: 1, state: 'running', origin: { kind: 'user' }, startedAt: '2026-01-01T00:00:00.000Z' },
+    },
+    {
+      op: 'step.upsert',
+      turnId: 't1',
+      step: { kind: 'step', stepId: 'step-uuid-1', turnId: 't1', ordinal: 1, state: 'running', startedAt: '2026-01-01T00:00:01.000Z' },
+    },
+    {
+      op: 'frame.upsert',
+      turnId: 't1',
+      stepId: 'step-uuid-1',
+      frame: {
+        kind: 'tool',
+        frameId: 'step-uuid-1.call-1',
+        toolCallId: 'call-1',
+        name: 'Read',
+        state: 'done',
+        input: { path: 'a.json' },
+        output: 'ok',
+      },
+    },
+  ]);
+  const dupResult = transcript.apply([
+    {
+      op: 'step.upsert',
+      turnId: 't1',
+      step: { kind: 'step', stepId: 't1.1', turnId: 't1', ordinal: 1, state: 'running', startedAt: '2026-01-01T00:00:02.000Z' },
+    },
+    {
+      op: 'frame.upsert',
+      turnId: 't1',
+      stepId: 't1.1',
+      frame: {
+        kind: 'tool',
+        frameId: 't1.1.call-1',
+        toolCallId: 'call-1',
+        name: 'Read',
+        state: 'running',
+        input: { path: 'a.json' },
+      },
+    },
+  ]);
+  expect(dupResult.toolCallCountDelta).toBe(0);
+  const snap = transcript.snapshot();
+  const turn = snap.items.find((item) => item.kind === 'turn' && item.turnId === 't1');
+  expect(turn?.kind).toBe('turn');
+  const toolFrames = turn?.kind === 'turn'
+    ? turn.steps.flatMap((step) => step.frames.filter((frame) => frame.kind === 'tool'))
+    : [];
+  expect(toolFrames).toHaveLength(1);
+  expect(toolFrames[0]).toMatchObject({ toolCallId: 'call-1', state: 'done', output: 'ok' });
+  expect(snap.toolCallCount).toBe(1);
+});
+
+it('reuses an uncompleted compaction marker on repeated full_compaction.begin instead of stranding an orphan running marker', () => {
+  const transcript = new AgentTranscript('main');
+  const reducer = new TranscriptFactReducer(transcript);
+  const adapter = new TranscriptWireAdapter('main');
+  reducer.apply(adapter.add({ type: 'full_compaction.begin', source: 'auto', time: 1000 }));
+  reducer.apply(adapter.add({ type: 'full_compaction.begin', source: 'auto', time: 2000 }));
+  reducer.apply(adapter.add({ type: 'context.apply_compaction', summary: 'compact ok', time: 3000 }));
+  reducer.apply(adapter.add({ type: 'full_compaction.complete', time: 3001 }));
+  const compactionMarkers = transcript.getItems().filter((item) => item.kind === 'marker' && item.marker === 'compaction');
+  expect(compactionMarkers).toHaveLength(1);
+  expect(compactionMarkers[0]).toMatchObject({ payload: { phase: 'completed', summary: 'compact ok' } });
 });
