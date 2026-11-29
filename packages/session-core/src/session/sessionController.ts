@@ -143,7 +143,7 @@ export function markInteractiveInputActive(windowMs = 160): void {
 /** Remaining ms in the active interactive-typing yield window (0 when idle). */
 export function interactiveInputRemainingMs(): number {
   const remaining = interactiveInputUntilMs - Date.now();
-  return remaining > 0 ? remaining : 0;
+  return Math.max(remaining, 0);
 }
 /**
  * Roster reads one agent id may cost before its row is given up on: one
@@ -6075,6 +6075,13 @@ export class SessionController {
       }
       if (error instanceof ApiError && error.code === API_CODES.APPROVAL_EXPIRED) {
         this.markApprovalInViews(approvalId, { decision: 'expired', resolvedAt });
+        return;
+      }
+      // The engine cancels a pending approval when its turn ends and forgets it a minute later, so
+      // a card left on screen answers "not found". That card is already dead; retiring it as
+      // cancelled is what the turn-end cancellation would have shown.
+      if (error instanceof ApiError && error.code === API_CODES.APPROVAL_NOT_FOUND) {
+        this.markApprovalInViews(approvalId, { decision: 'cancelled', resolvedAt });
         return;
       }
       throw error;

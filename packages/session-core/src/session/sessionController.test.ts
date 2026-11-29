@@ -3027,6 +3027,39 @@ describe('SessionController transcript authority', () => {
     } finally { controller.close(); }
   });
 
+  it.each([
+    [API_CODES.APPROVAL_NOT_FOUND, 'cancelled'],
+    [API_CODES.APPROVAL_EXPIRED, 'expired'],
+  ] as const)('clears a stale approval card when the server answers %s', async (code, decision) => {
+    const { controller, client } = await openTranscriptController();
+    try {
+      Object.assign(client, { resolveApproval: vi.fn(async () => { throw new ApiError({ code, msg: 'Approval ended', data: null }); }) });
+      controller.handleTranscript(resetEvent('main', {
+        ...userTurnSnapshot({ streaming: true }),
+        interactions: [{ interactionId: 'apr-stale', interactionKind: 'approval', state: 'pending' }],
+      }, 2));
+      expect(controller.getState().pendingInteraction).toBe('approval');
+      // A decision the engine no longer knows about is a stale card, not a failure to retry.
+      await controller.resolveApproval('apr-stale', 'approved');
+      expect(controller.getState().blocks.find((block) => block.id === 'approval-apr-stale'))
+        .toMatchObject({ resolution: { decision } });
+      expect(controller.getState().pendingInteraction).toBe('none');
+    } finally { controller.close(); }
+  });
+
+  it('still surfaces an approval failure that is not a stale card', async () => {
+    const { controller, client } = await openTranscriptController();
+    try {
+      Object.assign(client, { resolveApproval: vi.fn(async () => { throw new ApiError({ code: API_CODES.SESSION_BUSY, msg: 'boom', data: null }); }) });
+      controller.handleTranscript(resetEvent('main', {
+        ...userTurnSnapshot({ streaming: true }),
+        interactions: [{ interactionId: 'apr-live', interactionKind: 'approval', state: 'pending' }],
+      }, 2));
+      await expect(controller.resolveApproval('apr-live', 'approved')).rejects.toThrow('boom');
+      expect(controller.getState().pendingInteraction).toBe('approval');
+    } finally { controller.close(); }
+  });
+
   it.each(['main', 'child-1'])('clears %s\'s own older-history error on resync', async (agentId) => {
     const { controller, client } = await openTranscriptController();
     try {

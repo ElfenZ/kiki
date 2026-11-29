@@ -14,6 +14,7 @@ import type { SshApprovalSubmit } from '@kiki/protocol';
 import type { ApprovalBlock } from '@kiki/session-core/session';
 
 import { useI18n } from '../../i18n';
+import { API_CODES, ApiError } from '../../lib/client';
 import { sshApi } from '../../lib/ssh';
 import { useConnection } from '../../state/connection';
 
@@ -50,7 +51,17 @@ export function SshApprovalCard({ block, ssh, originAgentName }: {
     if (sessionId === undefined) { setBusy(null); setFailed(true); return; }
     void client.runSessionMutation(sessionId, () => sshApi(client).submitApproval(sessionId, approvalId, body))
       .then(() => { if (epochRef.current === epoch) setAnswered(body.decision); })
-      .catch(() => { if (epochRef.current === epoch) setFailed(true); })
+      // A turn that ended already cancelled this request, and the engine forgets it a minute later:
+      // answering it now returns "not found", which means the card is dead, not that the answer failed.
+      .catch((error: unknown) => {
+        if (epochRef.current !== epoch) return;
+        if (error instanceof ApiError &&
+            (error.code === API_CODES.APPROVAL_NOT_FOUND || error.code === API_CODES.APPROVAL_EXPIRED)) {
+          setAnswered('cancelled');
+          return;
+        }
+        setFailed(true);
+      })
       .finally(() => { if (epochRef.current === epoch) setBusy(null); });
   };
 
@@ -75,8 +86,12 @@ export function SshApprovalCard({ block, ssh, originAgentName }: {
           onSubmit={submit}
         />
       ) : (
-        <p role="status" data-ssh-answered={answered} className={`mt-2 text-[13px] font-medium ${answered === 'approved' ? 'text-ink-soft' : 'text-danger'}`}>
-          {answered === 'approved' ? t('ia.ssh.sent') : t('ia.resolution.rejected')}
+        <p role="status" data-ssh-answered={answered} className={`mt-2 text-[13px] font-medium ${answered === 'rejected' ? 'text-danger' : 'text-ink-soft'}`}>
+          {answered === 'approved'
+            ? t('ia.ssh.sent')
+            : answered === 'cancelled'
+              ? t('ia.resolution.cancelled')
+              : t('ia.resolution.rejected')}
         </p>
       )}
     </div>
