@@ -741,6 +741,71 @@ describe('agentsMdReminder duplicate calls', () => {
     expect(h.reminders).toHaveLength(2);
   });
 
+  it('silently deduplicates identical AGENTS.md across sibling directories without vetoing writes, and emits a 1-line alias on ancestor override inversion', async () => {
+    const wt1 = join(workDir, 'wt-1');
+    const wt2 = join(workDir, 'wt-2');
+    const sharedRule = 'shared monorepo rule across worktrees';
+    const wt1Agents = await writeAgentsMd(wt1, sharedRule);
+    await writeAgentsMd(wt2, sharedRule);
+
+    const h = createHarness({ withRealExecutor: true });
+    const readExecute = vi.fn(async () => ({ output: 'read ok' }));
+    const writeExecute = vi.fn(async () => ({ output: 'written' }));
+    h.ix.get(IAgentToolRegistryService).register({
+      name: 'Read',
+      foregroundPolicy: 'instant',
+      description: 'Reads file',
+      parameters: { type: 'object' },
+      resolveExecution: (args: unknown) => ({
+        accesses: ToolAccesses.readFile((args as { path: string }).path),
+        approvalRule: 'Read',
+        execute: readExecute,
+      }),
+    });
+    h.ix.get(IAgentToolRegistryService).register({
+      name: 'Write',
+      foregroundPolicy: 'instant',
+      description: 'Writes file',
+      parameters: { type: 'object' },
+      resolveExecution: (args: unknown) => ({
+        accesses: ToolAccesses.writeFile((args as { path: string }).path),
+        approvalRule: 'Write',
+        execute: writeExecute,
+      }),
+    });
+    h.ix.get(IAgentToolExecutorService).onBeforeExecuteTool((event) => {
+      event.allow();
+    });
+    const runReal = async (id: string, name: string, path: string) => {
+      for await (const _item of h.ix.get(IAgentToolExecutorService).execute(
+        [{ id, type: 'function', name, arguments: JSON.stringify({ path }) }],
+        { turnId: 1, signal: new AbortController().signal },
+      )) {
+      }
+      await h.reminder.flushStepHead();
+    };
+
+    await runReal('r-wt1', 'Read', join(wt1, 'a.ts'));
+    expect(h.reminders).toHaveLength(1);
+    expect(h.reminders[0]?.content).toContain(wt1Agents);
+
+    await runReal('w-wt2', 'Write', join(wt2, 'b.ts'));
+    expect(writeExecute).toHaveBeenCalledTimes(1);
+    expect(h.reminders).toHaveLength(1);
+
+    const wt2Sub = join(wt2, 'sub');
+    await writeAgentsMd(wt2Sub, sharedRule);
+    await writeAgentsMd(wt2, 'modified wt-2 root rule overriding shared rule');
+    h.ix.get(IAgentsMdDiscoveryService).invalidate(h.ix.get(IAgentRuntimeService).inspect(), wt2);
+    h.ix.get(IAgentsMdDiscoveryService).invalidate(h.ix.get(IAgentRuntimeService).inspect(), wt2Sub);
+    await runReal('r-wt2-sub', 'Read', join(wt2Sub, 'c.ts'));
+    expect(h.reminders).toHaveLength(2);
+    expect(h.reminders[1]?.content).toContain('modified wt-2 root rule overriding shared rule');
+    expect(h.reminders[1]?.content).toContain(
+      `(Identical to ${wt1Agents} already in context above; overrides parent directory instructions within this scope.)`,
+    );
+  });
+
   it('does not publish an in-flight disclosure collected before restore', async () => {
     const h = createHarness();
     const subDir = join(workDir, 'packages', 'example');
@@ -841,6 +906,7 @@ describe('agentsMdReminder duplicate calls', () => {
 
     class ReadTool implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Read';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Returns file contents.';
       readonly parameters = { type: 'object', additionalProperties: true };
       resolveExecution(args: Record<string, unknown>): ToolExecution {
@@ -1420,6 +1486,30 @@ describe('agentsMdReminder discovery cache', () => {
     await discovery.resolveRealPath(lease, subDir);
     expect(realpath).toHaveBeenCalledTimes(2);
   });
+
+  it('does not open OS watchers on individual files or non-existent paths', async () => {
+    const hostFs = new HostFileSystem();
+    const watch = watchHarness();
+    const environment = {
+      _serviceBrand: undefined,
+      homeDir,
+      pathClass: process.platform === 'win32' ? 'win32' : 'posix',
+    } as unknown as IHostEnvironment;
+    const runtime = testRuntime(hostFs, environment, watch.service);
+    const discovery = new AgentsMdDiscoveryService(60_000, () => 1_000);
+    const lease = { runtime, track: () => {}, dispose: () => {} } as unknown as import('#/runtime/runtime').RuntimeLease;
+
+    const mediaFile = join(workDir, 'clip.mp4');
+    await writeFile(mediaFile, 'bytes');
+    const missingPath = join(workDir, 'does-not-exist');
+
+    await discovery.discover(lease, mediaFile, workDir);
+    await discovery.discover(lease, missingPath, workDir);
+
+    expect(watch.paths).toContain(normalize(workDir));
+    expect(watch.paths).not.toContain(normalize(mediaFile));
+    expect(watch.paths).not.toContain(normalize(missingPath));
+  });
 });
 
 describe('agentsMdReminder round-2 hardening', () => {
@@ -1512,6 +1602,7 @@ describe('agentsMdReminder round-2 hardening', () => {
 
     class BigTool implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Read';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Returns a huge output.';
       readonly parameters = { type: 'object', additionalProperties: true };
       resolveExecution(args: Record<string, unknown>): ToolExecution {
@@ -1556,6 +1647,7 @@ describe('agentsMdReminder round-2 hardening', () => {
 
     class ResolvedReadTool implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Read';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Returns a resolved file result.';
       readonly parameters = { type: 'object', additionalProperties: true };
 
@@ -1601,6 +1693,7 @@ describe('agentsMdReminder round-2 hardening', () => {
 
     class ReadTool implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Read';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Returns file contents.';
       readonly parameters = { type: 'object', additionalProperties: true };
 
@@ -1652,7 +1745,7 @@ describe('agentsMdReminder first write disclosure', () => {
     const instructionPath = await writeAgentsMd(subDir, 'Complete nested rule with an exception: preserve existing fixtures.');
     const target = join(subDir, 'output.ts');
     const execute = vi.fn(async () => ({ output: 'written' }));
-    const tool: ExecutableTool = { name: 'Write', description: 'Writes', parameters: { type: 'object' },
+    const tool: ExecutableTool = { name: 'Write', foregroundPolicy: 'instant', description: 'Writes', parameters: { type: 'object' },
       resolveExecution: () => ({ accesses: ToolAccesses.writeFile(target), approvalRule: 'Write', execute }) };
     h.ix.get(IAgentToolRegistryService).register(tool);
     h.ix.get(IAgentToolExecutorService).onBeforeExecuteTool((event) => { event.allow(); });
@@ -1686,6 +1779,7 @@ describe('agentsMdReminder first write disclosure', () => {
     const writeExecute = vi.fn(async () => ({ output: 'written' }));
     const agentRunTool: ExecutableTool = {
       name: 'AgentRun',
+      foregroundPolicy: 'instant',
       description: 'Runs subagent',
       parameters: { type: 'object' },
       resolveExecution: () => ({
@@ -1700,6 +1794,7 @@ describe('agentsMdReminder first write disclosure', () => {
     };
     const writeTool: ExecutableTool = {
       name: 'Write',
+      foregroundPolicy: 'instant',
       description: 'Writes file',
       parameters: { type: 'object' },
       resolveExecution: () => ({
@@ -1752,6 +1847,7 @@ describe('agentsMdReminder cancellation outcomes', () => {
 
     class BlockingBash implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Bash';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Blocks until cancelled.';
       readonly parameters = { type: 'object', additionalProperties: true };
 
@@ -1776,6 +1872,7 @@ describe('agentsMdReminder cancellation outcomes', () => {
 
     class ReadTool implements ExecutableTool<Record<string, unknown>> {
       readonly name = 'Read';
+      readonly foregroundPolicy = 'instant' as const;
       readonly description = 'Reads a file.';
       readonly parameters = { type: 'object', additionalProperties: true };
 
