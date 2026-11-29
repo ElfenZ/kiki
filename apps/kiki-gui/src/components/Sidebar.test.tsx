@@ -2874,6 +2874,37 @@ describe('Sidebar workspace groups', () => {
     expect(tinted.map((node) => node.hasAttribute('data-session-group-current'))).toEqual([true]);
   });
 
+  it('ends the header line with the count, and lets the actions cover it', async () => {
+    const { container } = await mount(grouped());
+    const header = container.querySelector<HTMLElement>('[data-session-group-header="ws_a"]')!;
+    const row = header.querySelector('[data-session-group="ws_a"]')!;
+    // The count is the last thing in the title line, not a middle-of-line
+    // suffix of the name: the actions land on that slot, never on the title.
+    const titleLine = row.querySelector('.sidebar-row-title')!;
+    const trailing = titleLine.lastElementChild!;
+    expect(trailing.classList.contains('sidebar-row-time')).toBe(true);
+    expect(trailing.querySelector('[data-session-group-count]')?.textContent).toBe('1');
+    // Both actions live in the overlay, so hover swaps them for the count.
+    const actions = header.querySelector('[data-sidebar-row-actions]')!;
+    expect(actions).not.toBeNull();
+    expect(actions.contains(titleLine)).toBe(false);
+    expect(actions.querySelector('[data-session-group-new="ws_a"]')).not.toBeNull();
+    expect(actions.querySelector('[data-session-group-pin="ws_a"]')).not.toBeNull();
+    expect(header.getAttribute('data-sidebar-compact-row')).toBe('pair');
+  });
+
+  it('keeps the kept pin mark beside the count instead of a separate slot', async () => {
+    const { container } = await mount(grouped());
+    const header = container.querySelector<HTMLElement>('[data-session-group-header="ws_a"]')!;
+    const keptPin = header.querySelector('[data-session-group-pinned]')!;
+    expect(keptPin.closest('.sidebar-row-time')).not.toBeNull();
+    expect(keptPin.parentElement?.querySelector('[data-session-group-count]')).not.toBeNull();
+    // A header without a pin mark has no reserved placeholder column either.
+    const wsB = container.querySelector<HTMLElement>('[data-session-group-header="ws_b"]')!;
+    expect(wsB.querySelector('[data-session-group-pinned]')).toBeNull();
+    expect(wsB.querySelector('[data-sidebar-row-actions]')).not.toBeNull();
+  });
+
   it('starts a draft in the row workspace, not the open session, and keeps the fold', async () => {
     const onNewSession = vi.fn();
     const rawNavigate = vi.fn();
@@ -2896,10 +2927,10 @@ describe('Sidebar workspace groups', () => {
     const plusB = container.querySelector<HTMLButtonElement>('[data-session-group-new="ws_b"]')!;
     expect(plusA.closest('[data-session-group]')).toBeNull();
     expect(plusA.getAttribute('aria-label')).toBe('New session in alpha');
-    expect(plusA.className).toContain('group-hover/ws:opacity-100');
-    expect(plusA.className).toContain('group-focus-within/ws:opacity-100');
-    expect(plusA.className).toContain('[@media(hover:none)]:opacity-100');
-    expect(plusA.className).toContain('focus-visible:opacity-100');
+    // The plus rides the header's trailing slot: hidden until the header is
+    // hovered, focused, or touched, then covering the count.
+    expect(plusA.closest('[data-sidebar-row-actions]')).not.toBeNull();
+    expect(plusA.closest('[data-sidebar-compact-row]')?.getAttribute('data-sidebar-compact-row')).toBe('pair');
     expect(container.querySelector('[data-session-group-new="pinned"]')).toBeNull();
     expect(container.querySelector(`[data-session-group-new="${WORKSPACE_UNGROUPED_KEY}"]`)).toBeNull();
     expect(container.querySelector('[data-session-group="ws_a"]')?.getAttribute('aria-expanded')).toBe('true');

@@ -5157,40 +5157,48 @@ const WorkspaceGroupHeader = memo(function WorkspaceGroupHeader({
   const countText = totalCount !== undefined && totalCount > count
     ? t('sidebar.groupCountOf', { count, total: totalCount })
     : String(count);
+  // The header borrows the row's trailing-slot grammar: the count keeps the
+  // right edge at rest, and the plus / pin land on it on hover or focus. The
+  // actions carry `data-sidebar-row-actions`, so the pointer-modality rule
+  // decides visibility instead of a `hover: none` media query that misfires
+  // on touch laptops.
+  const actions = onNewInWorkspace !== undefined && onTogglePin !== undefined
+    ? 'pair'
+    : onNewInWorkspace !== undefined || onTogglePin !== undefined ? 'single' : undefined;
   const body = (
     <>
       <span aria-hidden className="flex w-[7px] shrink-0 justify-center">
         {foldable ? <DisclosureChevron open={!collapsed} /> : null}
       </span>
-      {/* Neutral ink throughout; the only colour on a header is the
-          "Current" mark and a folded group's status dot. */}
-      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span className="min-w-0 truncate">{label}</span>
-        <span data-session-group-count className="shrink-0 font-normal text-ink-faint tabular-nums">{countText}</span>
-        {current ? (
-          <span data-session-group-current className="shrink-0 text-[11px] font-normal text-selected-ink">{t('sidebar.currentWorkspace')}</span>
-        ) : null}
-      </span>
+      {/* A folded group's status sits at the head, where the trailing actions
+          can never land on it. */}
       {foldedLife !== 'idle' ? (
         <span data-session-group-life={foldedLife} className="flex shrink-0 items-center">
           <LifeMark markId={`group:${groupKey}`} life={foldedLife} still />
         </span>
       ) : null}
-      {onNewInWorkspace !== undefined ? <span aria-hidden className="w-7 shrink-0" /> : null}
-      {/* Trailing slot, as wide as the pin action: a kept pin mark, which
-          the action takes over on hover / focus. */}
-      <span
-        className={`flex w-7 shrink-0 items-center justify-center text-ink-faint ${
-          onTogglePin === undefined ? '' : 'group-focus-within/ws:invisible group-hover/ws:invisible [@media(hover:none)]:invisible'
-        }`}
-      >
-        {pinned ? <span data-session-group-pinned><PinIcon /></span> : null}
+      {/* Neutral ink throughout; the only colour on a header is the
+          "Current" mark. The count ends the title line the way a row's time
+          does, so the plus and pin can cover it on hover / focus. */}
+      <span className="sidebar-row-title flex min-w-0 flex-1 items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {current ? (
+          <span data-session-group-current className="shrink-0 text-[11px] font-normal text-selected-ink">{t('sidebar.currentWorkspace')}</span>
+        ) : null}
+        <span className="sidebar-row-time flex shrink-0 items-center gap-1 text-ink-faint">
+          {pinned ? <span data-session-group-pinned className="shrink-0"><PinIcon /></span> : null}
+          <span data-session-group-count className="text-right text-[11px] leading-4 font-normal tabular-nums">{countText}</span>
+        </span>
       </span>
     </>
   );
-  const rowClass = 'flex h-7 w-full items-center gap-2 pr-1 pl-2 text-left text-[12px] leading-4 font-medium text-ink-soft';
+  const rowClass = 'flex h-7 w-full items-center gap-2 pr-2 pl-2 text-left text-[12px] leading-4 font-medium text-ink-soft';
   return (
-    <div className="group/ws sticky top-0 z-[1] bg-canvas" data-session-group-header={groupKey}>
+    <div
+      className="sticky top-0 z-[1] bg-canvas"
+      data-session-group-header={groupKey}
+      data-sidebar-compact-row={actions}
+    >
       {foldable ? (
         <button
           type="button"
@@ -5206,36 +5214,40 @@ const WorkspaceGroupHeader = memo(function WorkspaceGroupHeader({
       ) : (
         <p data-session-group={groupKey} title={workspace?.root} className={rowClass}>{body}</p>
       )}
-      {onNewInWorkspace === undefined ? null : (
-        <button
-          type="button"
-          data-session-group-new={groupKey}
-          aria-label={t('sidebar.newSessionInWorkspace', { name: label })}
-          title={t('sidebar.newSessionInWorkspace', { name: label })}
-          onClick={(event) => {
-            event.stopPropagation();
-            onNewInWorkspace();
-          }}
-          className="absolute top-1/2 right-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-faint transition-[opacity,background-color,color] duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.06] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink opacity-0 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100 [@media(hover:none)]:opacity-100"
-        >
-          <Icon name="plus" size={14} />
-        </button>
-      )}
-      {onTogglePin === undefined ? null : (
-        <button
-          type="button"
-          data-session-group-pin={groupKey}
-          disabled={pinBusy}
-          aria-pressed={pinned}
-          aria-label={pinned ? t('sidebar.unpinWorkspaceFor', { name: label }) : t('sidebar.pinWorkspaceFor', { name: label })}
-          title={pinned ? t('sidebar.unpinWorkspace') : t('sidebar.pinWorkspace')}
-          onClick={onTogglePin}
-          className={`absolute top-1/2 right-1 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md transition-[opacity,background-color,color] duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.06] hover:text-ink disabled:opacity-50 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink ${
-            pinned ? 'text-ink-soft' : 'text-ink-faint'
-          } opacity-0 group-focus-within/ws:opacity-100 group-hover/ws:opacity-100 [@media(hover:none)]:opacity-100`}
-        >
-          <Icon name="pin" size={14} />
-        </button>
+      {actions === undefined ? null : (
+        <div data-sidebar-row-actions className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center">
+          {onNewInWorkspace === undefined ? null : (
+            <button
+              type="button"
+              data-session-group-new={groupKey}
+              aria-label={t('sidebar.newSessionInWorkspace', { name: label })}
+              title={t('sidebar.newSessionInWorkspace', { name: label })}
+              onClick={(event) => {
+                event.stopPropagation();
+                onNewInWorkspace();
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink"
+            >
+              <Icon name="plus" size={14} />
+            </button>
+          )}
+          {onTogglePin === undefined ? null : (
+            <button
+              type="button"
+              data-session-group-pin={groupKey}
+              disabled={pinBusy}
+              aria-pressed={pinned}
+              aria-label={pinned ? t('sidebar.unpinWorkspaceFor', { name: label }) : t('sidebar.pinWorkspaceFor', { name: label })}
+              title={pinned ? t('sidebar.unpinWorkspace') : t('sidebar.pinWorkspace')}
+              onClick={onTogglePin}
+              className={`flex h-7 w-7 items-center justify-center rounded-md transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.06] hover:text-ink disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink ${
+                pinned ? 'text-ink-soft' : 'text-ink-faint'
+              }`}
+            >
+              <Icon name="pin" size={14} />
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

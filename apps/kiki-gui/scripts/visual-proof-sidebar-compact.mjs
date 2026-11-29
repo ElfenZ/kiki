@@ -99,6 +99,36 @@ const result = await runProof({
         assert.match(await title.evaluate((node) => getComputedStyle(node).maskImage), /linear-gradient/);
         assert.equal(await row.locator('[data-sidebar-row-actions]').evaluate((node) => getComputedStyle(node).pointerEvents), 'auto');
         await shot('g03-sidebar-hover');
+        // A workspace header keeps the same contract: the count ends the line
+        // at rest, and the plus / pin cover it on hover without moving it.
+        const header = list.locator('[data-session-group-header="wd_current_000000000001"]');
+        const count = header.locator('[data-session-group-count]');
+        const countAtRest = await count.boundingBox();
+        const headerAtRest = await header.boundingBox();
+        assert.ok(countAtRest !== null && headerAtRest !== null);
+        assert.ok(
+          headerAtRest.x + headerAtRest.width - (countAtRest.x + countAtRest.width) <= 12,
+          `the count does not end the header line: ${JSON.stringify({ count: countAtRest, header: headerAtRest })}`,
+        );
+        const headerActions = header.locator('[data-sidebar-row-actions]');
+        assert.equal(await headerActions.evaluate((node) => getComputedStyle(node).opacity), '0');
+        await header.hover();
+        assert.equal(await headerActions.evaluate((node) => getComputedStyle(node).opacity), '1');
+        assert.equal(await headerActions.evaluate((node) => getComputedStyle(node).pointerEvents), 'auto');
+        assert.deepEqual(await count.boundingBox(), countAtRest, 'Hover must not move the count');
+        await shot('g03-sidebar-group-hover');
+        const plus = header.locator('[data-session-group-new]');
+        const pin = header.locator('[data-session-group-pin]');
+        const plusBox = await plus.boundingBox();
+        const pinBox = await pin.boundingBox();
+        assert.ok(plusBox !== null && pinBox !== null);
+        // The actions end on the count's right edge: one trailing slot, shared.
+        assert.ok(
+          Math.abs((pinBox.x + pinBox.width) - (countAtRest.x + countAtRest.width)) <= 12,
+          `the actions do not end on the count slot: ${JSON.stringify({ pin: pinBox, count: countAtRest })}`,
+        );
+        await page.mouse.move(view.width - 1, 100);
+        await shot('g03-sidebar-group-rest');
         await row.locator(':scope > button').click({ modifiers: ['Control'] });
         assert.equal(await row.getAttribute('data-session-selected'), 'true');
         await page.mouse.move(view.width - 1, 100);
