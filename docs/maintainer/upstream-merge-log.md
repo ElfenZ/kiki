@@ -48,11 +48,11 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `1c3e5eb16` fix: bound tool abort/spawn handshakes, desktop quit teardown, and 1-click session recovery | defer | `—` | tool abort/spawn 与恢复流程跨域前置尚未适配验证 |
 | 2026-11-29 | `2ed6d4dfb` chore(ci): replace non-placeholder fixture path and fix klient http test lint | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
 | 2026-11-29 | `58751e1a0` fix(gui): eliminate pre-paint skin flash and fix live working timer accuracy | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
-| 2026-11-29 | `fecc78ad7` fix: support Fake-IP DoH subscription fetches, fix quota 0% pace/dial collision, custom-proxy Tavily quota, and StrictMode subscribe dedupe | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `f75d2bb72` fix(kap-server): gate subscription proxy fallback to DoH-verified Fake-IP targets and preserve IM outbound filename extensions | defer | `—` | 安全项需决策；imSession/host.ts 与 urlSubscription.ts 冲突，DoH/Fake-IP 链所需前置尚未完整移植 |
+| 2026-11-29 | `fecc78ad7` fix: support Fake-IP DoH subscription fetches, fix quota 0% pace/dial collision, custom-proxy Tavily quota, and StrictMode subscribe dedupe | adapt | `2de48fe89` | 手工移植 Fake-IP DoH 解析与固定公网地址；quota/GUI/StrictMode 部分未移植。纯安全边界测试通过。
+| 2026-11-29 | `f75d2bb72` fix(kap-server): gate subscription proxy fallback to DoH-verified Fake-IP targets and preserve IM outbound filename extensions | adapt | `2de48fe89` | 仅 DoH 验证 Fake-IP 才允许 HTTPS 代理回退，并保留解析地址固定与重定向重校验；IM 出站扩展名已由此前 `d9cdb861d` 带入，跳过。
 | 2026-11-29 | `9e9a8d545` fix(0.6.1): default-enable subscription plugins safely, wire gateway pool quotas, preserve IM attachment extensions, and show live 1s subagent timers | adapt | `d9cdb861d` | 移植引擎与服务契约，丢弃 InspectorAgents GUI；扩展 quotaSources 可选字段 |
 | 2026-11-29 | `e5014b00d` chore(release): fix Android CI step assertion and scrub fixture placeholders | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
-| 2026-11-29 | `03aeb98e5` fix: harden URL subscription plugins, decouple plugin host cold boot, and deduplicate raw gateway pool quotas | defer | `—` | 安全项需决策；nbSearch.test.ts、urlSubscription.ts、urlSubscription.integration.ts 冲突，未形成可靠语义适配 |
+| 2026-11-29 | `03aeb98e5` fix: harden URL subscription plugins, decouple plugin host cold boot, and deduplicate raw gateway pool quotas | adapt | `e6686b902` / `2de48fe89` | 新增共享 `networkSafety.ts`，移植 IPv4/IPv6 嵌入地址、NAT64/6to4/Teredo、Fake-IP 分类及订阅 URL 固定解析；插件 cold boot/raw quota 已在此前 d9cdb861d 部分处理。
 | 2026-11-29 | `75076234f` fix(engine,kap-server): offload cold wire replay, bound SQLite/tool watchdogs, and complete injection slimming | defer | `—` | 冷 wire/SQLite/watchdog 与 injection 跨域改动尚未适配验证 |
 | 2026-11-29 | `a87efbf4e` fix(windows): bundle self-contained zero-dep toolchain, PowerShell fallback, and SEA require TDZ guard | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `91dd815e8` fix(0.6.2): convert branch Merge to continuable checkpoint state machine and close GUI/timeline P0s | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
@@ -72,7 +72,7 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 
 ### 待决策的安全项
 
-03aeb98e5 与 f75d2bb72 尚未完成移植。上游 networkSafety 对 IPv4 私网、回环、链路本地、CGNAT、保留网段和 IPv6 映射地址做阻断，并识别 NAT64、6to4、Teredo 中嵌入的 IPv4。订阅请求固定已验证的解析地址。Fake-IP 目标须经 DoH 得到公网结果，并标记 dohVerified，HTTPS 域名请求才可使用已配置代理回退。每次重定向重新检查目标，保持总 deadline 与大小限制。本地已有 DNS pinning 和常规私网校验，扩展 IPv6 与 DoH 链的边界仍需独立语义适配与测试。
+03aeb98e5 与 f75d2bb72 的订阅安全子集已在 `e6686b902` 与 `2de48fe89` 完成：共享 `networkSafety` 阻断 IPv4/IPv6 保留和嵌入地址；订阅请求固定解析结果并在重定向后重新校验；Fake-IP 必须经 DoH 得到公网结果，且只有 DoH 验证目标允许 HTTPS 代理回退。quota、GUI、插件 cold boot 的非安全部分仍按此前提交和处置记录。
 
 ### 0.6.2 之后候选
 

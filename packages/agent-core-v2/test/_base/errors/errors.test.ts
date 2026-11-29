@@ -1,11 +1,30 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isBlockedIp, isFakeIpAddress } from '#/app/plugin/networkSafety';
+
 import {
   onUnexpectedError,
   resetUnexpectedErrorHandler,
   safelyCallListener,
   setUnexpectedErrorHandler,
 } from '#/_base/errors/unexpectedError';
+
+describe('network safety address classification', () => {
+  it.each(['127.0.0.1', '10.1.2.3', '169.254.169.254', 'fe80::1', '::ffff:192.168.1.1', '64:ff9b::192.0.2.1', '2002:c000:0201::1'])('blocks reserved address %s', (address) => {
+    expect(isBlockedIp(address)).toBe(true);
+  });
+
+  it('blocks DNS rebinding candidates while allowing a public address', () => {
+    expect(isBlockedIp('93.184.216.34')).toBe(false);
+    expect(isBlockedIp('2001:4860:4860::8888')).toBe(false);
+  });
+
+  it('recognizes IPv4 and mapped IPv6 Fake-IP addresses', () => {
+    expect(isFakeIpAddress('198.18.0.1')).toBe(true);
+    expect(isFakeIpAddress('::ffff:198.19.0.1')).toBe(true);
+    expect(isFakeIpAddress('93.184.216.34')).toBe(false);
+  });
+});
 
 describe('onUnexpectedError + setUnexpectedErrorHandler', () => {
   afterEach(() => {
