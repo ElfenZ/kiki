@@ -6,6 +6,125 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 
 ---
 
+## 2026-11-29 — Main repository (`kiki-v0.6.0` → `kiki-v0.6.2`) intake on local 0.6.0 line
+
+基线固定为 `64153d8da`，intake 分支为 `upstream-intake-v060-20261129`。实际范围为 46 个非 merge 提交。按收敛后的授权完成部分 P0/P1，其余逐项记录 defer/reject。旧试验保留在 `upstream-intake-v060-20261129-trial`。
+
+| Date | Upstream commit | Disposition | Local HEAD | Notes |
+| --- | --- | --- | --- | --- |
+| 2026-11-29 | `9751df098` fix(desktop): tray residency, autostart, local space discovery, and scan-2 fixes | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `270825ae9` fix(security,engine): harden session-access isolation, persistence recovery, worker deadlines, and watch guards | adapt | `dbeb38789` | 保留本地 runLabel 检查并加入根目录真实路径准入重验证；包含原提交 Android 子集，尚未运行 Android 验证 |
+| 2026-11-29 | `c883a81c2` feat(gui): unify Paper-and-Ink typography, 2-state sidebar grammar, and task-first live runtime | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `060e718ae` fix(session,transcript,gui): harden submission, compaction, recovery, and reconnect state machine | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `b5a1dec8f` fix(agent-core-v2): unify foreground auto-detach, steer release, and tool foregroundPolicy | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `5d0badcdc` test(agent-core-v2): cover foregroundPolicy, auto-detach, steer release, and deep-scan regressions | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `5cd5ced9a` fix(kap-server): await abortDurably across prompt ingress and prompt abort route | defer | `—` | routes/prompts.ts:449 冲突，上游 queuedOnly 分支与本地 cancel 签名不同；abortDurably 前置需要结合 b5a1dec8f 评审 |
+| 2026-11-29 | `096694b4f` fix: close 0.6.1 residual bugs, fixture parity gaps, and proof scripts | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `217d2f9e6` perf(kiki): flatten auto-grouped sessions, eliminate route-switch stalls, and share evicted-tail transcript flights | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `56dc94f3a` fix(agent-core-v2): gate createVideoUploader on supportsVideoUpload and refresh stale WinGet ffmpeg cache | adapt | `d89e2f7b8` | 媒体引擎四文件子集，126 项已有测试通过；adhocEndpoint 与上游新增测试未移植 |
+| 2026-11-29 | `b4f74da12` feat(gui): elevate first-screen live concurrency figures, cap meters, and per-session counts | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `208d11629` test(kiki): align wallpaper new-session mark and flat threadCreate assertions with 0.6.1 contracts | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `19e2e45ae` test(kap-server): add foregroundPolicy to harnessMcp fixture tools | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `4ccbb954b` fix(core,gui): await super.dispose in coldCompactionService and avoid unbound method reference | adapt | `99f853fa9` | 仅等待 coldCompaction super.dispose；toolExecutorService.ts 补丁冲突，GUI 排除；缺专门定向测试，只有类型验证 |
+| 2026-11-29 | `299136382` perf: eliminate macOS notification XPC stall, build-storm watcher floods, preflight churn, and tools_list stampedes | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `25a5724e3` perf(agent-core-v2): bound whenSettled, eliminate fuzzy main-thread sort, skip no-op ignored mutations, and cache parsed ignore rules | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `ac580d7f8` feat(gui,session-core,transcript): unify 0.6.1 timeline dividers, copyable error callouts, footnotes, and scoped model display | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `bfd90e1f4` fix(transcript,session,server,core,sdk,cli,gui): harden timeline, injection boundaries, and perf scan findings | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `e2d7be9de` fix(session,tui,gui): preserve promptless tail turn errors in TUI and align memory-provenance UUIDs | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `78e8edcb3` perf(backend): close 30 Scan P backend, engine, and server performance findings | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `2176dc047` test(core,server): align loop inline snapshots and ThreadSend MCP schema assertions | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `5c7f9e12d` docs(gui): freeze src-tauri against new business logic and route shared state to TypeScript | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `8027f4587` chore: prepare Kiki 0.6.1 release | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `c5f2368a5` perf(0.6.1): offload PersistedGoalReader, ship klient http-lite + mobile cold-open wins, and close 19 Scan P/T GUI findings | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `7c9052ac9` refactor(gui): drop hand-rolled regex fastMarkdown in favor of Streamdown and plain-prose fast path | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `e82c0fb82` test(session-core): narrow optional reset cursor epoch in suspend test | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `8dc1489c2` fix(gui): complete two-weight 400/700 typography migration and restore composer working line | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `2edf27813` ci(android): setup Android SDK before sdkmanager in unit test job | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `406767548` fix(gui): refine 0.6.1 typography, quota panel, live split, and timeline polish | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `b063cf883` fix(connections,klient): prevent cross-host view_signal 4008 loops and transient offline flashes | adapt | `511fe324c` | 远程 view_signal、连接状态与 klient 重连；78 项定向测试通过 |
+| 2026-11-29 | `4fe0816a8` feat(loop): make skipping unstarted tools on new input opt-in (default off) | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `765d1b818` fix(transcript,server,session-core): settle superseded and orphaned running prompts across crash recovery | defer | `—` | session-core/transcript 子集预检在 transcript/test/layers.test.ts:5810 冲突，恢复状态机前置未评审完成 |
+| 2026-11-29 | `da2d631f1` fix(daemon,kaos,workers): guard sync EPIPE, bound worker/SSH teardown, and repair stale CI fixtures | adapt | `3d06cf3f7` | 仅 EPIPE、runtimeHost 与 SQLite worker 关闭子集；SSH/plugin/CI 其余部分 defer；164 通过、21 跳过 |
+| 2026-11-29 | `1c3e5eb16` fix: bound tool abort/spawn handshakes, desktop quit teardown, and 1-click session recovery | defer | `—` | tool abort/spawn 与恢复流程跨域前置尚未适配验证 |
+| 2026-11-29 | `2ed6d4dfb` chore(ci): replace non-placeholder fixture path and fix klient http test lint | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `58751e1a0` fix(gui): eliminate pre-paint skin flash and fix live working timer accuracy | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `fecc78ad7` fix: support Fake-IP DoH subscription fetches, fix quota 0% pace/dial collision, custom-proxy Tavily quota, and StrictMode subscribe dedupe | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `f75d2bb72` fix(kap-server): gate subscription proxy fallback to DoH-verified Fake-IP targets and preserve IM outbound filename extensions | defer | `—` | 安全项需决策；imSession/host.ts 与 urlSubscription.ts 冲突，DoH/Fake-IP 链所需前置尚未完整移植 |
+| 2026-11-29 | `9e9a8d545` fix(0.6.1): default-enable subscription plugins safely, wire gateway pool quotas, preserve IM attachment extensions, and show live 1s subagent timers | adapt | `d9cdb861d` | 移植引擎与服务契约，丢弃 InspectorAgents GUI；扩展 quotaSources 可选字段 |
+| 2026-11-29 | `e5014b00d` chore(release): fix Android CI step assertion and scrub fixture placeholders | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `03aeb98e5` fix: harden URL subscription plugins, decouple plugin host cold boot, and deduplicate raw gateway pool quotas | defer | `—` | 安全项需决策；nbSearch.test.ts、urlSubscription.ts、urlSubscription.integration.ts 冲突，未形成可靠语义适配 |
+| 2026-11-29 | `75076234f` fix(engine,kap-server): offload cold wire replay, bound SQLite/tool watchdogs, and complete injection slimming | defer | `—` | 冷 wire/SQLite/watchdog 与 injection 跨域改动尚未适配验证 |
+| 2026-11-29 | `a87efbf4e` fix(windows): bundle self-contained zero-dep toolchain, PowerShell fallback, and SEA require TDZ guard | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `91dd815e8` fix(0.6.2): convert branch Merge to continuable checkpoint state machine and close GUI/timeline P0s | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
+| 2026-11-29 | `fcb0a601a` chore: prepare Kiki 0.6.2 release | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+| 2026-11-29 | `59b64a116` fix(desktop): support Git for Windows 2.56+ ucrt64/clang64 toolchain staging | reject | `—` | 本批排除 GUI 展示、桌面、Android、CI/release 或其测试对齐；未作功能契约移植 |
+
+### 验证记录
+
+- pnpm install --frozen-lockfile 完成，受跟踪 lockfile 未修改。
+- 基线 64153d8da 的 agent-core-v2、kap-server、session-core typecheck 均 exit 0。kap-server 使用 8 GiB 堆。dbeb38789、d9cdb861d 与 b063cf883 移植后相关类型检查均通过。部分后续子集在最终累计检查中验证，未逐提交完成三包检查。
+- 270825ae9 定向七文件 216 通过、2 跳过；9e 引擎五文件 174 通过，nbSearch/plugin host 116 通过；providerQuota 22 通过。
+- URL subscription 与 portableSpaces 集成用例在干净 64153d8da 临时检出复跑，基线 15 失败、8 通过、1 跳过。移植线该两文件 14 失败、9 通过、1 跳过。共同失败涉及 auth-native.node/age codec 缺失，基线另有 recipes flag 失败。Plugin manager 扩展测试 6 项因 zip ENOENT 失败。
+- path-access 综合测试曾在高负载超时，单项复跑通过，最终七文件串行测试全部通过。测试文件断言未因超时放宽。
+- 最终累计 kap-server、session-core、klient typecheck 均 exit 0；agent-core-v2 在媒体与 worker 子集应用后 typecheck exit 0。与干净基线的空错误集合一致。node scripts/check-no-comments.mjs 通过，共 2922 文件。
+- 冷压缩释放局部补丁没有找到专门用例，不能视为定向测试验收完成。
+- 临时基线检出已删除，试验备份分支保留；外部临时类型检查日志在结果写入本节后清理。
+
+### 待决策的安全项
+
+03aeb98e5 与 f75d2bb72 尚未完成移植。上游 networkSafety 对 IPv4 私网、回环、链路本地、CGNAT、保留网段和 IPv6 映射地址做阻断，并识别 NAT64、6to4、Teredo 中嵌入的 IPv4。订阅请求固定已验证的解析地址。Fake-IP 目标须经 DoH 得到公网结果，并标记 dohVerified，HTTPS 域名请求才可使用已配置代理回退。每次重定向重新检查目标，保持总 deadline 与大小限制。本地已有 DNS pinning 和常规私网校验，扩展 IPv6 与 DoH 链的边界仍需独立语义适配与测试。
+
+### 0.6.2 之后候选
+
+以下仅按标题筛出，尚未完成 diff 级安全审查，全部未移植。
+
+- 1af2a417c 权限默认模式跨 trusted bridges 的生效
+- 5f8223f9e AGENTS.md 自编辑 veto 与 foregroundStartedAt 序列化
+- e7a4a4590 turn end 保留 steer prompts
+- 788fd20b0 close timeout sealed-epoch 崩溃
+- e1986c445 desktop local-owner gate、wire parity 与 atomic-fs
+- 80272f63b web bundle integrity
+- 9162f1d7d compaction 中流式工具取消与 toolChoice 协议约束
+
+其余区间标题如下。
+
+- 885a466cb feat(desktop): add Electron 44.10.1 shell with detached kiki-server supervisor
+- df077daae feat(gui,session-core): add ElectronHostAdapter and isolate desktop host seam
+- fc595d6b7 feat(desktop): align window.setTheme('system') and window.onFocus preload bridge
+- 2c154c717 feat(server,protocol): sink desktop SSH profiles, spaces, and plugin focus into TypeScript
+- 954779d1e refactor: adopt stdlib primitives, lru-cache, and single-source atomic-fs/shell-quoting
+- e1986c445 feat(0.7.0): enforce /api/desktop local-owner gate, wire parity, atomic-fs, and v1+v2 release manifests
+- 08c0c2213 feat(desktop): complete 0.7.0 Electron packaging, Tauri parity, and real-binary E2E suite
+- 677672f9a fix(desktop): harden multi-space lifecycle, kiki-app protocol, and Layer 3 smoke proof
+- cbf7c8a97 feat(desktop): bundle Windows toolchain, add custom updater feed seam, and refine TaskWait steer state
+- e6a918191 perf(desktop): eliminate duplicate lifecycle probe and tighten confirmed quit latency
+- e736519c7 fix(desktop): preserve 3s shutdown grace on update-install daemon drain
+- a9847ef94 perf(server,engine): eliminate slow session load, remote tool restore stalls, and serial shutdown hangs
+- 9162f1d7d fix(agent-core-v2): abort streamed tool calls during compaction, enforce toolChoice none on retry, and allow auto relay rescue
+- 62a25f0ac fix(desktop): isolate buildId baking and hot-switch launch env from parent daemon
+- f556d2a71 feat(desktop): retire Tauri shell for 0.7.0 Electron and harden hot-switch
+- 3464a8b62 feat(mobile,klient,session-core): land mobile native bridges, launcher fixes, reconnect nudge, and shell-refresh busy fix
+- ebe44ab20 feat(gui): converge mobile /m/* onto canonical transcript/composer, drawers, and <=35KB cold bundle gate
+- 9521aaffe fix(desktop,engine): disable Electron ASAR fs interception in node daemon/workers and add package-dir --out-dir
+- 80272f63b fix(mobile,desktop): enforce web bundle integrity and resolve real-device mobile regressions
+- 74d7f411b fix(gui,kap-server): guide post-subscribe flow to /new and list cold personas in IM catalog
+- d640783ad perf(gui): keep workspace plugin panels resident across sessions and signal visibility
+- 03c2a5d52 fix(desktop): support macOS arm64 Electron packaging, node-pty helper path, and standalone pnpm
+- c240f3703 feat(android): add two-mode fast onboarding, kiki-relay v1 transport, and signed APK updater
+- b54eb4aed chore(android): require explicit updater feed URL for non-official builds and polish mode picker copy
+- a57cf5cda feat(relay,sync): add pure-JS age-encryption fallback and kiki-relay v1 reverse-pool tunnel
+- 6fcc3632b docs(maintainers): link apps/kiki-android/AGENTS.md in router table
+- 788fd20b0 fix(desktop,engine): prevent sealed-epoch crash on close timeout and eliminate hot-switch daemon race
+- 4c667b514 feat(notifications,gui): add per-session notification & quiet control
+- e7a4a4590 fix: preserve steer prompts at turn end and refine timeline error callouts
+- 1f00651d0 fix(engine,gui,desktop): fix thread-ref cwd crash, background silent stop, and macOS IME bounds
+- 5f8223f9e fix(agent-core-v2): fix same-step AGENTS.md self-edit veto, serialized foregroundStartedAt, and notifications config defaults
+- d91763c55 docs(readme,launch): upgrade README, light/dark SVG banners, and launch kit to 0.7.0 scope truth
+- 959416d12 fix(launch): expand x-thread replies to >=35 words while keeping <=280 char cap
+- 1af2a417c fix(permissions): honor target default_permission_mode across trusted bridges and new session drafts
+
+---
+
 ## 2026-10-25 — Provider media & managed selection follow-ups
 
 | Date | Upstream commit | Disposition | Local HEAD | Notes |

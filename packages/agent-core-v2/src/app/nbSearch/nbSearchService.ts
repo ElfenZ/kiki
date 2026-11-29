@@ -1,7 +1,6 @@
 import {
   captureFetchFileIdentity,
   stableFingerprint,
-  type CapabilityEnvelope,
   type FetchRunSyncEnvelope,
   type NbSearchRuntime,
   type OperationContext,
@@ -23,6 +22,7 @@ import { nbSearchConfigIssues, nbSearchConfigRevision, resolveNbSearchCapturedCo
 import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { INbSearchService, type NbSearchCapabilities, type NbSearchReadiness, type NbSearchTestStatus } from './nbSearch';
 import { INbSearchSourceStore, type NbSearchSource } from './sourceStore';
+import { fetchRawGatewayKeyUsage, isNbSearchBalanceSupported, parseRawGatewayRoute } from './rawGatewayQuota';
 import { describeCapabilities, formatManagedCredentialMismatchHint } from './toolDescriptions';
 
 export class NbSearchService implements INbSearchService {
@@ -152,10 +152,21 @@ export class NbSearchService implements INbSearchService {
     return this.sources.withSource(reuse, config, (source) => {
       if (source.status.availability === 'unavailable') return [];
       const effective = capturedSource(source, config).config;
+      const localInstances = source.config?.provider_instances ?? {};
+      const kikiInstances = config?.provider_instances ?? {};
       return Object.entries(effective.provider_instances).map(([id, instance]) => {
         const slot = instance.credential_slot_id === undefined ? undefined : effective.credential_slots[instance.credential_slot_id];
-        return { id, provider_id: instance.provider_id, enabled: instance.enabled,
-          revision: stableFingerprint([instance, slot === undefined ? null : source.env[slot.env] ?? null]) };
+        const rawKeys = slot === undefined ? [] : (source.env[slot.env] ?? '').split(',').map((key) => key.trim()).filter((key) => key !== '');
+        const hasCredential = slot === undefined || rawKeys.length > 0;
+        const explicitlyConfigured = Object.hasOwn(localInstances, id) || Object.hasOwn(kikiInstances, id) || source.resolved !== undefined;
+        return {
+          id,
+          provider_id: instance.provider_id,
+          enabled: instance.enabled && (explicitlyConfigured || hasCredential),
+          revision: stableFingerprint([instance, slot === undefined ? null : source.env[slot.env] ?? null]),
+          ...(instance.base_url !== undefined ? { base_url: instance.base_url } : {}),
+          balance_supported: isNbSearchBalanceSupported(instance.provider_id, instance.base_url, rawKeys),
+        };
       });
     });
   }
@@ -171,12 +182,22 @@ export class NbSearchService implements INbSearchService {
       if (instance === undefined) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Unknown nb-search provider instance.');
       const balanceSupported = instance.provider_id === 'tavily' || instance.provider_id === 'firecrawl' || instance.provider_id === 'zhihu';
       if (!instance.enabled) return { provider_instance_id: instanceId, provider_id: instance.provider_id, balance_supported: balanceSupported, keys: [] };
+      const slot = instance.credential_slot_id === undefined ? undefined : effective.credential_slots[instance.credential_slot_id];
+      const rawKeys = slot === undefined ? [] : (source.env[slot.env] ?? '').split(',').map((key) => key.trim()).filter((key) => key !== '');
+      const count = rawKeys.length;
+      const rawGatewayRoute = parseRawGatewayRoute(instance.base_url);
+      if (rawGatewayRoute !== undefined) {
+        return fetchRawGatewayKeyUsage({
+          instanceId,
+          providerId: instance.provider_id,
+          route: rawGatewayRoute,
+          keys: rawKeys,
+        });
+      }
       const runtime = await this.#sharedRuntime(source, config, this.#generation);
       if (runtime === undefined) throw configurationError(source.status);
       const local = runtime as import('@nb-corp/nb-search').LocalNbSearchRuntime;
       const entries = await local.keyUsage({ provider_instance_id: instanceId, refresh });
-      const slot = instance.credential_slot_id === undefined ? undefined : effective.credential_slots[instance.credential_slot_id];
-      const count = slot === undefined ? 0 : (source.env[slot.env] ?? '').split(',').filter((key) => key.trim() !== '').length;
       const keys = entries.map((entry) => ({
         key_index: entry.key_index, state: entry.state, cooldown_until: entry.cooldown_until,
         usage: entry.usage, usage_error: entry.usage_error,
@@ -338,6 +359,27 @@ function fetchFilePath(config: import('@nb-corp/nb-search').CanonicalConfig, sou
   return path;
 }
 
+const CREDENTIAL_MISMATCH_HINT_CODES = new Set([
+  'LANE_NOT_CONFIGURED',
+  'PRESET_UNAVAILABLE',
+  'DEFAULT_NOT_CONFIGURED',
+  'FETCH_DEFAULT_NOT_CONFIGURED',
+  'FETCH_CHAIN_UNAVAILABLE',
+  'PIPELINE_NOT_CONFIGURED',
+  'NO_AVAILABLE_PIPELINE',
+]);
+
+function managedCredentialMismatchIssues(issues: readonly string[] | undefined): string[] {
+  if (issues === undefined) return [];
+  return issues.filter((issue) => issue.startsWith('MANAGED_CREDENTIALS_MISMATCH:'));
+}
+
+function mergeIssues(base: readonly string[], extra: readonly string[]): string[] {
+  const merged = new Set(base);
+  for (const issue of extra) merged.add(issue);
+  return [...merged];
+}
+
 function withManagedCredentialMismatchHint<T extends object>(
   envelope: T,
   issues: readonly string[] | undefined,
@@ -345,7 +387,7 @@ function withManagedCredentialMismatchHint<T extends object>(
   if (!('error' in envelope)) return envelope;
   const err = (envelope as { readonly error?: { readonly code?: unknown; readonly message?: unknown } }).error;
   if (err === undefined || typeof err.code !== 'string' || typeof err.message !== 'string') return envelope;
-  if (err.code !== 'LANE_NOT_CONFIGURED' && err.code !== 'PIPELINE_NOT_CONFIGURED' && err.code !== 'NO_AVAILABLE_PIPELINE') {
+  if (!CREDENTIAL_MISMATCH_HINT_CODES.has(err.code)) {
     return envelope;
   }
   const hint = formatManagedCredentialMismatchHint(issues);
@@ -378,27 +420,30 @@ function unavailableCapabilities(status: NbSearchConfigSourceStatus): NbSearchCa
   };
 }
 
-function searchReadiness(capabilities: CapabilityEnvelope): NbSearchReadiness {
+function searchReadiness(capabilities: NbSearchCapabilities): NbSearchReadiness {
+  const mismatchIssues = managedCredentialMismatchIssues(capabilities.config_source?.issues);
   const selection = capabilities.search.default_lane;
   if (selection === undefined) {
-    return { configured: false, available: false, issues: ['DEFAULT_NOT_CONFIGURED'] };
+    return { configured: false, available: false, issues: mergeIssues(['DEFAULT_NOT_CONFIGURED'], mismatchIssues) };
   }
   const lane = capabilities.search.lanes.find((candidate) => candidate.id === selection);
   const issues = lane?.issues.map((issue) => issue.code) ?? ['LANE_NOT_REGISTERED'];
+  const available = lane?.availability === 'ready' && lane.execution_modes.includes('sync');
   return {
     configured: true,
-    available: lane?.availability === 'ready' && lane.execution_modes.includes('sync'),
+    available,
     selection,
-    issues,
+    issues: available ? issues : mergeIssues(issues, mismatchIssues),
   };
 }
 
-function fetchReadiness(capabilities: CapabilityEnvelope): NbSearchReadiness {
+function fetchReadiness(capabilities: NbSearchCapabilities): NbSearchReadiness {
+  const mismatchIssues = managedCredentialMismatchIssues(capabilities.config_source?.issues);
   const chain = capabilities.fetch.chains.find(
     (candidate) => candidate.input_kind === 'url' && candidate.representation === 'markdown',
   );
   if (chain === undefined) {
-    return { configured: false, available: false, issues: ['FETCH_DEFAULT_NOT_CONFIGURED'] };
+    return { configured: false, available: false, issues: mergeIssues(['FETCH_DEFAULT_NOT_CONFIGURED'], mismatchIssues) };
   }
   const pipelines = chain.pipelines.map((id) =>
     capabilities.fetch.pipelines.find((candidate) => candidate.id === id),
@@ -413,7 +458,7 @@ function fetchReadiness(capabilities: CapabilityEnvelope): NbSearchReadiness {
     configured: true,
     available,
     selection: chain.pipelines.join(' -> '),
-    issues: available ? issues : [...issues, 'FETCH_CHAIN_UNAVAILABLE'],
+    issues: available ? issues : mergeIssues([...issues, 'FETCH_CHAIN_UNAVAILABLE'], mismatchIssues),
   };
 }
 
