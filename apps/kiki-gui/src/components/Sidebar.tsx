@@ -3339,6 +3339,9 @@ export function Sidebar({
           ) : null}
           <SearchResults
             search={search}
+            onSearchArchived={filters.archived === 'hide'
+              ? () => { setFilters({ archived: 'include' }); searchRef.current?.focus(); }
+              : undefined}
             personas={matchingPersonas}
             filtersActive={filtersActive}
             activeKey={activeKey}
@@ -5289,6 +5292,7 @@ function ResultHeading({ children }: { children: React.ReactNode }) {
  */
 function SearchResults({
   search,
+  onSearchArchived,
   personas = [],
   filtersActive,
   activeKey,
@@ -5298,6 +5302,7 @@ function SearchResults({
   workspaceNames,
 }: {
   search: SessionSearchState;
+  onSearchArchived?: () => void;
   personas?: readonly PersonaDirectoryEntry[];
   filtersActive: boolean;
   activeKey: string | undefined;
@@ -5319,7 +5324,9 @@ function SearchResults({
   });
   const { local, parsed } = search;
   const nothingLocal = personas.length === 0 && local.workspaces.length === 0 && local.sessions.length === 0;
-  const contentSettledEmpty = search.contentActive && !search.contentPending && search.contentInitialError === null && search.hits.length === 0;
+  const contentSettledEmpty = search.contentActive && !search.contentPending && search.contentInitialError === null
+    && search.hits.length === 0 && !search.hasNextPage && !search.incomplete
+    && search.building === undefined && search.unavailable === undefined;
   const personaQuery = parsed.text.trim();
   const totalResultRows = personas.length + local.workspaces.length + local.sessions.length + search.hits.length;
   const resultsWindowed = totalResultRows > SIDEBAR_VIRTUALIZE_THRESHOLD;
@@ -5684,9 +5691,21 @@ function SearchResults({
       )}
 
       {nothingLocal && (contentSettledEmpty || !isSearchable(parsed.text)) && search.contentInitialError === null && !search.contentPending ? (
-        <p data-search-empty className="px-2 pt-3 text-[12.5px] text-ink-faint">
-          {t('sidebar.results.none', { query: search.parsed.text.trim() || searchQueryDisplay(search) })}
-        </p>
+        search.scopeBlocked ? (
+          <p role="status" data-search-scope-blocked className="px-2 pt-3 text-[12.5px] text-ink-soft">
+            {t('sidebar.searchWorkspaceConflict')}
+          </p>
+        ) : (
+          <div data-search-empty className="px-2 pt-3 text-[12.5px] text-ink-faint">
+            <p>{t('sidebar.results.none', { query: search.parsed.text.trim() || searchQueryDisplay(search) })}</p>
+            {onSearchArchived !== undefined ? (
+              <button type="button" data-search-in-archive onClick={onSearchArchived}
+                className="min-h-7 font-medium text-ink underline underline-offset-2 pointer-coarse:min-h-10">
+                {t('sidebar.searchInArchive')}
+              </button>
+            ) : null}
+          </div>
+        )
       ) : null}
     </div>
   );
