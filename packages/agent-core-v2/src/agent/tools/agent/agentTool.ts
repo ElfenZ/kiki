@@ -1452,6 +1452,7 @@ function watchQueuedResume(
   } catch {
     return undefined;
   }
+  if (childPrompts === undefined || childEvents === undefined || childWire === undefined) return undefined;
   let stopped = false;
   const subs: Array<{ dispose(): void }> = [];
   const isQueuedBehind = (): boolean => {

@@ -193,19 +193,20 @@ function isMissingPath(error: unknown): boolean {
 }
 
 export async function realPathOrMissingChild(fs: IHostFileSystem, path: string): Promise<string> {
+  const normalized = pathe.normalize(path);
   try {
-    return await fs.realpath(path);
+    return await fs.realpath(normalized);
   } catch (error) {
     if (!isMissingPath(error)) throw error;
     try {
-      await fs.lstat(path);
-      throw new PathSecurityError('PATH_INVALID', path, path, `[invalid_path] Path "${path}" has an unresolved link target "${path}". Repair the link or provide the actual existing target path.`);
+      await fs.lstat(normalized);
+      throw new PathSecurityError('PATH_INVALID', normalized, normalized, `[invalid_path] Path "${normalized}" has an unresolved link target "${normalized}". Repair the link or provide the actual existing target path.`);
     } catch (lstatError) {
       if (!isMissingPath(lstatError)) throw lstatError;
     }
-    const parent = pathe.dirname(path);
-    if (parent === path) throw error;
-    return pathe.join(await realPathOrMissingChild(fs, parent), pathe.basename(path));
+    const parent = pathe.dirname(normalized);
+    if (parent === normalized || parent === '.') throw error;
+    return pathe.join(await realPathOrMissingChild(fs, parent), pathe.basename(normalized));
   }
 }
 
