@@ -732,6 +732,13 @@ describe('AgentPromptService', () => {
     await Promise.all([active.completion, queued.completion]);
   });
 
+  it('awaits the wire flush when aborting a live prompt durably', async () => {
+    const { prompt } = harness();
+    const active = await prompt.enqueue({ id: 'durable-abort', message: message('work') });
+    await active.launched;
+    await expect(prompt.abortDurably(active.id)).resolves.toBe(true);
+  });
+
   it('holds the surviving unknown external prompt when a neighbour in the attempt is cancelled', async () => {
     const { prompt, setExecutor, externalSteer, externalRun, externalTurns } = harness();
     setExecutor('grok-acp');

@@ -18,7 +18,7 @@ Record every accepted, adapted, deferred, rejected, or already-covered upstream 
 | 2026-11-29 | `060e718ae` fix(session,transcript,gui): harden submission, compaction, recovery, and reconnect state machine | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `b5a1dec8f` fix(agent-core-v2): unify foreground auto-detach, steer release, and tool foregroundPolicy | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `5d0badcdc` test(agent-core-v2): cover foregroundPolicy, auto-detach, steer release, and deep-scan regressions | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
-| 2026-11-29 | `5cd5ced9a` fix(kap-server): await abortDurably across prompt ingress and prompt abort route | defer | `—` | routes/prompts.ts:449 冲突，上游 queuedOnly 分支与本地 cancel 签名不同；abortDurably 前置需要结合 b5a1dec8f 评审 |
+| 2026-11-29 | `5cd5ced9a` fix(kap-server): await abortDurably across prompt ingress and prompt abort route | adapt | `—` | 已先核对本地取消接口：普通 abort 仅异步 dispatch，`abortQueued` 已是异步但未统一 flush；补充 `IAgentPromptService.abortDurably`，live/queued/restored 路径等待 wire flush，并将 routes/prompts.ts 两处普通取消改为 durable await。定向 agent prompt 测试通过；kap-server typecheck 通过。
 | 2026-11-29 | `096694b4f` fix: close 0.6.1 residual bugs, fixture parity gaps, and proof scripts | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `217d2f9e6` perf(kiki): flatten auto-grouped sessions, eliminate route-switch stalls, and share evicted-tail transcript flights | defer | `—` | 本批收敛范围外或尚未完成前置与定向验证，保留待续审 |
 | 2026-11-29 | `56dc94f3a` fix(agent-core-v2): gate createVideoUploader on supportsVideoUpload and refresh stale WinGet ffmpeg cache | adapt | `d89e2f7b8` | 媒体引擎四文件子集，126 项已有测试通过；adhocEndpoint 与上游新增测试未移植 |

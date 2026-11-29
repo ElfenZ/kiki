@@ -829,6 +829,7 @@ export class AgentPromptService implements IAgentPromptService {
   declare readonly _serviceBrand: undefined;
   private active: (Record & { turn: Turn }) | undefined;
   private readonly pending: Record[] = [];
+  private readonly pendingAbortCommits = new Set<Promise<void>>();
   private readonly immediatePromptIds = new Set<string>();
   private readonly appliedThinkingClears = new Set<string>();
   private readonly queuedExternalSteerIds = new Set<string>();
@@ -2761,18 +2762,47 @@ export class AgentPromptService implements IAgentPromptService {
     }
   }
 
+  private persistRestoredPendingAbort(promptId: string): Promise<void> {
+    const aborted = this.dispatcher.dispatch(new PromptAborted({ promptId, abortedAt: new Date().toISOString(), beforeStart: true }));
+    const outcome = this.dispatcher.dispatch(new PromptOutcomeCommitted({ terminal: { promptId, state: 'cancelled' } }));
+    this.syncRecoveryHold();
+    const commit = (async () => {
+      await aborted;
+      await outcome;
+      await this.dispatcher.flush();
+    })();
+    this.pendingAbortCommits.add(commit);
+    const cleanup = (): void => { this.pendingAbortCommits.delete(commit); };
+    void commit.then(cleanup, cleanup);
+    return commit;
+  }
+
   abort(promptId: string, reason: Error = userCancellationReason()): boolean {
     const cancelled = this.cancelLivePrompt(promptId, reason);
     if (cancelled === undefined) {
       const known = this.lookup(promptId);
       if (known?.phase === 'pending') {
-        void this.dispatcher.dispatch(new PromptAborted({ promptId, abortedAt: new Date().toISOString(), beforeStart: true }));
-        void this.dispatcher.dispatch(new PromptOutcomeCommitted({ terminal: { promptId, state: 'cancelled' } }));
+        void this.persistRestoredPendingAbort(promptId).catch(onUnexpectedError);
         return true;
       }
       if (known !== undefined) return false;
       throw new Error2(ErrorCodes.PROMPT_NOT_FOUND, `prompt ${promptId} not found`);
     }
+    return cancelled;
+  }
+
+  async abortDurably(promptId: string, reason: Error = userCancellationReason()): Promise<boolean> {
+    const cancelled = this.cancelLivePrompt(promptId, reason);
+    if (cancelled === undefined) {
+      const known = this.lookup(promptId);
+      if (known?.phase === 'pending') {
+        await this.persistRestoredPendingAbort(promptId);
+        return true;
+      }
+      if (known !== undefined) return false;
+      throw new Error2(ErrorCodes.PROMPT_NOT_FOUND, `prompt ${promptId} not found`);
+    }
+    if (cancelled) await this.wire.flush();
     return cancelled;
   }
 
@@ -2785,13 +2815,14 @@ export class AgentPromptService implements IAgentPromptService {
       if (secondary.state === 'cancelled') return false;
       this.cancelUnlaunched(secondary, true);
       this.syncRecoveryHold();
+      await this.wire.flush();
       return true;
     }
     if (this.launchingPrompt?.record.id === promptId && this.launchingCommitStarted) return false;
-    if (this.pending.some((item) => item.id === promptId) || this.launchingPrompt?.record.id === promptId) return this.abort(promptId);
-    await this.dispatcher.dispatch(new PromptAborted({ promptId, abortedAt: new Date().toISOString(), beforeStart: true }));
-    await this.dispatcher.dispatch(new PromptOutcomeCommitted({ terminal: { promptId, state: 'cancelled' } }));
-    this.syncRecoveryHold();
+    if (this.pending.some((item) => item.id === promptId) || this.launchingPrompt?.record.id === promptId) {
+      return this.abortDurably(promptId);
+    }
+    await this.persistRestoredPendingAbort(promptId);
     return true;
   }
 
@@ -2916,6 +2947,7 @@ export class AgentPromptService implements IAgentPromptService {
       await active.turn.result;
     }
     await this.recoveryFlight;
+    await Promise.allSettled([...this.pendingAbortCommits]);
   }
 
   inject(message: ContextMessage, options?: PromptInjectOptions): Promise<Turn | undefined> {
