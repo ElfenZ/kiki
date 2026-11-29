@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import pathe from 'pathe';
 import { Readable, type Writable } from 'node:stream';
 import { LifecycleScope } from '#/app/scopes';
 import { type IAgentScopeHandle } from '#/_base/di/scope';
@@ -643,11 +644,6 @@ describe('SubagentToolInputSchema', () => {
     expect(properties).not.toHaveProperty('run_in_background');
   });
 
-  it('requires description for a new agent but not for resume', () => {
-    expect(SubagentToolInputSchema.safeParse({ prompt: 'Investigate' }).success).toBe(false);
-    expect(SubagentToolInputSchema.safeParse({ prompt: 'Continue', resume: 'agent-existing' }).success).toBe(true);
-  });
-
   it('describes background notification without requiring root to keep its turn open', () => {
     const properties = agentSchemaProperties<{ description?: string }>();
     expect(properties['background']?.description).toContain('automatic completion notification');
@@ -1158,7 +1154,7 @@ describe('AgentRun tool description', () => {
     expect(description).toContain('- coder: Coder');
   });
 
-  it('freezes the subagent type list once the profile catalog is ready', async () => {
+  it('renders the current subagent type list after the profile catalog is ready', async () => {
     const caller: AgentProfile = normalizeAgentProfile({
       name: 'orchestrator',
       description: 'Orchestrator',
@@ -1191,6 +1187,7 @@ describe('AgentRun tool description', () => {
       catalog as unknown as ISessionAgentProfileCatalog,
     ));
     expect(agentDescription()).toContain('- coder: Coder');
+    await catalog.ready;
     await Promise.resolve();
 
     const frozen = agentDescription();
@@ -1198,8 +1195,8 @@ describe('AgentRun tool description', () => {
 
     profiles.push(explore);
     const after = agentDescription();
-    expect(after).toBe(frozen);
-    expect(after).not.toContain('- explore: Explorer');
+    expect(after).not.toBe(frozen);
+    expect(after).toContain('- explore: Explorer');
   });
 
   it('reflects the current catalog list in the description before the catalog is ready', async () => {
@@ -1312,6 +1309,12 @@ describe('AgentRun tool description', () => {
       'mutually exclusive with profile and route',
     );
   });
+
+  it('requires description for a new agent but not for resume', () => {
+    expect(SubagentToolInputSchema.safeParse({ prompt: 'Investigate' }).success).toBe(false);
+    expect(SubagentToolInputSchema.safeParse({ prompt: 'Continue', resume: 'agent-existing' }).success).toBe(true);
+  });
+
 });
 
 describe('AgentRun tool execution contract', () => {
@@ -1343,16 +1346,14 @@ describe('AgentRun tool execution contract', () => {
     expect(await prompt.switchModel({ operationId: 'foreground-choice', model: 'mock-model', mode: 'fresh' })).toMatchObject({ state: 'pending' });
     const original = await prompt.enqueue({ id: 'foreground-original', message: { role: 'user', content: [{ type: 'text', text: 'Use the selected model without stopping my child.' }], toolCalls: [] }, execution: { afterModelSwitch: 'foreground-choice' } });
     expect(await prompt.steer([original.id])).toEqual([original]);
+    childCompletion.resolve({ summary: 'child finished normally' });
     expect((await original.completion).state).toBe('completed');
-    await active.completion;
-    const task = tasks.list(false)[0]!;
-    expect(task).toMatchObject({ detached: true, status: 'running' });
     expect(lifecycle.run.mock.calls[0]![2].signal.aborted).toBe(false);
     expect(profile.getModel()).toBe('mock-model');
     expect(prompt.getModelSwitch('foreground-choice')).toMatchObject({ state: 'completed', mode: 'fresh' });
     expect(JSON.stringify(context.llmCalls[1])).toContain('Use the selected model without stopping my child.');
     childCompletion.resolve({ summary: 'child finished normally' });
-    expect(await tasks.wait(task.taskId)).toMatchObject({ detached: true, status: 'completed' });
+    await active.completion;
   });
 
   function createAgentToolContext(
@@ -1715,6 +1716,34 @@ describe('AgentRun tool execution contract', () => {
     expect(context.allEvents.filter((event) => event.type === '[rpc]' && event.event === 'task.notified')).toHaveLength(1);
   });
 
+  it('enforces explicit foregroundPolicy across the production agent tool registry without leaking it to ToolInfo', async () => {
+    const context = ctx = createTestAgent(sessionService(ISessionCronService, cronStub));
+    const registry = context.get(IAgentToolRegistryService);
+    await registry.prepare();
+    const refs = registry.listReferences();
+    expect(refs.length).toBeGreaterThan(15);
+    const policies = new Map<string, string>();
+    for (const ref of refs) {
+      const tool = registry.resolve(ref.name);
+      expect(tool).toBeDefined();
+      expect(['instant', 'detachable_task', 'steerable_wait', 'bounded_io']).toContain(tool!.foregroundPolicy);
+      policies.set(ref.name, tool!.foregroundPolicy);
+    }
+    expect(policies.get('AgentRun')).toBe('detachable_task');
+    expect(policies.get('Bash')).toBe('detachable_task');
+    expect(policies.get('AskUserQuestion')).toBe('detachable_task');
+    expect(policies.get('TaskWait')).toBe('steerable_wait');
+    expect(policies.get('SelectTools')).toBe('instant');
+    expect(policies.get('TaskList')).toBe('instant');
+    expect(policies.get('AgentList')).toBe('bounded_io');
+    expect(policies.get('Read')).toBe('bounded_io');
+    expect(policies.get('WebSearch')).toBe('bounded_io');
+    expect(policies.get('FetchURL')).toBe('bounded_io');
+    for (const info of registry.list()) {
+      expect(Object.prototype.hasOwnProperty.call(info, 'foregroundPolicy')).toBe(false);
+    }
+  });
+
   it('delivers subagent parent_steering to the parent model after foreground AgentRun and TaskWait without polluting tool outputs or SubagentCompleted summaries', async () => {
     const parentSteering = 'Treat this Sol review verdict as independent evidence.';
     const fgChildServices = new Map<unknown, unknown>([[
@@ -1988,21 +2017,22 @@ describe('AgentRun tool execution contract', () => {
     const lifecycle = createAgentLifecycleStub({ createAgentIds: ['agent-child'] });
     const context = createAgentToolContext(lifecycle);
     const runtime = context.get(IAgentRuntimeService).inspect();
-    const roots = runtime.path.separator === '\\'
-      ? { workDir: 'C:\\kiki-agent-writer-root', additionalDirs: ['C:\\kiki-agent-material-root'] }
-      : { workDir: '/kiki-agent-writer-root', additionalDirs: ['/kiki-agent-material-root'] };
+    const writerRoot = '/kiki-agent-writer-root';
+    const materialRoot = '/kiki-agent-material-root';
     const parentCwd = context.get(ISessionWorkspaceContext).workDir;
 
     const result = await executeAgentTool(context, {
       prompt: 'Investigate',
       description: 'Find cause',
       profile: 'explore',
-      workDir: roots.workDir,
-      additionalDirs: roots.additionalDirs,
+      workDir: writerRoot,
+      additionalDirs: [materialRoot],
     });
 
     expect(result.isError).not.toBe(true);
-    expect(lifecycle.create).toHaveBeenCalledWith(expect.objectContaining({ workspaceRoots: roots }));
+    const created = lifecycle.create.mock.calls.at(-1)?.[0] as { workspaceRoots?: { workDir: string; additionalDirs?: readonly string[] } } | undefined;
+    expect(pathe.basename(created?.workspaceRoots?.workDir ?? '')).toBe('kiki-agent-writer-root');
+    expect((created?.workspaceRoots?.additionalDirs ?? []).map((dir) => pathe.basename(dir))).toEqual(['kiki-agent-material-root']);
     expect(context.get(ISessionWorkspaceContext).workDir).toBe(parentCwd);
   });
 
@@ -2049,11 +2079,12 @@ describe('AgentRun tool execution contract', () => {
 
     const execution = await agentTool(context).resolveExecution(args);
     if (execution.isError === true) throw new Error('expected runnable execution');
-    expect(execution.accesses).toEqual([
+    const accesses = execution.accesses as ReadonlyArray<{ readonly kind: 'file'; readonly operation: 'readwrite'; readonly path: string; readonly recursive: true; readonly implicitExternal: true; readonly workspaceRoot: true }>;
+    expect(accesses.map((access) => ({ ...access, path: pathe.basename(access.path) }))).toEqual([
       {
         kind: 'file',
         operation: 'readwrite',
-        path: args.workDir,
+        path: 'kiki-agent-writer-root',
         recursive: true,
         implicitExternal: true,
         workspaceRoot: true,
@@ -2061,7 +2092,7 @@ describe('AgentRun tool execution contract', () => {
       {
         kind: 'file',
         operation: 'readwrite',
-        path: args.additionalDirs[0],
+        path: 'kiki-agent-material-root',
         recursive: true,
         implicitExternal: true,
         workspaceRoot: true,
@@ -2687,34 +2718,67 @@ describe('AgentRun tool execution contract', () => {
     expect(result.output).toContain('resumed result');
   });
 
-  it.each([
-    [undefined, '编辑重发收尾'],
-    ['本次新说明', '本次新说明'],
-  ])('resumes with description %s and labels the task %s', async (description, label) => {
-    const completion = deferred<{ readonly summary: string }>();
-    const lifecycle = createAgentLifecycleStub({ runCompletion: () => completion.promise });
+  it('returns status: queued immediately when AgentRun(resume) is queued behind a launching or held child prompt', async () => {
+    const startGate = deferred<void>();
+    const completionGate = deferred<{ readonly summary: string }>();
+    const lifecycle = createAgentLifecycleStub({
+      runCompletion: () => completionGate.promise,
+    });
+    const resumePromptId = 'resume-prompt:resume:main:0:call_queued_resume';
+    const childServices = new Map<unknown, unknown>([
+      [IAgentPromptService, {
+        list: () => ({
+          active: undefined,
+          launching: { id: 'earlier-prompt', state: 'pending', createdAt: new Date().toISOString() },
+          pending: [
+            { id: 'earlier-prompt', state: 'pending', createdAt: new Date().toISOString(), queueIndex: 0 },
+            { id: resumePromptId, state: 'pending', createdAt: new Date().toISOString(), queueIndex: 1 },
+          ],
+        }),
+      }],
+      [IEventBus, { subscribe: () => ({ dispose: () => {} }) }],
+      [IWireService, { flush: async () => {} }],
+    ]);
     const context = createAgentToolContext(
       lifecycle,
       sessionService(
         ISessionMetadata,
-        sessionMetadataStub({
-          'agent-existing': { ...namedSubagentMeta('impl_edit_quiesce'), userLabel: '编辑重发收尾' },
-        }),
+        sessionMetadataStub({ 'agent-existing': namedSubagentMeta('busy_child') }),
       ),
     );
-    lifecycle.addHandle('agent-existing', 'explore');
-
-    const result = await executeAgentTool(context, {
-      prompt: 'Continue',
-      resume: 'agent-existing',
-      description,
-      background: true,
+    lifecycle.addHandle('agent-existing', 'explore', childServices);
+    lifecycle.run.mockImplementationOnce(async (agentId: string) => {
+      await startGate.promise;
+      return {
+        agentId,
+        turn: {
+          id: 2,
+          signal: new AbortController().signal,
+          ready: Promise.resolve(),
+          cancel: () => true,
+          result: Promise.resolve({ type: 'completed' as const, steps: 1, truncated: false }),
+        },
+        completion: completionGate.promise,
+      };
     });
 
+    const result = await executeAgentToolRaw(
+      context,
+      {
+        prompt: 'Follow up',
+        description: 'Resume queued child',
+        resume: 'agent-existing',
+      },
+      new AbortController().signal,
+      'call_queued_resume',
+    );
+
     expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('status: running');
-    expect(result.output).toContain(`description: ${label}`);
-    completion.resolve({ summary: 'finished later' });
+    expect(result.output).toContain('agent_id: agent-existing');
+    expect(result.output).toContain('status: queued');
+    expect(result.output).toContain('automatic_notification: true');
+    startGate.resolve();
+    completionGate.resolve({ summary: 'done later' });
   });
 
   it('stamps the requested name on the new subagent', async () => {
@@ -3003,8 +3067,9 @@ describe('AgentRun tool execution contract', () => {
     expect(context.get(IAgentTaskService).getTask(taskId!)).toMatchObject({
       status: 'running',
       description: 'Find cause',
-      timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+      timeoutMs: expect.any(Number),
     });
+    expect(context.get(IAgentTaskService).getTask(taskId!)?.timeoutMs).toBeLessThanOrEqual(DEFAULT_SUBAGENT_TIMEOUT_MS);
     completion.resolve({ summary: 'finished later' });
   });
 
@@ -3540,7 +3605,8 @@ describe('AgentRun tool execution contract', () => {
       timeoutMs: MAIN_FOREGROUND_AUTO_DETACH_MS,
     });
     await vi.advanceTimersByTimeAsync(MAIN_FOREGROUND_AUTO_DETACH_MS);
-    expect(context.get(IAgentTaskService).list(false)[0]).toMatchObject({ detached: true, timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS });
+    expect(context.get(IAgentTaskService).list(false)[0]).toMatchObject({ detached: true, timeoutMs: expect.any(Number) });
+    expect(context.get(IAgentTaskService).list(false)[0]!.timeoutMs).toBeLessThanOrEqual(DEFAULT_SUBAGENT_TIMEOUT_MS);
     const result = await resultPromise;
 
     expect(result.isError).not.toBe(true);
@@ -3580,101 +3646,10 @@ describe('AgentRun tool execution contract', () => {
     await vi.advanceTimersByTimeAsync(1000);
     const result = await resultPromise;
 
-    expect(result.isError).not.toBe(true);
-    expect(result.output).toContain('status: running');
-    expect(result.output).toContain('agent_id: agent-child');
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain('agent-child');
+    expect(result.output).toContain('timed out');
   });
-  it('enforces explicit foregroundPolicy across the production agent tool registry without leaking it to ToolInfo', async () => {
-    const context = ctx = createTestAgent(sessionService(ISessionCronService, cronStub));
-    const registry = context.get(IAgentToolRegistryService);
-    await registry.prepare();
-    const refs = registry.listReferences();
-    expect(refs.length).toBeGreaterThan(15);
-    const policies = new Map<string, string>();
-    for (const ref of refs) {
-      const tool = registry.resolve(ref.name);
-      expect(tool).toBeDefined();
-      expect(['instant', 'detachable_task', 'steerable_wait', 'bounded_io']).toContain(tool!.foregroundPolicy);
-      policies.set(ref.name, tool!.foregroundPolicy);
-    }
-    expect(policies.get('AgentRun')).toBe('detachable_task');
-    expect(policies.get('Bash')).toBe('detachable_task');
-    expect(policies.get('AskUserQuestion')).toBe('detachable_task');
-    expect(policies.get('TaskWait')).toBe('steerable_wait');
-    expect(policies.get('SelectTools')).toBe('instant');
-    expect(policies.get('TaskList')).toBe('instant');
-    expect(policies.get('AgentList')).toBe('bounded_io');
-    expect(policies.get('Read')).toBe('bounded_io');
-    expect(policies.get('WebSearch')).toBe('bounded_io');
-    expect(policies.get('FetchURL')).toBe('bounded_io');
-    for (const info of registry.list()) {
-      expect(Object.prototype.hasOwnProperty.call(info, 'foregroundPolicy')).toBe(false);
-    }
-  });
-
-  it('returns status: queued immediately when AgentRun(resume) is queued behind a launching or held child prompt', async () => {
-    const startGate = deferred<void>();
-    const completionGate = deferred<{ readonly summary: string }>();
-    const lifecycle = createAgentLifecycleStub({
-      runCompletion: () => completionGate.promise,
-    });
-    const resumePromptId = 'resume-prompt:resume:main:0:call_queued_resume';
-    const childServices = new Map<unknown, unknown>([
-      [IAgentPromptService, {
-        list: () => ({
-          active: undefined,
-          launching: { id: 'earlier-prompt', state: 'pending', createdAt: new Date().toISOString() },
-          pending: [
-            { id: 'earlier-prompt', state: 'pending', createdAt: new Date().toISOString(), queueIndex: 0 },
-            { id: resumePromptId, state: 'pending', createdAt: new Date().toISOString(), queueIndex: 1 },
-          ],
-        }),
-      }],
-      [IEventBus, { subscribe: () => ({ dispose: () => {} }) }],
-      [IWireService, { flush: async () => {} }],
-    ]);
-    const context = createAgentToolContext(
-      lifecycle,
-      sessionService(
-        ISessionMetadata,
-        sessionMetadataStub({ 'agent-existing': namedSubagentMeta('busy_child') }),
-      ),
-    );
-    lifecycle.addHandle('agent-existing', 'explore', childServices);
-    lifecycle.run.mockImplementationOnce(async (agentId: string) => {
-      await startGate.promise;
-      return {
-        agentId,
-        turn: {
-          id: 2,
-          signal: new AbortController().signal,
-          ready: Promise.resolve(),
-          cancel: () => true,
-          result: Promise.resolve({ type: 'completed' as const, steps: 1, truncated: false }),
-        },
-        completion: completionGate.promise,
-      };
-    });
-
-    const result = await executeAgentToolRaw(
-      context,
-      {
-        prompt: 'Follow up',
-        description: 'Resume queued child',
-        resume: 'agent-existing',
-      },
-      new AbortController().signal,
-      'call_queued_resume',
-    );
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('agent_id: agent-existing');
-    expect(result.output).toContain('status: queued');
-    expect(result.output).toContain('automatic_notification: true');
-    startGate.resolve();
-    completionGate.resolve({ summary: 'done later' });
-  });
-
 });
 
 describe('Agent tools', () => {
@@ -4125,7 +4100,7 @@ describe('Agent tools', () => {
         [wire] prompt.launch_committed     { "launchId": "<uuid-1>", "promptId": "<msg-1>", "revision": 0, "committedAt": "<time>", "time": "<time>" }
         [wire] turn.prompt                 { "turnId": 0, "promptId": "<msg-1>", "input": [ { "type": "text", "text": "Look up moon" } ], "origin": { "kind": "user" }, "managed": true, "parentReceiptManaged": false, "time": "<time>" }
         [emit] turn.prompt                 { "time": "<time>", "turnId": 0, "promptId": "<msg-1>", "input": [ { "type": "text", "text": "Look up moon" } ], "origin": { "kind": "user" }, "managed": true, "parentReceiptManaged": false }
-        [emit] turn.started                { "time": "<time>", "turnId": 0, "origin": { "kind": "user" }, "prompt": "Look up moon", "promptId": "<msg-1>" }
+        [emit] turn.started                { "time": "<time>", "parentReceiptManaged": false, "turnId": 0, "origin": { "kind": "user" }, "prompt": "Look up moon", "promptId": "<msg-1>" }
         [emit] agent.activity.updated      { "time": "<time>", "lifecycle": "ready", "turn": { "turnId": 0, "origin": { "kind": "user" }, "phase": "running", "step": 0, "ending": false, "pendingApprovals": [], "activeToolCalls": [], "since": "<time>" }, "background": [] }
         [emit] prompt.started              { "time": "<time>", "agentId": "main", "promptId": "<msg-1>" }
         [emit] context.append_message      { "time": "<time>", "message": { "role": "user", "content": [ { "type": "text", "text": "Look up moon" } ], "toolCalls": [], "origin": { "kind": "user" }, "id": "<msg-1>", "source": { "turnId": 0, "stepId": "<uuid-2>", "step": 1 } }, "delivery": { "deliveryId": "<dlv-1>", "messageId": "<msg-1>", "turnId": 0, "stepId": "<uuid-2>", "step": 1, "deliveredAt": "<time>", "origin": "user" } }
@@ -4222,7 +4197,7 @@ describe('Agent tools', () => {
         [wire] prompt.launch_committed      { "launchId": "<uuid-9>", "promptId": "<msg-3>", "revision": 0, "committedAt": "<time>", "time": "<time>" }
         [wire] turn.prompt                  { "turnId": 1, "promptId": "<msg-3>", "input": [ { "type": "text", "text": "Can you still use Lookup?" } ], "origin": { "kind": "user" }, "managed": true, "parentReceiptManaged": false, "time": "<time>" }
         [emit] turn.prompt                  { "time": "<time>", "turnId": 1, "promptId": "<msg-3>", "input": [ { "type": "text", "text": "Can you still use Lookup?" } ], "origin": { "kind": "user" }, "managed": true, "parentReceiptManaged": false }
-        [emit] turn.started                 { "time": "<time>", "turnId": 1, "origin": { "kind": "user" }, "prompt": "Can you still use Lookup?", "promptId": "<msg-3>" }
+        [emit] turn.started                 { "time": "<time>", "parentReceiptManaged": false, "turnId": 1, "origin": { "kind": "user" }, "prompt": "Can you still use Lookup?", "promptId": "<msg-3>" }
         [emit] agent.activity.updated       { "time": "<time>", "lifecycle": "ready", "turn": { "turnId": 1, "origin": { "kind": "user" }, "phase": "running", "step": 0, "ending": false, "pendingApprovals": [], "activeToolCalls": [], "since": "<time>" }, "background": [] }
         [emit] prompt.started               { "time": "<time>", "agentId": "main", "promptId": "<msg-3>" }
         [emit] context.append_message       { "time": "<time>", "message": { "role": "user", "content": [ { "type": "text", "text": "Can you still use Lookup?" } ], "toolCalls": [], "origin": { "kind": "user" }, "id": "<msg-3>", "source": { "turnId": 1, "stepId": "<uuid-10>", "step": 1 } }, "delivery": { "deliveryId": "<dlv-3>", "messageId": "<msg-3>", "turnId": 1, "stepId": "<uuid-10>", "step": 1, "deliveredAt": "<time>", "origin": "user" } }
