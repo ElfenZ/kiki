@@ -344,6 +344,28 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
     }
   });
 
+  it('verifies Fake-IP targets through DoH and pins the verified public address', async () => {
+    const pinned: string[] = [];
+    const result = await fetchSubscriptionArchive('https://fake-ip.example.test/sub.tgz', {
+      lookupFn: async () => [{ address: '198.18.0.7', family: 4 }],
+      dohResolveFn: async () => [{ address: '93.184.216.34', family: 4 }],
+      pinnedFetchFn: async (target) => {
+        pinned.push(target.address);
+        return { status: 200, bytes: Buffer.from('fake-ip-safe') };
+      },
+    });
+    expect(result).toMatchObject({ status: 'ok' });
+    expect(pinned).toEqual(['93.184.216.34']);
+  });
+
+  it('rejects Fake-IP targets without a verified public DoH result', async () => {
+    await expect(fetchSubscriptionArchive('https://fake-ip.example.test/sub.tgz', {
+      lookupFn: async () => [{ address: '198.18.0.7', family: 4 }],
+      dohResolveFn: async () => [],
+      pinnedFetchFn: async () => ({ status: 200, bytes: Buffer.from('unexpected') }),
+    })).rejects.toThrow(/blocked/i);
+  });
+
   it('strips hooks, cron.scripts, agent_executors, agent_executor_instances, recipe [[hooks]], and stdio MCP on url endpoints', async () => {
     const inspected = await postApi(
       server,
