@@ -54,6 +54,7 @@ import {
   projectedProfileModelState,
   readSettings,
   catalogModelSupportsEffort,
+  modelThinkingEffortsForDisplay,
   resolveCatalogModel,
   resolveEffectiveModel,
   resolveModelSource,
@@ -64,6 +65,7 @@ import {
   subscribeSettings,
 } from '@kiki/session-core/settings';
 import { DEFAULT_AGENT_PROFILE } from './Composer';
+import type { ModelPickEffort, ModelPickPreview } from './model-switch/useModelPickDraft';
 import { applyPendingNewSessionCapabilities, bindPendingNewSessionDraft } from './capabilities/newSessionCapabilities';
 import { personaDailyDraftKey, personaDailySettingsKey } from './persona/personaNavigation';
 import { usePersonaList } from './persona/usePersonas';
@@ -744,7 +746,11 @@ export function useNewSessionDraft({
   const inheritedEffort = persona?.definition.thinkingEffort ?? profileEffort
     ?? (selectedProfile === undefined ? effortOverride : undefined)
     ?? resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort);
-  const effectiveEffort = effortTouched.current ? effortOverride ?? inheritedEffort : inheritedEffort;
+  const requestedEffort = effortTouched.current ? effortOverride ?? inheritedEffort : inheritedEffort;
+  const effectiveEffort = isNativeExecutor(execution.executor) && catalogItem !== undefined && requestedEffort !== undefined
+    && !catalogModelSupportsEffort(catalogItem, requestedEffort)
+    ? resolveSelectedEffort(supportedEfforts, undefined, catalogItem.default_effort)
+    : requestedEffort;
   const effortReset = isNativeExecutor(execution.executor) && effortTouched.current && effortOverride === undefined;
   const effortForSend = effortReset ? undefined : effectiveEffort;
 
@@ -769,6 +775,17 @@ export function useNewSessionDraft({
     setEffortOverrideState(thinking);
     setSelectionRevision((value) => value + 1);
   }, []);
+  const setModelAndEffort = useCallback((model: string, effort: ModelPickEffort | undefined) => {
+    setModelOverride(model);
+    if (effort !== undefined) setEffortOverride(effort.value);
+  }, [setModelOverride, setEffortOverride]);
+  const previewModelEffort = useCallback((model: string): ModelPickPreview | undefined => {
+    const item = resolveCatalogModel(modelsQuery.data?.items ?? [], model);
+    if (item === undefined) return undefined;
+    const efforts = modelThinkingEffortsForDisplay(item.support_efforts, catalogModelSupportsEffort(item, 'off'));
+    const carried = effortTouched.current && effortOverride !== undefined && efforts.includes(effortOverride) ? effortOverride : undefined;
+    return { efforts, defaultEffort: resolveSelectedEffort(item.support_efforts, undefined, item.default_effort), effort: carried };
+  }, [modelsQuery.data?.items, effortOverride]);
   const applyAgentProfile = useCallback((
     items: readonly NamedAgentProfile[],
     name: string,
@@ -1733,6 +1750,8 @@ export function useNewSessionDraft({
     setPlanMode,
     setGoalObjective,
     setModelOverride,
+    setModelAndEffort,
+    previewModelEffort,
     setAgentProfile,
     setEffortOverride,
     send,

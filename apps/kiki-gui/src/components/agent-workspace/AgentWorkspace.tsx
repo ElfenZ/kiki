@@ -63,6 +63,7 @@ import { projectPresentedText, type ContentRef } from '@kiki/transcript';
 import { ExternalAgentAttachmentUnsupportedError, NativeChildPromptSendError, isDefinitivePromptRejection } from '../../lib/client';
 import { ModelSwitchDialog } from '../model-switch/ModelSwitchDialog';
 import { ModelSwitchActionsContext } from '../model-switch/ModelSwitchNotice';
+import type { ModelPickEffort } from '../model-switch/useModelPickDraft';
 import { pushToast } from '../../lib/toasts';
 import { useConnection } from '../../state/connection';
 import { usePromoteAgent, type PromoteAgentAction } from '../../lib/usePromoteAgent';
@@ -1017,6 +1018,7 @@ function ChildAgentWorkspace({
     modelSwitchFlow: {
       setDialog: setModelSwitchDialog,
       open: openChildModelSwitch,
+      previewEffort: previewChildSwitchEffort,
       applyEffortSetting: applyChildEffortSetting,
       noticeActions: modelSwitchActions,
     },
@@ -1514,6 +1516,9 @@ function ChildAgentWorkspace({
       setStoppingTaskId(null);
     }
   };
+  const childHasConversation = () => agentLiveState.blocks.some(
+    (block) => block.kind === 'user' || block.kind === 'assistant' || block.kind === 'tool' || block.kind === 'message',
+  );
   const handleChangeAgentModel = async (model: string | undefined) => {
     if (!agentKnown || model === undefined) return false;
     const target = externalExecutor ? model : resolveCatalogModel(modelsQuery.data?.items ?? [], model)?.id ?? model;
@@ -1521,9 +1526,7 @@ function ChildAgentWorkspace({
       ? undefined
       : externalExecutor ? displayModel : resolveCatalogModel(modelsQuery.data?.items ?? [], displayModel)?.id ?? displayModel;
     if (current !== undefined && target === current) return;
-    const hasConversationBlocks = agentLiveState.blocks.some(
-      (block) => block.kind === 'user' || block.kind === 'assistant' || block.kind === 'tool' || block.kind === 'message',
-    );
+    const hasConversationBlocks = childHasConversation();
     // External executors own their context. Unbound agents or native children
     // without history also have nothing to hand over, so use a plain binding change.
     if (externalExecutor || boundChildModel === undefined || (!isBranch && !hasConversationBlocks)) {
@@ -1558,6 +1561,28 @@ function ChildAgentWorkspace({
     await openChildModelSwitch(target);
     return 'deferred' as const;
   };
+  const handleChangeAgentModelAndEffort = async (model: string, pickedEffort: ModelPickEffort | undefined) => {
+    if (!agentKnown || externalExecutor) return handleChangeAgentModel(model);
+    const target = resolveCatalogModel(modelsQuery.data?.items ?? [], model)?.id ?? model;
+    const current = displayModel === undefined
+      ? undefined
+      : resolveCatalogModel(modelsQuery.data?.items ?? [], displayModel)?.id ?? displayModel;
+    if (current !== undefined && target === current) return;
+    if (boundChildModel !== undefined && (isBranch || childHasConversation())) {
+      await openChildModelSwitch(target, undefined, pickedEffort);
+      return 'deferred' as const;
+    }
+    const result = await handleChangeAgentModel(model);
+    if (result === true && pickedEffort !== undefined && await applyChildEffortSetting(target, pickedEffort.value)) {
+      await queryClient.invalidateQueries({
+        queryKey: ['agentCapabilities', { session_id: sessionId, agent_id: agentId }],
+      });
+    }
+    return result;
+  };
+  const previewChildModelEffort = (model: string) => previewChildSwitchEffort(
+    resolveCatalogModel(modelsQuery.data?.items ?? [], model)?.id ?? model,
+  );
   // The explicit "new context" entry: same model, so the panel offers only the
   // two context-renewing modes. No rule is consulted — asking for it is the
   // choice, exactly as the session menu treats it.
@@ -1935,6 +1960,8 @@ function ChildAgentWorkspace({
           mentionScopeKey={`${scopeId}:${sessionId}`}
           onOpenImage={handleOpenImage}
           onChangeModel={handleChangeAgentModel} onChangePermissionMode={handlePermissionChange}
+          onChangeModelAndEffort={handleChangeAgentModelAndEffort}
+          previewModelEffort={previewChildModelEffort}
           onChangePlanMode={handlePlanChange}
           onChangeEffort={(effort) => { void handleChangeAgentEffort(effort); }}
           onSend={core.busySendsNow ? handleComposerSendBusy : handleComposerSend}

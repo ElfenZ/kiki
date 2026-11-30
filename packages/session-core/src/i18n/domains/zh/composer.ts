@@ -136,7 +136,7 @@ export const composerZh = {
   'composer.execution.defaultEffort': '默认',
   'composer.execution.defaultModelOption': '默认模型',
   'composer.execution.effortHeading': '思考强度',
-  'composer.execution.pendingModelHint': '关闭面板后切换到 {model}',
+  'composer.execution.pendingModelHint': '切换到 {model} · 点面板外或按 Enter 确认 · Esc 取消',
   'composer.execution.fact.board': '看板',
   'composer.execution.fact.cron': '定时任务',
   'composer.execution.fact.history': '历史',

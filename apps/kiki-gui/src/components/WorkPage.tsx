@@ -117,6 +117,8 @@ export function WorkPage({ onSetupMode, modeMenu, enabled = true }: WorkPageProp
             onChangeAttachments={state.setAttachments}
             mentionScopeKey={mentionScopeKey}
             onChangeModel={state.setModelOverride}
+            onChangeModelAndEffort={state.setModelAndEffort}
+            previewModelEffort={state.previewModelEffort}
             onChangePermissionMode={state.setPermissionMode}
             onChangePlanMode={state.setPlanMode}
             onChangeGoalObjective={state.setGoalObjective}
@@ -134,7 +136,7 @@ export function WorkPage({ onSetupMode, modeMenu, enabled = true }: WorkPageProp
       state.inheritedDefault, state.profileModel, state.modelSource, state.permissionMode, state.planMode,
       state.goalObjective, state.supportedEfforts, state.effectiveEffort, cwd,
       state.effectiveWorkspace, state.agentProfileCatalogMode, fsSearch, state.attachments,
-      state.setAttachments, mentionScopeKey, state.setModelOverride, state.setPermissionMode,
+      state.setAttachments, mentionScopeKey, state.setModelOverride, state.setModelAndEffort, state.previewModelEffort, state.setPermissionMode,
       state.setPlanMode, state.setGoalObjective, state.setEffortOverride, state.send,
       state.cancelCreation, state.activateSkill, t,
     ],

@@ -1400,20 +1400,20 @@ it.each([
   await settle();
   const timeline = () => container.querySelector('[data-timeline-agent="child"]')!;
   const userRows = () => [...timeline().querySelectorAll('[data-timeline-user="message for the child"]')];
-  expect(timeline().dataset.timelineQueued).toBe('shown');
+  expect(timeline().getAttribute('data-timeline-queued')).toBe('shown');
   await typeText(composerInput(dock), 'message for the child');
   await act(async () => {
     dock.querySelector<HTMLButtonElement>(busy ? '[aria-label="Queue prompt"]' : '[aria-label="Send message"]')?.click();
   });
   await settle();
   expect(userRows()).toHaveLength(1);
-  expect(userRows()[0]!.dataset.timelineOptimistic).toBe('sending');
+  expect(userRows()[0]!.getAttribute('data-timeline-optimistic')).toBe('sending');
   const promptId = harness.sendAgentMessage.mock.calls[0]![4] as string;
 
   await act(async () => { resolveSend(null); });
   await settle();
   expect(userRows()).toHaveLength(1);
-  expect(userRows()[0]!.dataset.timelineOptimistic).toBeNull();
+  expect(userRows()[0]!.getAttribute('data-timeline-optimistic')).toBeNull();
 
   await act(async () => {
     childState = { ...childState, blocks: [{ kind: 'user', id: promptId, promptId, userMessageId: promptId,
@@ -1422,7 +1422,7 @@ it.each([
   });
   await settle();
   expect(userRows()).toHaveLength(1);
-  expect(userRows()[0]!.dataset.timelineOptimistic).toBeNull();
+  expect(userRows()[0]!.getAttribute('data-timeline-optimistic')).toBeNull();
 });
 
 it('skips getAgentExecutor on branch workspaces and wakes a cold session view when a branch send settles', async () => {
@@ -1454,7 +1454,7 @@ it('skips getAgentExecutor on branch workspaces and wakes a cold session view wh
   expect(resync).toHaveBeenCalledTimes(1);
   const row = container.querySelector('[data-timeline-user="branch follow-up"]');
   expect(row).not.toBeNull();
-  expect(row.dataset.timelineOptimistic).toBeNull();
+  expect(row?.getAttribute('data-timeline-optimistic')).toBeNull();
 });
 
 it('drops the child send echo when the server rejects the message, and keeps an unknown outcome marked', async () => {
@@ -1470,7 +1470,7 @@ it('drops the child send echo when the server rejects the message, and keeps an 
   harness.sendAgentMessage.mockRejectedValueOnce(new NativeChildPromptSendError(new ApiError({ code: 50001, msg: 'internal', data: null })));
   await typeText(textarea, 'unknown outcome');
   await clickComposerSend();
-  expect(container.querySelector('[data-timeline-user="unknown outcome"]').dataset.timelineOptimistic).toBe('offline');
+  expect(container.querySelector('[data-timeline-user="unknown outcome"]')?.getAttribute('data-timeline-optimistic')).toBe('offline');
 });
 
 it.each(['completed', 'cancelled', 'failed'] as const)(
@@ -1950,12 +1950,12 @@ it('lists and switches raw models and efforts from the actual external executor,
   expect(pick.textContent).not.toContain('Native display');
   expect(pick.title).toContain('example-acp');
   await act(async () => { pick.click(); });
-  expect(Array.from(dock.querySelectorAll('[role="option"]')).map((row) => row.dataset.optionValue)).toEqual(['gemini-3.8-flash-medium', 'vendor/other']);
+  expect(Array.from(dock.querySelectorAll('[role="option"]')).map((row) => row.getAttribute('data-option-value'))).toEqual(['gemini-3.8-flash-medium', 'vendor/other']);
   expect(dock.querySelector('[data-model-configure]')).toBeNull();
   await act(async () => { dock.querySelector<HTMLButtonElement>('[data-option-value="vendor/other"]')!.click(); });
   expect(harness.setAgentModel).toHaveBeenCalledWith('session', 'child', 'vendor/other');
   await act(async () => { pick.click(); });
-  expect(Array.from(dock.querySelectorAll('[data-effort]')).map((row) => row.dataset.effort)).toEqual(['medium', 'high']);
+  expect(Array.from(dock.querySelectorAll('[data-effort]')).map((row) => row.getAttribute('data-effort'))).toEqual(['medium', 'high']);
   await act(async () => { dock.querySelector<HTMLButtonElement>('[data-effort="high"]')!.click(); });
   expect(harness.setAgentEffort).toHaveBeenCalledWith('session', 'child', 'high');
   expect(dock.querySelector('[data-binding-setting="next_message"]')?.textContent).toContain('Applies from the next message');
@@ -2206,7 +2206,7 @@ it('renders the agent’s own context meter and cumulative totals in the fullscr
   const meter = dock.querySelector<HTMLButtonElement>('[data-context-meter]');
   expect(meter).not.toBeNull();
   // 50% exactly is the warn threshold.
-  expect(meter.dataset.contextLevel).toBe('warn');
+  expect(meter?.getAttribute('data-context-level')).toBe('warn');
   expect(meter?.textContent).toContain('50');
 
   await act(async () => { meter!.click(); });
@@ -2235,7 +2235,7 @@ it('turns the agent meter red past the danger threshold and neutral below warn',
     controller: controllerStub({ forest: testForest(), agentStates: { child: childState } }),
   });
   await settle();
-  expect(dock.querySelector('[data-context-meter]').dataset.contextLevel).toBe('danger');
+  expect(dock.querySelector('[data-context-meter]')?.getAttribute('data-context-level')).toBe('danger');
 });
 
 it('omits the meter when the agent projection carries no context data', async () => {
@@ -2278,7 +2278,7 @@ it('renders the agent context meter in the preview-tab dock slots', async () => 
     await settle();
     const meter = previewDock.querySelector('[data-context-meter]');
     expect(meter).not.toBeNull();
-    expect(meter.dataset.contextLevel).toBe('ok');
+    expect(meter?.getAttribute('data-context-level')).toBe('ok');
     expect(meter?.textContent).toContain('20');
   } finally {
     previewHeader.remove();
@@ -2529,7 +2529,7 @@ it.each(['menu-to-rail', 'rail-to-menu'] as const)(
     function LocationProbe() {
       const location = useLocation();
       const fullPath = `${location.pathname}${location.search}`;
-      if (navigations.at(-1) !== fullPath) navigations.push(fullPath);
+      if (navigations[navigations.length - 1] !== fullPath) navigations.push(fullPath);
       return null;
     }
     const forest = testForest();
@@ -2785,7 +2785,7 @@ it('opens a persisted body when the recent forest omits its agent, but keeps the
   await renderWorkspace({ controller, forest });
   await settle();
 
-  expect(container.querySelector('[data-timeline-agent="child"]').dataset.timelineBlocks).toBe('1');
+  expect(container.querySelector('[data-timeline-agent="child"]')?.getAttribute('data-timeline-blocks')).toBe('1');
   expect(composerInput(dock).disabled).toBe(false);
   expect(agentContinuationAvailable({ controller, node: undefined, subagent: undefined, state: legacyState })).toBe(true);
 });
@@ -2809,7 +2809,7 @@ it('settles a loaded partial empty target as unavailable and never enables conti
 
   expect(agentContinuationAvailable({ controller, node: unknown, subagent: undefined, state: unknownState })).toBe(false);
   expect(composerInput(dock).disabled).toBe(true);
-  expect(container.querySelector('[data-timeline-error]').dataset.timelineError).toContain('Name not registered');
+  expect(container.querySelector('[data-timeline-error]')?.getAttribute('data-timeline-error')).toContain('Name not registered');
   expect(harness.getAgentExecutor).not.toHaveBeenCalled();
   await typeText(composerInput(dock), 'must not send');
   await act(async () => { dock.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click(); });

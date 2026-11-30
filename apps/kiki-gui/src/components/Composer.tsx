@@ -159,6 +159,7 @@ import { engineLabel, useExecutorCatalog } from './settings/profileEditor/engine
 import type { ExecutionChoice, ExecutionContextGroup } from '@kiki/session-core/composer';
 import { buildCatalogModelOptions, modelFactBadges, modelTooltip, useModelPickerCatalog } from './modelSelectOptions';
 import { ModelPicker } from './ModelPicker';
+import { useModelPickDraft, type ModelPickCommit, type ModelPickPreviewer } from './model-switch/useModelPickDraft';
 import { POPOVER_SURFACE_CLASS, type SearchableSelectOption } from './SearchableSelect';
 import { SessionRemainder } from './SessionRemainder';
 import type { ContentContinuationHandle } from './transcriptDetail';
@@ -666,20 +667,15 @@ export function Composer({
    * callback may be async and may fail (the panel reports that failure). */
   onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
   /**
-   * Opt-in for the execution picker: a native model pick stays a draft while
-   * the panel is open and commits once, with the effort chosen beside it, when
-   * the panel closes. Needs `previewModelEffort`.
+   * Opt-in for the model pickers: a native model pick stays a draft while the
+   * panel is open and commits once, with the effort chosen beside it, when the
+   * panel closes (outside click or Enter); Escape drops it. Needs
+   * `previewModelEffort`; hosts without both keep the immediate pick.
    */
-  onChangeModelAndEffort?: (
-    model: string,
-    effort: { readonly value: string | undefined } | undefined,
-  ) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
+  onChangeModelAndEffort?: ModelPickCommit;
   /** The levels and preselected effort a switch to `model` would offer. */
-  previewModelEffort?: (model: string) => {
-    readonly efforts: readonly string[] | undefined;
-    readonly defaultEffort: string | undefined;
-    readonly effort: string | undefined;
-  } | undefined;
+  previewModelEffort?: ModelPickPreviewer;
+  /** Profile picked in the select; the parent owns the confirm/pending flow. */
   onChangeAgentProfile?: (name: string) => void;
   /**
    * /new only: the agent chip also offers personas. A picked persona replaces
@@ -3627,6 +3623,12 @@ export function Composer({
             if (state === 'blocked') return false;
             return onChangeModel(next);
           }}
+          onChangeModelAndEffort={onChangeModelAndEffort === undefined || externalExecution ? undefined : (next, pickedEffort) => {
+            const state = projectedProfileModelState(modelProjection, models, next, modelSelectionPosition);
+            if (state === 'blocked') return false;
+            return onChangeModelAndEffort(next, pickedEffort);
+          }}
+          previewModelEffort={previewModelEffort}
           efforts={externalExecution ? executorEfforts : efforts}
           allowThinkingOff={externalExecution || statusModel === undefined ? undefined : allowThinkingOff}
           effort={statusEffort}
@@ -5553,6 +5555,8 @@ function ModelChip({
   modelSource,
   disabled = false,
   onChangeModel,
+  onChangeModelAndEffort,
+  previewModelEffort,
   efforts,
   allowThinkingOff,
   effort,
@@ -5587,6 +5591,8 @@ function ModelChip({
   readonly modelSource: ComposerModelSource;
   readonly disabled?: boolean;
   readonly onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
+  readonly onChangeModelAndEffort?: ModelPickCommit;
+  readonly previewModelEffort?: ModelPickPreviewer;
   readonly efforts: readonly string[] | undefined;
   readonly effort: string | undefined;
   readonly allowThinkingOff?: boolean;
@@ -5595,11 +5601,30 @@ function ModelChip({
   const { t } = useI18n();
   const navigate = useNavigate();
   const memory = useModelPickerMemory(useConnection());
+  const [closeSignal, setCloseSignal] = useState(0);
+  const modelDraft = useModelPickDraft({
+    commit: executorLabel === undefined && hasCatalog ? onChangeModelAndEffort : undefined,
+    preview: previewModelEffort,
+    onCommitted: (picked, result) => {
+      if (result !== 'deferred') memory.record(picked);
+    },
+    onFailed: (error) => {
+      pushToast({ tone: 'error', text: t('subagent.modelChangeFailed', { detail: error instanceof Error ? error.message : String(error) }) });
+    },
+  });
+  const { draft } = modelDraft;
   const displayEfforts = allowThinkingOff === undefined
     ? sortThinkingEffortsForDisplay(efforts ?? [])
     : modelThinkingEffortsForDisplay(efforts, allowThinkingOff);
-  const showEffort = displayEfforts.length > 0;
   const showEffortLabel = effort !== undefined && displayEfforts.includes(effort);
+  const panelEfforts: readonly string[] = draft === undefined ? displayEfforts : (modelDraft.efforts ?? []);
+  const panelEffort = draft === undefined ? effort : modelDraft.activeEffort;
+  const confirmOnEnter = (event: KeyboardEvent<HTMLButtonElement>, selected: boolean) => {
+    if (draft === undefined || !selected || event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setCloseSignal((value) => value + 1);
+  };
   const sourceTitle = t('composer.modelTitle', { source: t(`composer.modelProvenance.${modelSource}`) });
   // The trigger shows only the display name + effort; the tooltip carries the
   // full picture (raw id and where the choice came from).
@@ -5633,9 +5658,16 @@ function ModelChip({
       allowCustomValue={false}
       hideFilter={!hasCatalog || allModelsDisabled}
       // With no catalog the raw value renders verbatim — the read-only label.
-      value={hasCatalog ? (resolvedModelKey ?? model ?? '') : (effectiveModel ?? '')}
+      value={hasCatalog ? (draft?.model ?? resolvedModelKey ?? model ?? '') : (effectiveModel ?? '')}
       onChange={() => {}}
       onCommit={async (next) => {
+        if (modelDraft.enabled && next !== '') {
+          const outcome = modelDraft.pick(next, resolvedModelKey ?? model ?? '');
+          if (outcome === 'draft') return false;
+          if (outcome === 'confirm') return true;
+        } else {
+          modelDraft.discard();
+        }
         try {
           const result = await onChangeModel(next === '' ? undefined : next);
           if (result === false) return false;
@@ -5648,6 +5680,8 @@ function ModelChip({
       }}
       disabled={disabled}
       openSignal={openSignal}
+      closeSignal={closeSignal}
+      onOpenChange={modelDraft.enabled ? modelDraft.handleOpenChange : undefined}
       title={title}
       ariaLabel={t('composer.modelAria')}
       emptyText={t(effectiveModel === undefined ? 'composer.chooseModel' : 'composer.inheritDefault')}
@@ -5695,7 +5729,7 @@ function ModelChip({
             <button
               type="button"
               data-model-reset
-              onClick={() => { void Promise.resolve(onChangeModel(undefined)).catch(() => undefined); }}
+              onClick={() => { modelDraft.discard(); void Promise.resolve(onChangeModel(undefined)).catch(() => undefined); }}
               className="shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-ink-soft underline decoration-hairline-strong underline-offset-2 transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none"
             >
               {t('composer.modelResetDefault')}
@@ -5703,8 +5737,14 @@ function ModelChip({
           ) : null}
         </div>
       }
-      columnFooter={showEffort ? (
+      columnFooter={panelEfforts.length > 0 || draft !== undefined ? (
           <div data-model-effort-controls className="border-t border-hairline px-3 py-2">
+            {draft !== undefined ? (
+              <p data-model-pending-hint className="mb-1.5 truncate text-[12px] text-accent-ink">
+                {t('composer.execution.pendingModelHint', { model: modelOptions.find((option) => option.value === draft.model)?.label ?? draft.model })}
+              </p>
+            ) : null}
+            {panelEfforts.length > 0 ? (<>
             <span className="shrink-0 text-[12px] font-medium text-ink-faint">
               {t('composer.effortHeading')}
             </span>
@@ -5714,23 +5754,26 @@ function ModelChip({
               className="mt-1 flex flex-wrap items-center gap-0.5 rounded-md bg-paper p-0.5"
             >
               {executorLabel === undefined ? (
-                <button type="button" role="radio" aria-checked={effort === undefined} data-effort=""
-                  disabled={disabled} onClick={() => { onChangeEffort(undefined); }}
+                <button type="button" role="radio" aria-checked={panelEffort === undefined} data-effort=""
+                  disabled={disabled}
+                  onClick={() => { if (draft === undefined) onChangeEffort(undefined); else modelDraft.setEffort(undefined); }}
+                  onKeyDown={(event) => { confirmOnEnter(event, panelEffort === undefined); }}
                   className="rounded-[5px] px-2 py-0.5 text-[12px] text-ink-soft focus-visible:ring-2 focus-visible:ring-selected-ink/40">
                   {t('composer.execution.defaultEffort')}
                 </button>
               ) : null}
-              {displayEfforts.map((level) => (
+              {panelEfforts.map((level) => (
                 <button
                   key={level}
                   type="button"
                   role="radio"
-                  aria-checked={level === effort}
+                  aria-checked={level === panelEffort}
                   data-effort={level}
                   disabled={disabled}
-                  onClick={() => { onChangeEffort(level); }}
+                  onClick={() => { if (draft === undefined) onChangeEffort(level); else modelDraft.setEffort(level); }}
+                  onKeyDown={(event) => { confirmOnEnter(event, level === panelEffort); }}
                   className={`rounded-[5px] px-2 py-0.5 text-[12px] transition-colors focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none ${
-                    level === effort
+                    level === panelEffort
                       ? 'bg-panel font-medium text-ink shadow-[var(--kiki-sheet-shadow)]'
                       : 'text-ink-soft hover:text-ink'
                   }`}
@@ -5739,6 +5782,7 @@ function ModelChip({
                 </button>
               ))}
             </div>
+            </>) : null}
           </div>
       ) : undefined}
       panelFooter={executorLabel === undefined ? <>{modelAvailabilityUnknown ? (

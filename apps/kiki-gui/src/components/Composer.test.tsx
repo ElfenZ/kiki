@@ -2204,6 +2204,79 @@ describe('Composer model chip', () => {
       expect(onChangeModelAndEffort).not.toHaveBeenCalled();
       expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('false');
     });
+
+    it('drops the draft when Escape closes the panel', async () => {
+      const { container, onChangeModel, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      const max = container.querySelector<HTMLElement>('[data-model-effort-controls] [data-effort="max"]')!;
+      await click(max);
+      await pressKey(max as unknown as ComposerInputElement, { key: 'Escape' });
+      await settle();
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(onChangeModelAndEffort).not.toHaveBeenCalled();
+      expect(onChangeModel).not.toHaveBeenCalled();
+    });
+
+    it('confirms the draft with Enter on the selected effort', async () => {
+      const { container, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      const max = container.querySelector<HTMLElement>('[data-model-effort-controls] [data-effort="max"]')!;
+      await click(max);
+      await pressKey(max as unknown as ComposerInputElement, { key: 'Enter' });
+      await settle();
+      expect(onChangeModelAndEffort).toHaveBeenCalledExactlyOnceWith('fixture/deep', { value: 'max' });
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('does not confirm when Enter lands on an effort that is not selected yet', async () => {
+      const { container, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      const low = container.querySelector<HTMLElement>('[data-model-effort-controls] [data-effort="low"]')!;
+      await pressKey(low as unknown as ComposerInputElement, { key: 'Enter' });
+      await settle();
+      expect(onChangeModelAndEffort).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('confirms the draft by picking the drafted model again', async () => {
+      const { container, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      await settle();
+      expect(onChangeModelAndEffort).toHaveBeenCalledExactlyOnceWith('fixture/deep', undefined);
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('holds the pick as a draft in the model chip as well', async () => {
+      localStorage.removeItem('kiki.modelPicker');
+      listModels.mockResolvedValue({ items: draftItems });
+      const onChangeModel = vi.fn();
+      const onChangeModelAndEffort = vi.fn();
+      const previewModelEffort = vi.fn(() => ({ efforts: ['low', 'high', 'max'], defaultEffort: 'high', effort: undefined }));
+      const { container } = await renderComposer({
+        model: 'fixture/sonnet',
+        efforts: ['low', 'medium', 'high'],
+        effort: 'medium',
+        onChangeModel,
+        onChangeModelAndEffort,
+        previewModelEffort,
+      });
+      for (let index = 0; index < 5; index += 1) await settle();
+      await click(container.querySelector('#composer-model-select')!);
+      const deepRow = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+        (row) => row.textContent?.includes('Deep'),
+      )!;
+      await click(deepRow);
+      expect(onChangeModel).not.toHaveBeenCalled();
+      expect(container.querySelector('#composer-model-select')?.getAttribute('aria-expanded')).toBe('true');
+      expect(effortLevels(container)).toEqual(['', 'low', 'high', 'max']);
+      expect(container.querySelector('[data-model-effort-controls] [data-effort="high"]')?.getAttribute('aria-checked')).toBe('true');
+      await click(container.querySelector('[data-model-effort-controls] [data-effort="low"]')!);
+      await click(container.querySelector('#composer-model-select')!);
+      await settle();
+      expect(onChangeModelAndEffort).toHaveBeenCalledExactlyOnceWith('fixture/deep', { value: 'low' });
+      expect(onChangeModel).not.toHaveBeenCalled();
+    });
   });
 
   const catalog = {

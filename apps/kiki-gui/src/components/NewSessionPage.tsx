@@ -574,6 +574,8 @@ function NewSessionPageContent({
           onChangeAttachments={state.setAttachments}
           mentionScopeKey={mentionScopeKey}
           onChangeModel={state.setModelOverride}
+          onChangeModelAndEffort={state.setModelAndEffort}
+          previewModelEffort={state.previewModelEffort}
           onChangePermissionMode={state.setPermissionMode}
           onChangePlanMode={state.setPlanMode}
           onChangeGoalObjective={state.setGoalObjective}
@@ -617,6 +619,8 @@ function NewSessionPageContent({
       state.setAttachments,
       mentionScopeKey,
       state.setModelOverride,
+      state.setModelAndEffort,
+      state.previewModelEffort,
       state.setPermissionMode,
       state.setPlanMode,
       state.setGoalObjective,
