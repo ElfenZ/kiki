@@ -7,7 +7,7 @@
  *   Line 2: quiet coordinate `<RelativeTime /> · <StateWord> [· <WorkspaceName>] [· <SpaceName>]`.
  */
 
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 
 import type { InboxReason, UnifiedInboxItem } from '@kiki/session-core/sessions';
 import type { SnoozePreset } from '@kiki/session-core/settings';
@@ -91,7 +91,7 @@ function formatClock(ms: number, locale: string): string {
 }
 
 const ACTION_BTN =
-  'flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:h-8 pointer-coarse:w-8';
+  'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:h-10 pointer-coarse:w-10';
 
 export function SidebarTriageRow({
   item,
@@ -137,6 +137,8 @@ export function SidebarTriageRow({
   const showWake = bucket === 'snoozed' && onRestore !== undefined;
   const showRestore = bucket === 'archived' && onRestore !== undefined;
   const hasActions = showSettle || showSnooze || showArchive || showWake || showRestore;
+  const actionCount = [showSettle, showSnooze, showArchive, showRestore].filter(Boolean).length;
+  const endCover = showWake ? 64 : actionCount * 28 + 2;
 
   return (
     <div
@@ -146,6 +148,9 @@ export function SidebarTriageRow({
       data-inbox-space={item.spaceKey}
       data-inbox-unread={item.unread ? 'true' : 'false'}
       data-inbox-focused={focused ? 'true' : undefined}
+      data-sidebar-compact-row={hasActions ? '' : undefined}
+      data-sidebar-actions-open={snoozeOpen ? '' : undefined}
+      style={hasActions ? ({ '--sidebar-row-end-cover': `${endCover}px` } as CSSProperties) : undefined}
       onContextMenu={onContextMenu === undefined ? undefined : (event) => {
         event.preventDefault();
         onContextMenu(event.clientX, event.clientY);
@@ -174,9 +179,9 @@ export function SidebarTriageRow({
         <span className="min-w-0 flex-1">
           <span
             data-inbox-title
-            className={`flex min-w-0 items-center gap-1 pr-1 text-[13px] leading-[19px] ${
-              hasActions ? 'group-hover:pr-[74px] group-focus-within:pr-[74px] pointer-coarse:pr-[74px]' : ''
-            } ${emphasis ? 'font-medium text-ink' : 'text-ink-soft'}`}
+            className={`sidebar-row-title flex min-w-0 items-center gap-1 pr-1 text-[13px] leading-[19px] ${
+              emphasis ? 'font-medium text-ink' : 'text-ink-soft'
+            }`}
           >
             {isRoom ? <Icon name="room" size={12} className="shrink-0 text-ink-faint" /> : null}
             <span className="min-w-0 flex-1 truncate">
@@ -228,11 +233,8 @@ export function SidebarTriageRow({
       {hasActions ? (
         <div
           data-inbox-actions
-          className={`absolute top-1 right-1 flex items-center gap-0.5 rounded-md bg-canvas/95 pl-1 transition-opacity ${
-            snoozeOpen
-              ? 'opacity-100'
-              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100'
-          }`}
+          data-sidebar-row-actions
+          className="absolute top-0.5 right-1 flex items-center transition-opacity duration-[var(--kiki-motion-quick)]"
         >
           {showSettle ? (
             <button
