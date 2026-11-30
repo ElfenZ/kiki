@@ -136,6 +136,7 @@ export const composerEn = {
   'composer.execution.defaultEffort': 'Default',
   'composer.execution.defaultModelOption': 'Default model',
   'composer.execution.effortHeading': 'Thinking effort',
+  'composer.execution.pendingModelHint': 'Closing this panel switches to {model}',
   'composer.execution.fact.board': 'board',
   'composer.execution.fact.cron': 'cron',
   'composer.execution.fact.history': 'history',

@@ -80,6 +80,13 @@ function advertisedThinkingLevels(
 const EFFORT_SELECTED_CLASS = 'bg-panel font-medium text-ink shadow-[var(--kiki-sheet-shadow)]';
 const EFFORT_IDLE_CLASS = 'text-ink-soft hover:text-ink';
 
+/** A model picked in the open panel and not yet applied: it commits when the panel closes. */
+interface ModelDraft {
+  readonly model: string;
+  readonly effort: string | undefined;
+  readonly touched: boolean;
+}
+
 export interface ExecutionSelectProps {
   readonly choice: ExecutionChoice;
   readonly pending?: boolean;
@@ -103,6 +110,21 @@ export interface ExecutionSelectProps {
   readonly efforts?: readonly string[];
   readonly onChangeModel?: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
   readonly onChangeEffort?: (effort: string | undefined) => void;
+  /**
+   * Commits a model pick together with the effort chosen in the same panel
+   * visit. When set with `previewModelEffort`, a native model pick stays a draft
+   * while the panel is open and is applied once when the panel closes.
+   */
+  readonly onChangeModelAndEffort?: (
+    model: string,
+    effort: { readonly value: string | undefined } | undefined,
+  ) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
+  /** The effort levels, and the effort a switch to `model` would preselect. */
+  readonly previewModelEffort?: (model: string) => {
+    readonly efforts: readonly string[] | undefined;
+    readonly defaultEffort: string | undefined;
+    readonly effort: string | undefined;
+  } | undefined;
   readonly onCancelPending?: () => void;
   readonly executorResponse?: ExecutorModelCatalogResponse;
   readonly modelThinkingLevels?: Readonly<Record<string, readonly string[]>>;
@@ -141,6 +163,8 @@ export function ExecutionSelect({
   efforts = [],
   onChangeModel,
   onChangeEffort,
+  onChangeModelAndEffort,
+  previewModelEffort,
   onCancelPending,
   executorResponse,
   modelThinkingLevels,
@@ -161,7 +185,12 @@ export function ExecutionSelect({
   useComposerPanelAnchor(rootRef);
 
   const [closeSignal, setCloseSignal] = useState(0);
+  const [draft, setDraft] = useState<ModelDraft | undefined>(undefined);
+  const draftRef = useRef<ModelDraft | undefined>(undefined);
+  draftRef.current = draft;
   const requestClose = useCallback(() => {
+    draftRef.current = undefined;
+    setDraft(undefined);
     setCloseSignal((value) => value + 1);
   }, []);
 
@@ -286,6 +315,15 @@ export function ExecutionSelect({
 
   const boundEffort = isNative ? currentEffort : (choice.overrides?.thinking ?? undefined);
   const activeEffort = pickedEffort !== undefined ? (pickedEffort ?? undefined) : (boundEffort || undefined);
+  const draftPreview = useMemo(
+    () => (draft === undefined || previewModelEffort === undefined ? undefined : previewModelEffort(draft.model)),
+    [draft, previewModelEffort],
+  );
+  const panelEfforts: readonly string[] = draft === undefined ? displayEfforts : (draftPreview?.efforts ?? []);
+  const panelSupportsEffort = draft === undefined ? supportsEffort : panelEfforts.length > 0;
+  const panelActiveEffort = draft === undefined
+    ? activeEffort
+    : draft.touched ? draft.effort : (draftPreview?.effort ?? draftPreview?.defaultEffort);
 
   const switchControl = executorCapabilities?.controls?.model_switch;
   const supportsModelOverride = isNative || (switchControl && switchControl.kind !== 'unavailable');
@@ -335,10 +373,47 @@ export function ExecutionSelect({
     onPicked?.();
   }, [onRequireSwitchConfirmation, models, currentEffort, onChange, choice, onPicked]);
 
+  const committedModel = isNative
+    ? (resolvedCurrentModel?.id ?? currentModel ?? effectiveModel ?? boundModel)
+    : undefined;
+
+  const commitDraft = async (pending: ModelDraft): Promise<void> => {
+    try {
+      const result = await onChangeModelAndEffort!(pending.model, pending.touched ? { value: pending.effort } : undefined);
+      if (result === false) return;
+      if (result !== 'deferred') {
+        memory.record(pending.model);
+        onPicked?.();
+      }
+    } catch (error) {
+      pushToast({ tone: 'error', text: t('subagent.modelChangeFailed', { detail: error instanceof Error ? error.message : String(error) }) });
+    }
+  };
+
+  const handlePanelOpenChange = (open: boolean) => {
+    if (open) return;
+    const pending = draftRef.current;
+    if (pending === undefined) return;
+    draftRef.current = undefined;
+    setDraft(undefined);
+    void commitDraft(pending);
+  };
+
   const commitNativeModel = async (value: string): Promise<boolean> => {
     const target = resolvedDefaultModel?.id ?? defaultModel;
     const canonicalBound = boundModel === undefined ? undefined : resolveCatalogModel(models, boundModel)?.id ?? boundModel;
     const next = value !== '' ? value : canonicalBound !== undefined && canonicalBound !== target ? target : undefined;
+    if (onChangeModelAndEffort !== undefined && previewModelEffort !== undefined && next !== undefined && value !== '') {
+      const nextId = resolveCatalogModel(models, next)?.id ?? next;
+      if (nextId !== committedModel) {
+        setDraft({ model: nextId, effort: undefined, touched: false });
+        return false;
+      }
+    }
+    if (draftRef.current !== undefined) {
+      draftRef.current = undefined;
+      setDraft(undefined);
+    }
     try {
       if (onChangeModel !== undefined) {
         const result = await onChangeModel(next);
@@ -385,6 +460,11 @@ export function ExecutionSelect({
   }, [onRequireSwitchConfirmation, choice, executorCapabilities, effectiveModelThinkingLevels, onChange, onPicked]);
 
   const handleSelectEffort = useCallback((effortVal: string | undefined) => {
+    const pending = draftRef.current;
+    if (pending !== undefined) {
+      setDraft({ ...pending, effort: effortVal, touched: true });
+      return;
+    }
     if (!isNative) setPickedEffort(effortVal ?? null);
     // Effort keeps the current binding. Publishing an execution choice here
     // would confirm a new context and can clear a bare external engine's persona.
@@ -393,10 +473,12 @@ export function ExecutionSelect({
 
   const pickerValue = isExternalClient
     ? `__ext__:${choice.external_connection_id}`
-    : isNative
-      ? (currentModel === undefined && boundModel === undefined && modelSource !== 'override'
-        ? '' : resolvedCurrentModel?.id ?? currentModel ?? effectiveModel ?? boundModel ?? '')
-      : (typeof choice.overrides?.model === 'string' ? choice.overrides.model : '');
+    : draft !== undefined
+      ? draft.model
+      : isNative
+        ? (currentModel === undefined && boundModel === undefined && modelSource !== 'override'
+          ? '' : resolvedCurrentModel?.id ?? currentModel ?? effectiveModel ?? boundModel ?? '')
+        : (typeof choice.overrides?.model === 'string' ? choice.overrides.model : '');
 
   const pickerOptions = useMemo<readonly SearchableSelectOption[]>(() => {
     const optionByValue = new Map<string, SearchableSelectOption>();
@@ -618,8 +700,14 @@ export function ExecutionSelect({
       ) : null}
     </>
   ) : undefined;
-  const effortControls = supportsEffort ? (
+  const effortControls = panelSupportsEffort || draft !== undefined ? (
         <div data-model-effort-controls className="shrink-0 border-t border-hairline bg-canvas/50 px-3 py-2.5">
+          {draft !== undefined ? (
+            <p data-model-pending-hint className="mb-1.5 truncate text-[11.5px] text-accent-ink">
+              {t('composer.execution.pendingModelHint', { model: resolveCatalogModel(models, draft.model)?.display_name ?? draft.model })}
+            </p>
+          ) : null}
+          {panelSupportsEffort ? (<>
           <p className="mb-1 text-[11.5px] font-medium text-ink-faint">
             {t('composer.execution.effortHeading')}
           </p>
@@ -627,18 +715,18 @@ export function ExecutionSelect({
             <button
               type="button"
               role="radio"
-              aria-checked={!activeEffort}
+              aria-checked={!panelActiveEffort}
               data-effort=""
               data-execution-effort=""
               onClick={() => { handleSelectEffort(undefined); }}
               className={`rounded px-2 py-0.5 text-[11.5px] transition-colors focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none ${
-                !activeEffort ? EFFORT_SELECTED_CLASS : EFFORT_IDLE_CLASS
+                !panelActiveEffort ? EFFORT_SELECTED_CLASS : EFFORT_IDLE_CLASS
               }`}
             >
               {t('composer.execution.defaultEffort')}
             </button>
-            {displayEfforts.map((level) => {
-              const isLevelActive = activeEffort === level;
+            {panelEfforts.map((level) => {
+              const isLevelActive = panelActiveEffort === level;
               return (
                 <button
                   key={level}
@@ -657,6 +745,7 @@ export function ExecutionSelect({
               );
             })}
           </div>
+          </>) : null}
         </div>
   ) : undefined;
 
@@ -727,6 +816,7 @@ export function ExecutionSelect({
         columnFooter={isNative ? effortControls : undefined}
         panelFooter={isNative ? panelFooter : <>{panelFooter}{effortControls}</>}
         onCommit={isNative ? commitNativeModel : undefined}
+        onOpenChange={isNative && onChangeModelAndEffort !== undefined ? handlePanelOpenChange : undefined}
         onChange={(next) => {
           if (next === '') {
             handleSelectDefault();

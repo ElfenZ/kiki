@@ -2137,6 +2137,75 @@ describe('Composer model chip', () => {
     else expect(localStorage.getItem('kiki.modelPicker')).toBeNull();
   });
 
+  describe('model pick draft', () => {
+    const draftItems = [
+      { id: 'fixture/sonnet', provider_id: 'fixture', remote_id: 'sonnet', display_name: 'Sonnet', max_context_size: 128000, support_efforts: ['low', 'medium', 'high'], default_effort: 'medium' },
+      { id: 'fixture/deep', provider_id: 'fixture', remote_id: 'deep', display_name: 'Deep', max_context_size: 128000, support_efforts: ['low', 'high', 'max'], default_effort: 'high' },
+    ];
+    const setup = async () => {
+      localStorage.removeItem('kiki.modelPicker');
+      listModels.mockResolvedValue({ items: draftItems });
+      const onChangeModel = vi.fn();
+      const onChangeEffort = vi.fn();
+      const onChangeModelAndEffort = vi.fn();
+      const previewModelEffort = vi.fn((model: string) => (model === 'fixture/deep'
+        ? { efforts: ['low', 'high', 'max'], defaultEffort: 'high', effort: undefined }
+        : { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', effort: undefined }));
+      const rendered = await renderComposer({
+        model: 'fixture/sonnet',
+        efforts: ['low', 'medium', 'high'],
+        effort: 'medium',
+        execution: { executor: 'native', profile: undefined, overrides: undefined },
+        onChangeExecution: vi.fn(),
+        onChangeModel,
+        onChangeEffort,
+        onChangeModelAndEffort,
+        previewModelEffort,
+      });
+      for (let index = 0; index < 5; index += 1) await settle();
+      await click(rendered.container.querySelector('[data-execution-trigger]')!);
+      return { ...rendered, onChangeModel, onChangeEffort, onChangeModelAndEffort };
+    };
+    const effortLevels = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('[data-model-effort-controls] [data-effort]')]
+      .map((node) => node.dataset.effort);
+
+    it('keeps the panel open, follows the picked model efforts, and commits model and effort when the panel closes', async () => {
+      const { container, onChangeModel, onChangeEffort, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(effortLevels(container)).toEqual(['', 'low', 'high', 'max']);
+      expect(container.querySelector('[data-model-effort-controls] [data-effort="high"]')?.getAttribute('aria-checked')).toBe('true');
+      expect(container.querySelector('[data-model-pending-hint]')?.textContent).toContain('Deep');
+      await click(container.querySelector('[data-model-effort-controls] [data-effort="max"]')!);
+      expect(onChangeModel).not.toHaveBeenCalled();
+      expect(onChangeEffort).not.toHaveBeenCalled();
+      expect(onChangeModelAndEffort).not.toHaveBeenCalled();
+      await click(container.querySelector('[data-execution-trigger]')!);
+      await settle();
+      expect(onChangeModelAndEffort).toHaveBeenCalledExactlyOnceWith('fixture/deep', { value: 'max' });
+      expect(onChangeModel).not.toHaveBeenCalled();
+      expect(localStorage.getItem('kiki.modelPicker')).toContain('fixture/deep');
+    });
+
+    it('commits an untouched effort as undefined so the switch keeps its own default', async () => {
+      const { container, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      await click(container.querySelector('[data-execution-trigger]')!);
+      await settle();
+      expect(onChangeModelAndEffort).toHaveBeenCalledExactlyOnceWith('fixture/deep', undefined);
+    });
+
+    it('drops the draft when the current model is picked again', async () => {
+      const { container, onChangeModel, onChangeModelAndEffort } = await setup();
+      await click(container.querySelector('[data-execution-model="fixture/deep"]')!);
+      await click(container.querySelector('[data-execution-model="fixture/sonnet"]')!);
+      await settle();
+      expect(onChangeModel).toHaveBeenCalledExactlyOnceWith('fixture/sonnet');
+      expect(onChangeModelAndEffort).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-execution-trigger]')?.getAttribute('aria-expanded')).toBe('false');
+    });
+  });
+
   const catalog = {
     items: [
       { id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', display_name: 'Kiki Pro', max_context_size: 128000 },
@@ -2241,22 +2310,6 @@ describe('Composer model chip', () => {
     )!;
     await click(airRow);
     expect(onChangeModel).toHaveBeenCalledWith('fixture/kiki-air');
-    expect(container.querySelector('#composer-model-select-list')).not.toBeNull();
-    expect(container.querySelector('[data-model-effort-controls]')).not.toBeNull();
-  });
-
-  it('closes the panel after a model pick that opens the switch dialog', async () => {
-    listModels.mockResolvedValue(catalog);
-    const onChangeModel = vi.fn(() => 'deferred' as const);
-    const { container } = await renderComposer({ model: 'fixture/kiki-pro', efforts: ['low', 'high'], effort: 'high', onChangeModel });
-    for (let index = 0; index < 5; index += 1) await settle();
-    await click(container.querySelector('#composer-model-select')!);
-    const airRow = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-      (row) => row.textContent?.includes('Kiki Air'),
-    )!;
-    await click(airRow);
-    await settle();
-    expect(container.querySelector('#composer-model-select-list')).toBeNull();
   });
 
   it('reports a rejected model pick and keeps the live model on the trigger', async () => {

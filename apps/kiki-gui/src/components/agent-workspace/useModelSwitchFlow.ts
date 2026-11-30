@@ -73,6 +73,8 @@ export interface ModelSwitchDialogState {
   readonly matchedRuleId?: string;
   readonly editingOperationId?: string;
   readonly editingRevision?: number;
+  /** An effort already chosen beside the model pick; `value: undefined` is the explicit default. */
+  readonly presetEffort?: { readonly value: string | undefined };
 }
 
 export interface ModelSwitchSubmitChoice {
@@ -114,7 +116,12 @@ export interface UseModelSwitchFlowResult {
   readonly dialogEffort: ModelSwitchDialogEffort | undefined;
   readonly submitting: boolean;
   readonly submit: (choice: ModelSwitchSubmitChoice) => Promise<void>;
-  readonly open: (toModel: string, explicitMode?: ModelSwitchMode) => Promise<void>;
+  readonly open: (
+    toModel: string,
+    explicitMode?: ModelSwitchMode,
+    presetEffort?: { readonly value: string | undefined },
+  ) => Promise<void>;
+  readonly previewEffort: (toModel: string) => ModelSwitchDialogEffort;
   readonly applyEffortSetting: (model: string, effort: string | undefined) => Promise<boolean>;
   readonly noticeActions: ModelSwitchNoticeActions;
 }
@@ -226,7 +233,10 @@ export function useModelSwitchFlow({
         : typeof entry?.input.thinking === 'string' ? entry.input.thinking : undefined;
       return resolveTargetSwitchEffort(dialog.toModel, editedThinking);
     }
-    return resolveTargetSwitchEffort(dialog.toModel, carriedThinking);
+    return resolveTargetSwitchEffort(
+      dialog.toModel,
+      dialog.presetEffort !== undefined ? dialog.presetEffort.value : carriedThinking,
+    );
   }, [carriedThinking, dialog, modelSwitches.switches, resolveTargetSwitchEffort]);
 
   const submit = useCallback(
@@ -319,8 +329,13 @@ export function useModelSwitchFlow({
     [agentId, catalogItems, client, modelSwitchPrefs, modelSwitches, nativeExecution, notifyAdjustment, queryClient, record, sessionId, setDialog, t],
   );
 
+  const previewEffort = useCallback(
+    (toModel: string): ModelSwitchDialogEffort => resolveTargetSwitchEffort(toModel, carriedThinking),
+    [carriedThinking, resolveTargetSwitchEffort],
+  );
+
   const open = useCallback(
-    async (toModel: string, explicitMode?: ModelSwitchMode) => {
+    async (toModel: string, explicitMode?: ModelSwitchMode, presetEffort?: { readonly value: string | undefined }) => {
       const fromModel = currentModel;
       if (fromModel === undefined || (toModel === fromModel && explicitMode === undefined)) return;
       const resolved = resolveModelSwitchPreferences(modelSwitchPrefs, fromModel, toModel, explicitMode);
@@ -330,7 +345,12 @@ export function useModelSwitchFlow({
           toModel,
           initialMode: resolved.mode,
           matchedRuleId: resolved.matchedRuleId,
+          ...(presetEffort === undefined ? {} : { presetEffort }),
         });
+        return;
+      }
+      if (presetEffort !== undefined) {
+        await submit({ fromModel, toModel, mode: resolved.mode, remember: false, effort: presetEffort.value, effortTouched: true });
         return;
       }
       const { effort } = resolveTargetSwitchEffort(toModel, carriedThinking);
@@ -452,6 +472,7 @@ export function useModelSwitchFlow({
     submitting,
     submit,
     open,
+    previewEffort,
     applyEffortSetting,
     noticeActions,
   };

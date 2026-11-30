@@ -2922,6 +2922,7 @@ export function SessionView({
     modelSwitches,
     modelSwitchFlow: {
       open: openModelSwitchFlow,
+      previewEffort: previewModelSwitchEffort,
       applyEffortSetting: applyMainEffortSetting,
       noticeActions: modelSwitchActions,
     },
@@ -3366,14 +3367,26 @@ export function SessionView({
     [modelsQuery.data],
   );
   const currentBoundModel = boundModelId;
-  const openModelSwitchPanel = useCallback((toModel: string, explicitMode?: ModelSwitchMode) => {
-    void openModelSwitchFlow(toModel, explicitMode);
+  const openModelSwitchPanel = useCallback((
+    toModel: string,
+    explicitMode?: ModelSwitchMode,
+    presetEffort?: { readonly value: string | undefined },
+  ) => {
+    void openModelSwitchFlow(toModel, explicitMode, presetEffort);
   }, [openModelSwitchFlow]);
   // A model/effort pick made while a profile switch is pending is explicit:
   // it overrides the incoming profile's pins on the switch prompt. The same
   // pick with nothing pending is what says "send this one", so it counts as
   // touched too — otherwise a bare engine would swallow the user's own pick
   // along with the display value it is withholding.
+  const modelPickAppliesNow = useCallback((target: string) => {
+    // The bound model is still the model the user chose. Dropping it here left
+    // modelTouched false, so a same-executor switch onto a profile with no pin
+    // omitted it from the send while the composer kept showing it.
+    const selectsBoundModel = target === currentBoundModel && pendingProfile === undefined && !executionPending;
+    return selectsBoundModel || harness !== undefined || pendingProfile !== undefined || executionPending
+      || (state.loaded && !sessionHasStartedConversation(state.blocks));
+  }, [currentBoundModel, executionPending, harness, pendingProfile, state.blocks, state.loaded]);
   const handleModelChange = useCallback((model: string | undefined) => {
     if (model === undefined) {
       // Explicit clear. A later unpinned profile switch must not put a model back.
@@ -3391,11 +3404,7 @@ export function SessionView({
       setModelSwitchMode(undefined);
       return;
     }
-    // The bound model is still the model the user chose. Dropping it here left
-    // modelTouched false, so a same-executor switch onto a profile with no pin
-    // omitted it from the send while the composer kept showing it.
-    const selectsBoundModel = target === currentBoundModel && pendingProfile === undefined && !executionPending;
-    if (selectsBoundModel || harness !== undefined || pendingProfile !== undefined || executionPending || (state.loaded && !sessionHasStartedConversation(state.blocks))) {
+    if (modelPickAppliesNow(target)) {
       setModelOverride(model);
       setModelChoice({ model: sessionModel, thinking: state.thinkingEffort });
       setModelTouched(true);
@@ -3404,7 +3413,26 @@ export function SessionView({
     }
     openModelSwitchPanel(target);
     return 'deferred' as const;
-  }, [canonicalModel, currentBoundModel, executionPending, harness, openModelSwitchPanel, pendingProfile, sessionModel, state.blocks, state.loaded, state.thinkingEffort]);
+  }, [canonicalModel, modelPickAppliesNow, openModelSwitchPanel, sessionModel, state.thinkingEffort]);
+  const handleModelAndEffortChange = useCallback((model: string, pickedEffort: { readonly value: string | undefined } | undefined) => {
+    const target = canonicalModel(model);
+    if (target === undefined) return handleModelChange(model);
+    if (!modelPickAppliesNow(target)) {
+      openModelSwitchPanel(target, undefined, pickedEffort);
+      return 'deferred' as const;
+    }
+    const result = handleModelChange(model);
+    if (pickedEffort !== undefined) {
+      setEffortOverride(pickedEffort.value);
+      setEffortChoice({ model: sessionModel, thinking: state.thinkingEffort });
+      setEffortTouched(true);
+    }
+    return result;
+  }, [canonicalModel, handleModelChange, modelPickAppliesNow, openModelSwitchPanel, sessionModel, state.thinkingEffort]);
+  const previewModelEffort = useCallback(
+    (model: string) => previewModelSwitchEffort(canonicalModel(model) ?? model),
+    [canonicalModel, previewModelSwitchEffort],
+  );
   const persistModeChange = useCallback((
     patch: { permission_mode?: PermissionMode; plan_mode?: boolean; plan_gate?: PromptPlanGate },
     onFailure: () => void,
@@ -5940,6 +5968,8 @@ boundExecution,
             onOpenBranch={composerEngine?.fork === false ? undefined : handleComposerOpenBranch}
             onCompactContext={handleCompactContext}
             onChangeModel={handleModelChange}
+            onChangeModelAndEffort={handleModelAndEffortChange}
+            previewModelEffort={previewModelEffort}
             onChangeAgentProfile={handleAgentProfileChange}
             onChangeExecution={handleExecutionChange}
             onRebuildContext={handleContextRebuild}

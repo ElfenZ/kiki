@@ -213,6 +213,8 @@ export interface SearchableSelectBaseProps {
   readonly openSignal?: number;
   /** Bump to close the panel from inside a header/footer slot. */
   readonly closeSignal?: number;
+  /** Reports every open/close transition, whichever way the panel closed. */
+  readonly onOpenChange?: (open: boolean) => void;
   /**
    * `compact`: a dense two-line row (label, then badges as faint inline facts
    * followed by the mono hint) for long pickers opened from a tight spot.
@@ -275,6 +277,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
     customValueLabel,
     openSignal,
     closeSignal,
+    onOpenChange,
     density = 'comfortable',
   } = props;
   const isMultiple = props.multiple === true;
@@ -284,9 +287,17 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const { t } = useI18n();
   const phoneMode = usePhoneMode();
   const pickerScale = getPickerScaleConfig();
-  const selectUid = useId().replace(/:/g, '');
+  const selectUid = useId().replaceAll(/:/g, '');
   const surfaceOwnerId = `select:${id ?? selectUid}`;
   const [open, setOpen] = useState(false);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const reportedOpenRef = useRef(false);
+  useEffect(() => {
+    if (reportedOpenRef.current === open) return;
+    reportedOpenRef.current = open;
+    onOpenChangeRef.current?.(open);
+  }, [open]);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<string | null>();
   const deferredQuery = useDeferredValue(query);
@@ -602,7 +613,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
     measureElement: (el) => {
       const height = Math.round(el.getBoundingClientRect().height);
       if (height > 0) return height;
-      const idx = Number(el.getAttribute('data-virtual-index'));
+      const idx = Number(el.dataset.virtualIndex);
       return Number.isInteger(idx) ? estimateRowSize(idx) : estRowHeight;
     },
     useFlushSync: false,
@@ -719,7 +730,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
       setActiveIndex(next);
     } else if (event.key === 'Enter') {
       if (!showFilter && event.target instanceof HTMLElement && event.target.getAttribute('role') === 'option') {
-        const indexAttr = Number(event.target.getAttribute('data-index'));
+        const indexAttr = Number(event.target.dataset.index);
         if (Number.isInteger(indexAttr)) {
           event.preventDefault();
           commitRow(indexAttr);

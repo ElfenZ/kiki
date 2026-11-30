@@ -129,6 +129,7 @@ export interface ModelPickerBaseProps {
   readonly density?: 'comfortable' | 'compact';
   readonly openSignal?: number;
   readonly closeSignal?: number;
+  readonly onOpenChange?: (open: boolean) => void;
   readonly currentId?: string;
   /** Use exact alias as the trigger label in single mode (profile editor convention). */
   readonly rawAliasTrigger?: boolean;
@@ -336,6 +337,7 @@ export function ModelPicker(props: ModelPickerProps) {
       options={options}
       value={props.value}
       onCommit={props.onCommit}
+      onOpenChange={props.onOpenChange}
       onChange={props.onChange}
       disabled={disabled}
       allowCustomValue={allowCustomValue}

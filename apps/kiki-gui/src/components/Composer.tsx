@@ -462,6 +462,8 @@ export function Composer({
   onOpenBranch,
   onCompactContext,
   onChangeModel,
+  onChangeModelAndEffort,
+  previewModelEffort,
   personaPick,
   onRebuildContext,
   onChangePermissionMode,
@@ -663,7 +665,21 @@ export function Composer({
   /** Model picked in the panel; a bound agent rebinds on the server, so the
    * callback may be async and may fail (the panel reports that failure). */
   onChangeModel: (model: string | undefined) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
-  /** Profile picked in the select; the parent owns the confirm/pending flow. */
+  /**
+   * Opt-in for the execution picker: a native model pick stays a draft while
+   * the panel is open and commits once, with the effort chosen beside it, when
+   * the panel closes. Needs `previewModelEffort`.
+   */
+  onChangeModelAndEffort?: (
+    model: string,
+    effort: { readonly value: string | undefined } | undefined,
+  ) => void | boolean | 'deferred' | Promise<void | boolean | 'deferred'>;
+  /** The levels and preselected effort a switch to `model` would offer. */
+  previewModelEffort?: (model: string) => {
+    readonly efforts: readonly string[] | undefined;
+    readonly defaultEffort: string | undefined;
+    readonly effort: string | undefined;
+  } | undefined;
   onChangeAgentProfile?: (name: string) => void;
   /**
    * /new only: the agent chip also offers personas. A picked persona replaces
@@ -3504,6 +3520,12 @@ export function Composer({
               return onChangeModel(next);
             }}
             onChangeEffort={onChangeEffort}
+            onChangeModelAndEffort={onChangeModelAndEffort === undefined ? undefined : (next, pickedEffort) => {
+              const state = projectedProfileModelState(modelProjection, models, next, modelSelectionPosition);
+              if (state === 'blocked') return false;
+              return onChangeModelAndEffort(next, pickedEffort);
+            }}
+            previewModelEffort={previewModelEffort}
             executorResponse={executorModelResponse}
             modelThinkingLevels={executorModelThinkingLevels}
             executorRefreshBusy={executorRefreshCurrent && executorRefresh.isPending}
@@ -5618,8 +5640,7 @@ function ModelChip({
           const result = await onChangeModel(next === '' ? undefined : next);
           if (result === false) return false;
           if (result !== 'deferred' && next !== '' && executorLabel === undefined) memory.record(next);
-          const changed = next !== (resolvedModelKey ?? model ?? '');
-          return result === 'deferred' || !changed || !hasCatalog || executorLabel !== undefined;
+          return true;
         } catch (error) {
           pushToast({ tone: 'error', text: t('subagent.modelChangeFailed', { detail: error instanceof Error ? error.message : String(error) }) });
           return false;
