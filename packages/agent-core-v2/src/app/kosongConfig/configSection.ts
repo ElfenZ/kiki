@@ -125,6 +125,7 @@ type _AssertProviderDecisionConfig = AssertExact<Equal<z.infer<typeof ProviderDe
 const ProviderConfigObjectSchema = z.object({
   modelSource: ModelSourceSchema.optional(),
   enabled: z.boolean().optional(),
+  pickerEnabled: z.boolean().optional(),
 
   baseUrl: z.string().optional(),
   decisionEndpoint: z.string().optional(),
@@ -434,6 +435,7 @@ export const CognitionConfigSchema = CognitionContentSchema.extend({
 });
 
 export const ModelRecordSchema = ModelBaseSchema.extend({
+  pickerEnabled: z.boolean().optional(),
   pricingModel: z.string().trim().min(1).optional(),
   serviceTier: z.enum(['auto', 'default', 'flex', 'priority']).optional(),
   overrides: ModelOverrideSchema.optional(),
@@ -514,7 +516,7 @@ function collectOverrideRoutingDiagnostics(rawModels: unknown): ConfigDiagnostic
   const diagnostics: ConfigDiagnostic[] = [];
   for (const [alias, entry] of Object.entries(rawModels)) {
     if (!isPlainObject(entry) || !isPlainObject(entry['overrides'])) continue;
-    const rejected = Object.keys(entry['overrides']).filter((key) => OVERRIDE_ROUTING_KEYS.has(key)).sort();
+    const rejected = Object.keys(entry['overrides']).filter((key) => OVERRIDE_ROUTING_KEYS.has(key)).toSorted();
     if (rejected.length === 0) continue;
     diagnostics.push({
       domain: MODELS_SECTION,

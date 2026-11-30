@@ -585,6 +585,7 @@ export const patchModelRequestSchema = /* @__PURE__ */ z
   .object({
     base_revision: z.string().min(1).optional(),
     remote_id: z.string().min(1).optional(),
+    enabled: z.boolean().nullable().optional(),
     protocol: modelProtocolSchema.nullable().optional(),
     pricing_model: z.string().trim().min(1).nullable().optional(),
     display_name: z.string().min(1).nullable().optional(),

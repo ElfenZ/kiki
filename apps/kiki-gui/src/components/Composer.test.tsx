@@ -2,7 +2,7 @@
 
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,6 +36,7 @@ const { selectFilesNative, selectFilePathNative, readClipboardFiles, connectionS
   preparePrompt: vi.fn(async (content: string, _conversationId?: string) => content),
 }));
 const listModels = vi.fn();
+const listProviders = vi.fn();
 const listSessionSkills = vi.fn();
 const listWorkspaceSkills = vi.fn();
 const listDraftSkills = vi.fn();
@@ -149,6 +150,7 @@ vi.mock('../state/connection', () => ({
     config: { url: connectionScope.url },
     client: {
       listModels,
+      listProviders,
       listSessionSkills,
       listWorkspaceSkills,
       listDraftSkills,
@@ -198,6 +200,7 @@ beforeEach(() => {
   clearToasts();
   // Keep the existing Enter-path coverage explicit; the default is covered below.
   writeSettings({ sendShortcut: 'enter' });
+  listProviders.mockReset().mockResolvedValue({ items: [] });
   listModels.mockReset().mockResolvedValue({
     items: [{ id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', max_context_size: 128000 }],
   });
@@ -280,6 +283,11 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
+function ComposerTestLocation() {
+  const { pathname, search } = useLocation();
+  return <span hidden data-composer-test-location={`${pathname}${search}`} />;
+}
+
 async function renderComposer(
   props: Partial<Parameters<typeof Composer>[0]> = {},
 ): Promise<{
@@ -301,6 +309,7 @@ async function renderComposer(
           <I18nProvider>
             <MemoryRouter>
               <Composer {...DEFAULT_COMPOSER_PROPS} {...nextProps} />
+              <ComposerTestLocation />
             </MemoryRouter>
           </I18nProvider>
         </QueryClientProvider>,
@@ -924,7 +933,7 @@ describe('Composer execution control', () => {
   it('keeps the execution label accessible while collapsing it to the icon only when the toolbar is too narrow for a label', async () => {
     const { container } = await renderComposer({ ...PROFILE_SELECT_PROPS, model: 'fixture/kiki-pro' });
     const trigger = await waitForTrigger(container);
-    expect(trigger.hasAttribute('data-model-picker')).toBe(true);
+    expect(Object.hasOwn(trigger.dataset, "modelPicker")).toBe(true);
     const label = trigger.querySelector<HTMLElement>(':scope > span.truncate');
     expect(label?.textContent).toContain('kiki-pro');
     expect(label?.className).toContain('@max-[16rem]/toolbar:sr-only');
@@ -964,7 +973,7 @@ describe('Composer execution control', () => {
     // is, with no Kiki profile invented for it.
     const bareRows = [...container.querySelectorAll<HTMLElement>('[data-execution-bare]')];
     expect(bareRows.length).toBeGreaterThan(0);
-    const bareRow = bareRows.find((row) => row.getAttribute('data-execution-bare') === 'claude-acp');
+    const bareRow = bareRows.find((row) => row.dataset.executionBare === 'claude-acp');
     expect(bareRow?.textContent).toContain('Claude Code');
     expect(bareRow?.textContent).not.toContain('Run this engine as it is');
     await click(bareRow!);
@@ -996,7 +1005,7 @@ describe('Composer execution control', () => {
     // The chip is the persona branch; the engine choice is behind it.
     await click(await waitForProfileTrigger(container));
     const bare = [...container.querySelectorAll<HTMLElement>('[data-execution-bare]')]
-      .find((row) => row.getAttribute('data-execution-bare') === 'claude-acp');
+      .find((row) => row.dataset.executionBare === 'claude-acp');
     await click(bare!);
     const apply = container.querySelector<HTMLButtonElement>('[data-execution-apply]');
     if (apply) await click(apply);
@@ -1253,8 +1262,8 @@ describe('Composer execution control', () => {
     // The late-arriving profile is the selected row, and it lands on its own
     // engine rather than the first one listed.
     const selected = rendered.container.querySelector('[role="option"][aria-selected="true"]');
-    expect(selected?.getAttribute('data-execution-profile')).toBe('workspace-main');
-    expect(selected?.closest('[data-execution-engine]')?.getAttribute('data-execution-engine')).toBe('native');
+    expect(selected.dataset.executionProfile).toBe('workspace-main');
+    expect(selected?.closest('[data-execution-engine]').dataset.executionEngine).toBe('native');
   });
 
   it('refreshes the workspace profile catalog in the background when opening the selector', async () => {
@@ -1691,12 +1700,12 @@ describe('Composer profile file', () => {
     });
     const trigger = await waitForProfileTrigger(container);
     expect(trigger.textContent).toContain('research.md');
-    expect(trigger.getAttribute('data-execution-profile-file')).toBe('/work/profiles/research.md');
+    expect(trigger.dataset.executionProfileFile).toBe('/work/profiles/research.md');
 
     await click(trigger);
     await settle();
     const row = container.querySelector('[data-execution-file-row]');
-    expect(row?.getAttribute('data-execution-file-row')).toBe('/work/profiles/research.md');
+    expect(row.dataset.executionFileRow).toBe('/work/profiles/research.md');
     // The declared name replaces the file name once the host has answered.
     expect(row?.textContent).toContain('research-writer');
     expect(row?.textContent).toContain('/work/profiles/research.md');
@@ -1957,8 +1966,8 @@ describe('Composer goal mode', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(container.querySelector('[data-goal-objective]')).not.toBeNull();
     expect(container.querySelector('[data-goal-armed]')).toBeNull();
-    expect(container.querySelector('[data-composer-card]')?.getAttribute('data-run-mode')).toBe('goal');
-    expect(container.querySelector('[data-run-mode-chip]')?.getAttribute('data-run-mode-chip')).toBe('goal');
+    expect(container.querySelector('[data-composer-card]').dataset.runMode).toBe('goal');
+    expect(container.querySelector('[data-run-mode-chip]').dataset.runModeChip).toBe('goal');
   });
 
   it('arms goal from the Mode panel, flags the next message, and disarms from the RunModeChip', async () => {
@@ -1974,8 +1983,8 @@ describe('Composer goal mode', () => {
     // The parent owns the flag; rerender with the armed state it would set.
     await rerender({ onSend, onChangeGoalMode, goalMode: true, value: 'fix the flaky suite' });
     expect(container.querySelector('[data-goal-armed]')).toBeNull();
-    expect(container.querySelector('[data-composer-card]')?.getAttribute('data-run-mode')).toBe('goal');
-    expect(container.querySelector('[data-run-mode-chip]')?.getAttribute('data-run-mode-chip')).toBe('goal');
+    expect(container.querySelector('[data-composer-card]').dataset.runMode).toBe('goal');
+    expect(container.querySelector('[data-run-mode-chip]').dataset.runModeChip).toBe('goal');
     const textarea = composerInput(container);
     await act(async () => {
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -2172,11 +2181,11 @@ describe('Composer model chip', () => {
     });
     for (let index = 0; index < 5; index += 1) await settle();
     const trigger = container.querySelector<HTMLButtonElement>('#composer-model-select')!;
-    expect(trigger.hasAttribute('data-model-picker')).toBe(true);
+    expect(Object.hasOwn(trigger.dataset, "modelPicker")).toBe(true);
     expect(trigger.textContent).toContain('Kiki Pro');
     expect(trigger.querySelector('[data-effort-label]')?.textContent).toBe('High');
     // The gauge draws the depth: high is the top of two levels, all bars lit.
-    expect(trigger.querySelector('[data-effort-gauge]')?.getAttribute('data-effort-gauge')).toBe('3');
+    expect(trigger.querySelector('[data-effort-gauge]').dataset.effortGauge).toBe('3');
     const label = trigger.querySelector('span.truncate')!;
     expect(label.className).toContain('truncate');
     expect(label.textContent).not.toContain('high');
@@ -2189,10 +2198,10 @@ describe('Composer model chip', () => {
     const { container } = await renderComposer({ model: 'fixture/kiki-pro', efforts, effort: 'high', onChangeEffort });
     for (let index = 0; index < 5; index += 1) await settle();
     const trigger = container.querySelector<HTMLButtonElement>('#composer-model-select')!;
-    expect(trigger.querySelector('[data-effort-gauge]')?.getAttribute('data-effort-gauge')).toBe('2');
+    expect(trigger.querySelector('[data-effort-gauge]').dataset.effortGauge).toBe('2');
     expect(trigger.querySelector('[data-effort-label]')?.textContent).toBe('High');
     await click(trigger);
-    expect([...container.querySelectorAll('[data-effort]')].map((node) => node.getAttribute('data-effort')))
+    expect([...container.querySelectorAll('[data-effort]')].map((node) => node.dataset.effort))
       .toEqual(['', 'off', 'low', 'medium', 'high', 'xhigh', 'max']);
     expect(container.querySelector('[data-effort="high"]')?.getAttribute('aria-checked')).toBe('true');
     expect(onChangeEffort).not.toHaveBeenCalled();
@@ -2206,7 +2215,7 @@ describe('Composer model chip', () => {
     const efforts = Object.freeze(['high', 'Vendor-ULTRA', 'low', 'Vendor-Fast', 'max']);
     const { container } = await renderComposer({ model: 'fixture/kiki-pro', efforts, effort: 'Vendor-ULTRA' });
     await click(container.querySelector('#composer-model-select')!);
-    expect([...container.querySelectorAll('[data-effort]')].map((node) => node.getAttribute('data-effort')))
+    expect([...container.querySelectorAll('[data-effort]')].map((node) => node.dataset.effort))
       .toEqual(['', 'off', 'low', 'Vendor-ULTRA', 'high', 'Vendor-Fast', 'max']);
     expect(container.querySelector('[data-effort="Vendor-ULTRA"]')?.getAttribute('aria-checked')).toBe('true');
     expect(container.querySelector('[data-effort="Vendor-ULTRA"]')?.textContent).toContain('Vendor-ULTRA');
@@ -3833,6 +3842,92 @@ describe('Composer skill preview card', () => {
 });
 
 describe('Composer restored selection diagnostics', () => {
+  it.each([false, true])('hides disabled catalog rows and retains current and bound models (execution picker: %s)', async (executionPicker) => {
+    const model = (id: string, provider_id: string, enabled?: boolean) => ({ id, provider_id, remote_id: id, max_context_size: 10000, support_efforts: ['low', 'high'], enabled });
+    listProviders.mockResolvedValue({ items: [{ id: 'backup', enabled: false }] });
+    listModels.mockResolvedValue({ items: [
+      model('current', 'primary', false), model('bound', 'backup'), model('hidden-model', 'primary', false),
+      model('hidden-provider', 'backup'), model('legacy-enabled', 'primary'),
+    ] });
+    const onChangeEffort = vi.fn();
+    const onChangeModel = vi.fn();
+    const { container, queryClient } = await renderComposer({
+      efforts: ['low', 'high'], onChangeEffort, onChangeModel,
+      sessionId: 'bound-session', model: 'current', defaultModel: 'bound', serverDefaultModel: undefined,
+      ...(executionPicker ? { execution: { executor: 'native', profile: undefined, overrides: undefined }, onChangeExecution: vi.fn() } : {}),
+    });
+    const row = (id: string) => container.querySelector(`[data-option-value="${id}"]`);
+    await click(container.querySelector(executionPicker ? '#composer-execution-select' : '#composer-model-select')!);
+    expect(row('hidden-model')).toBeNull();
+    expect(row('hidden-provider')).toBeNull();
+    expect(row('legacy-enabled')).not.toBeNull();
+    for (const id of ['current', 'bound']) {
+      expect(row(id)?.textContent).toContain('Disabled');
+      expect(row(id)?.getAttribute('aria-disabled')).toBe('true');
+    }
+    await act(async () => { queryClient.setQueryData(['models'], { items: [model('current', 'primary', false), model('bound', 'backup')] }); });
+    await settle();
+    expect(row('legacy-enabled')).toBeNull();
+    const panel = document.querySelector('[data-select-panel]');
+    expect(panel?.textContent).toContain('No enabled models');
+    expect(panel?.textContent).toContain('Enable models in Settings');
+    if (!executionPicker) {
+      await click(panel!.querySelector('[data-effort="high"]')!);
+      expect(onChangeEffort).toHaveBeenCalledWith('high');
+      expect(onChangeModel).not.toHaveBeenCalled();
+      await click(panel!.querySelector('[data-model-configure]')!);
+      expect(container.querySelector<HTMLElement>('[data-composer-test-location]')?.dataset.composerTestLocation).toBe('/settings/ai?tab=providers');
+    } else {
+      expect(panel?.querySelector('a[href="/settings/ai?tab=providers"]')).not.toBeNull();
+    }
+  });
+
+  it.each([false, true])('does not release new model rows before provider availability is known (execution picker: %s)', async (executionPicker) => {
+    let rejectProviders!: (reason: Error) => void;
+    listProviders.mockReturnValue(new Promise((_resolve, reject) => { rejectProviders = reject; }));
+    listModels.mockResolvedValue({ items: [
+      { id: 'bound', provider_id: 'primary', remote_id: 'bound', max_context_size: 10000 },
+      { id: 'backup', provider_id: 'backup', remote_id: 'backup', max_context_size: 10000 },
+      { id: 'ready', provider_id: 'primary', remote_id: 'ready', max_context_size: 10000 },
+    ] });
+    const onSend = vi.fn();
+    const { container, queryClient } = await renderComposer({
+      model: 'bound', value: 'still send', onSend,
+      ...(executionPicker ? { execution: NATIVE_AGENT, onChangeExecution: vi.fn() } : {}),
+    });
+    await click(container.querySelector(executionPicker ? '#composer-execution-select' : '#composer-model-select')!);
+    const row = (id: string) => container.querySelector(`[data-option-value="${id}"]`);
+    expect(row('ready')).toBeNull();
+    expect(row('bound')?.getAttribute('aria-disabled')).toBe('true');
+    expect(sendBtn(container).disabled).toBe(false);
+    await act(async () => { rejectProviders(new Error('provider lookup failed')); });
+    await settleMany(3);
+    expect(row('backup')).toBeNull();
+    expect(row('ready')).toBeNull();
+    await act(async () => { queryClient.setQueryData(['providers'], { items: [{ id: 'backup', enabled: false }, { id: 'primary' }] }); });
+    await settle();
+    expect(row('backup')).toBeNull();
+    expect(row('ready')).not.toBeNull();
+  });
+
+  it('keeps the disabled default from a file profile visible by name', async () => {
+    previewAgentProfileFile.mockResolvedValue({ profile: { ...FILE_PROFILE, pinned_model_alias: 'file-model' } });
+    listModels.mockResolvedValue({ items: [
+      { id: 'file-model', display_name: 'Research Model', provider_id: 'backup', remote_id: 'file-model', max_context_size: 10000 },
+    ] });
+    listProviders.mockResolvedValue({ items: [{ id: 'backup', enabled: false }] });
+    const { container } = await renderComposer({ execution: { ...NATIVE_AGENT, profile: undefined, profile_file: FILE_PROFILE.source_file }, onChangeExecution: vi.fn() });
+    await settleMany();
+    await click(container.querySelector('#composer-execution-select')!);
+    const current = container.querySelector('[data-option-value="file-model"]');
+    expect(current?.textContent).toContain('Research Model');
+    expect(current?.textContent).toContain('Disabled');
+    expect(current?.getAttribute('aria-disabled')).toBe('true');
+    const inherit = container.querySelector('[data-execution-model-default]');
+    expect(inherit?.textContent).toContain('Research Model');
+    expect(inherit?.textContent).toContain('Disabled');
+  });
+
   it('keeps the model selector and provider setup reachable with an empty catalog while preserving the draft', async () => {
     listModels.mockResolvedValue({ items: [] });
     const onChange = vi.fn();
@@ -3988,7 +4083,7 @@ describe('Composer restored selection diagnostics', () => {
       sendValue: 'continue',
     },
   ])('external engine model control when $label', async ({ payload, overrides, expectedText, expectedTitle, sendValue }) => {
-    getExecutorModels.mockResolvedValue(payload);
+    getExecutorModels.mockImplementation(async () => ({ ...payload, observed_at: Date.now() }));
     const onChangeExecution = vi.fn();
     const onSend = vi.fn();
     const { container } = await renderComposer({
@@ -4307,7 +4402,7 @@ describe('Composer restored selection diagnostics', () => {
     await pressKey(input, { key: 'Enter' });
     expect(onSend).not.toHaveBeenCalled();
     await click(container.querySelector('#composer-model-select')!);
-    const valid = [...container.querySelectorAll('[role="option"]')].find((node) => node.getAttribute('data-option-value') === 'fixture/kiki-pro')!;
+    const valid = [...container.querySelectorAll('[role="option"]')].find((node) => node.dataset.optionValue === 'fixture/kiki-pro')!;
     await click(valid);
     expect(onChangeModel).toHaveBeenCalledWith('fixture/kiki-pro');
   });
@@ -4322,7 +4417,7 @@ describe('Composer restored selection diagnostics', () => {
     // The sentence is the recovery: one tap opens the chip's own catalog menu.
     await click(sentence);
     expect(container.querySelector('#composer-model-select')?.getAttribute('aria-expanded')).toBe('true');
-    const valid = [...container.querySelectorAll('[role="option"]')].find((node) => node.getAttribute('data-option-value') === 'fixture/kiki-pro')!;
+    const valid = [...container.querySelectorAll('[role="option"]')].find((node) => node.dataset.optionValue === 'fixture/kiki-pro')!;
     await click(valid);
     expect(onChangeModel).toHaveBeenCalledWith('fixture/kiki-pro');
   });
@@ -5732,7 +5827,7 @@ describe('Composer 10,000-model & 1,000+ skill virtualization scale', () => {
     });
     const matched = panel.querySelectorAll('[role="option"]');
     expect(matched).toHaveLength(1);
-    expect(matched[0]?.getAttribute('data-option-value')).toBe('bulk/model-9999');
+    expect(matched[0].dataset.optionValue).toBe('bulk/model-9999');
     await act(async () => {
       search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     });

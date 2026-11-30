@@ -39,7 +39,7 @@ const detail = useDetailParam('agent');              // ?agent=<key>
 - All three go through the guarded navigator. The editor only reports dirtiness (`useDirtyReporter` or `SettingsDraftFooter`); never add a confirm of your own for switch/close.
 - Focus moves to `[data-detail-heading]` on open and back to `[data-detail-trigger=key]` on close.
 - The full list stays mounted (hidden) while a detail is open. md+ shows the rail; below md the detail is one pane and needs a visible Back (`DetailBack`, `md:hidden`) in its header. md+ gets a close `×`.
-- The settings page widens its column while `[data-detail-split=open]` is inside it (720 → 1180px). Nothing to do per page.
+- The settings content column follows `--kiki-chat-content-width` (760 / 960 / 1280 px, with a 720 px minimum cap). While `[data-detail-split=open]` is inside it, the cap is the greater of 1180 px and the current conversation width.
 - The pane is a size container (`@container`). Lay the editor out with `@3xl:` / `@xl:` variants, not viewport `lg:`: the rail already takes ~15rem, so viewport breakpoints over-promise width.
 - Sticky tab strips and save bars inside a detail stick to the settings scroll column's edge, not its padding: `top-[calc(-1*var(--settings-scroll-pt,0px))]` / `bottom-[calc(-1*var(--settings-scroll-pb,0px))]`, with `bg-canvas`. Plain `bottom-0` floats the bar 64px above the bottom over the fields.
 - A `?key=` naming nothing (deleted, typo) closes back to the list once the list has loaded.

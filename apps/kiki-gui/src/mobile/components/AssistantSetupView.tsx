@@ -8,6 +8,7 @@ import { ActionSheet } from '../../components/overlays/ActionSheet';
 import { PersonaAvatar, personaAvatarOf } from '../../components/persona/PersonaAvatar';
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
+import { loadMobileModelPicker } from '../modelPickerCatalog';
 import { pushToast } from '../../lib/toasts';
 import type { MobileAssistantBinding } from '../mobileAssistantStore';
 
@@ -79,7 +80,7 @@ export function AssistantSetupView({
     queryKey: ['mobile-models', targetKey, client?.baseUrl],
     enabled: client !== undefined && (modelSheetOpen || showDefaultSetup),
     staleTime: 60_000,
-    queryFn: async () => (await client!.listModels()).items.filter((model) => model.enabled !== false),
+    queryFn: () => loadMobileModelPicker(client!),
   });
 
   // A different computer brings its own personas and models.
@@ -362,7 +363,7 @@ export function AssistantSetupView({
           {modelsQuery.isLoading ? (
             <p className="px-4 py-3 text-[13px] text-ink-faint">{t('mobile.chat.modelLoading')}</p>
           ) : (
-            (modelsQuery.data ?? []).map((model) => (
+            (modelsQuery.data ?? []).filter((model) => model.enabled !== false).map((model) => (
               <button
                 key={model.id}
                 type="button"

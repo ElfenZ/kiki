@@ -11,6 +11,7 @@ import { useI18n } from '../../i18n';
 import { usePhoneMode } from '../../lib/layoutHooks';
 import { useConnection } from '../../state/connection';
 import { FeedbackLine, SavedTick, type Feedback } from '../controls';
+import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
 import { DisclosureChevron, Icon } from '../icons';
 import { CapabilityMarks } from '../ProviderFields';
 import { SECONDARY_BUTTON } from '../ui';
@@ -282,6 +283,7 @@ export function PluginProviderRow({
         </span>
         {phone ? null : statusBadge}
         {phone ? null : actionLink}
+        <PickerAvailabilityToggle kind="provider" item={provider} readOnly />
         <DisclosureChevron open={open} className="shrink-0 text-ink-faint" />
       </summary>
       <div className="space-y-3 px-3 pb-4 pt-1 sm:pl-[3.25rem]">

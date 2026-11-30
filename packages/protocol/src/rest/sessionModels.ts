@@ -4,6 +4,7 @@ export const sessionModelEntrySchema = /* @__PURE__ */ z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   provider_id: z.string().min(1).optional(),
+  enabled: z.boolean().optional(),
   capabilities: z.array(z.string()),
   supports_thinking: z.boolean(),
   thinking_efforts: z.array(z.string()),

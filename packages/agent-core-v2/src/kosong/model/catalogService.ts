@@ -207,14 +207,14 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
     this._register(this.providers.onDidChangeDefaultProvider(() => { this.notifyConfigChanged(); }));
     this._register(this.providers.onDidChangeTransportDefaults(() => this.notifyConfigChanged()));
     const bindPluginDirectory = () => {
-      this.pluginSubscription?.dispose();
+      void this.pluginSubscription?.dispose();
       this.pluginSubscription = this.pluginLlm?.current?.onDidChange(() => this.notifyConfigChanged());
       this.notifyConfigChanged();
     };
     if (this.pluginLlm !== undefined) {
       bindPluginDirectory();
       this._register(this.pluginLlm.onDidChange(bindPluginDirectory));
-      this._register({ dispose: () => { this.pluginSubscription?.dispose(); this.pluginSubscription = undefined; } });
+      this._register({ dispose: () => { void this.pluginSubscription?.dispose(); this.pluginSubscription = undefined; } });
     }
   }
 
@@ -554,7 +554,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
       resolveCapability = (name) => this.protocolRegistry.resolveCapability(protocol, name, effectiveProviderType);
     } else {
       const capTraits = identity.traits.filter(({ trait }) => trait.capability !== undefined);
-      const baseCap = base.capability;
+      const baseCap = base.capability?.bind(base);
       if (capTraits.length === 0) {
         resolveCapability = baseCap === undefined
           ? () => UNKNOWN_CAPABILITY
@@ -835,6 +835,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
 
     const item: ModelCatalogItem = {
       id,
+      enabled: record.pickerEnabled,
       protocol: record.protocol,
       effective_protocol: protocol,
       protocol_source: protocolSource,
@@ -1023,6 +1024,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
     const recipe = rawRecipe === undefined || rawRecipe === '' || rawRecipe === 'off' ? undefined : rawRecipe;
     return {
       id: descriptor.id,
+      enabled: overrideRecord?.pickerEnabled,
       effective_protocol: 'plugin',
       protocol_source: 'plugin',
       endpoint_source: 'none',

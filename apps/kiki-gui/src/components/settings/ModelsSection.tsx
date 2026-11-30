@@ -43,10 +43,10 @@ import { FeedbackLine, Hint, InlineError, SaveStatus, SavedTick, Toggle, type Fe
 import { useDirtyReporter } from '../dirtyGuard';
 import {
   AdvancedDisclosure,
-  CapabilityMarks,
   ContextStepper,
   ImagePolicyEditor,
   SavedGenerationParametersEditor,
+  CapabilityMarks,
   type StoredModelListControls,
 } from '../ProviderFields';
 import { GlobalCompactionCard, ModelContextFields, CompactPointTrack, useModelCompactionTrack } from './ContextWindowSettings';
@@ -110,6 +110,7 @@ import {
   type UsagePosition,
 } from './mainUsagePolicyDraft';
 import { useSavedTick } from './useSavedTick';
+import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
 import { QuestionGuardFields, rangeTextFor } from './QuestionGuardFields';
 import {
   EMPTY_GUARD_DRAFT,
@@ -1320,7 +1321,7 @@ function ModelRow({
       data-default={isDefault ? 'true' : undefined}
       data-open={open ? '' : undefined}
       style={{ minHeight: LIST_ROW_HEIGHT[density] }}
-      className={`flex h-full items-center gap-1 pr-2 pl-1 transition-colors ${open ? 'bg-paper shadow-[inset_0_0_0_1px_var(--color-hairline-strong)]' : 'hover:bg-ink/[0.02]'}`}
+      className={`flex items-center gap-1 pr-1 transition-colors ${open ? 'bg-paper shadow-[inset_0_0_0_1px_var(--color-hairline-strong)]' : 'hover:bg-ink/[0.02]'}`}
     >
       <button
         type="button"
@@ -1345,8 +1346,8 @@ function ModelRow({
         className="flex min-h-8 min-w-0 flex-1 items-center gap-3 self-stretch rounded-md pr-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-selected-ink/40"
       >
         <span className={`min-w-0 flex-1 ${compact ? 'flex items-baseline gap-2' : ''}`}>
-          <span className={`flex min-w-0 items-center gap-2 ${compact ? 'shrink' : ''}`}>
-            <span className="truncate text-[13px] font-medium text-ink">{item.display_name ?? item.id}</span>
+          <span className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 ${compact ? 'shrink' : ''}`}>
+            <span className="min-w-0 [overflow-wrap:anywhere] text-[13px] font-medium text-ink">{item.display_name ?? item.id}</span>
             {isDefault ? (
               <span
                 data-default-badge
@@ -1366,9 +1367,10 @@ function ModelRow({
             ) : null}
           </span>
         </span>
-        <span className="hidden sm:inline-flex"><CapabilityMarks capabilities={item.capabilities} /></span>
+        <span className="hidden @min-[52rem]/provider-models:inline-flex"><CapabilityMarks capabilities={item.capabilities} /></span>
         <Icon name="chevron" size={12} className="shrink-0 text-ink-faint" />
       </button>
+      <PickerAvailabilityToggle kind="model" item={item} />
     </div>
   );
 }
@@ -2134,7 +2136,7 @@ function ModelCatalogRowEditor({
             if (event.key === 'ArrowRight') { event.preventDefault(); focusTab(tabs[(index + 1) % tabs.length]!.id); }
             if (event.key === 'ArrowLeft') { event.preventDefault(); focusTab(tabs[(index - 1 + tabs.length) % tabs.length]!.id); }
             if (event.key === 'Home') { event.preventDefault(); focusTab(tabs[0]!.id); }
-            if (event.key === 'End') { event.preventDefault(); focusTab(tabs[tabs.length - 1]!.id); }
+            if (event.key === 'End') { event.preventDefault(); focusTab(tabs.at(-1)!.id); }
           }}>
           {tabs.map((tab) => {
             const selected = activeEditorTab === tab.id;

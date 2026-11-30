@@ -43,6 +43,7 @@ export type ProviderDecisionConfig = Partial<Record<DecisionProtocol, ProviderDe
 export interface ProviderConfig {
   modelSource?: ModelSource;
   enabled?: boolean;
+  pickerEnabled?: boolean;
 
   baseUrl?: string;
   decisionEndpoint?: string;

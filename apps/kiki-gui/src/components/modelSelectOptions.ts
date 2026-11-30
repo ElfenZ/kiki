@@ -59,8 +59,11 @@ interface CachedCatalogOptionsEntry {
   readonly t: Translate;
   readonly groupLabel: (providerId: string) => string;
   readonly currentId: string | undefined;
+  readonly availability: CatalogModelAvailability | undefined;
   readonly options: readonly SearchableSelectOption[];
 }
+
+type CatalogModelAvailability = (model: ModelCatalogItem) => 'enabled' | 'retained' | 'unknown' | 'hidden';
 
 const catalogOptionsCache = new WeakMap<readonly ModelCatalogItem[], CachedCatalogOptionsEntry[]>();
 
@@ -74,40 +77,46 @@ export function buildCatalogModelOptions(
   {
     groupLabel = identityGroupLabel,
     currentId,
+    availability,
   }: {
     /** Provider display label for group headers; defaults to the provider id. */
     readonly groupLabel?: (providerId: string) => string;
     /** Marks the row the session is already using. */
     readonly currentId?: string;
+    readonly availability?: CatalogModelAvailability;
   } = {},
 ): SearchableSelectOption[] {
   const bucket = catalogOptionsCache.get(models);
   const hit = bucket?.find(
-    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId,
+    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId && entry.availability === availability,
   );
   if (hit !== undefined) {
     return [...hit.options];
   }
 
-  const built = models.map((item) => {
+  const built = models.flatMap((item): SearchableSelectOption[] => {
+    const state = availability?.(item);
+    if (state === 'hidden') return [];
     const label = item.display_name ?? item.id;
-    return {
+    return [{
       value: item.id,
+      disabled: state === 'retained' || state === 'unknown' ? true : undefined,
       label,
       hint: modelIdHint(item, label),
-      group: groupLabel(item.provider_id),
+      group: state === 'retained' || state === 'unknown' ? undefined : groupLabel(item.provider_id),
       badges: [
         ...(item.id === currentId ? [{ label: t('composer.modelCurrentBadge'), accent: true }] : []),
+        ...(state === 'retained' ? [{ label: t('composer.modelDisabled'), tone: 'caution' as const }] : []),
         ...modelFactBadges(item, t),
       ],
       keywords: `${item.id} ${item.remote_id} ${item.provider_id}`,
       title: modelTooltip(item),
-    };
+    }];
   });
 
   if (models.length > 0) {
     const nextBucket = bucket === undefined ? [] : bucket.slice(-3);
-    nextBucket.push({ t, groupLabel, currentId, options: built });
+    nextBucket.push({ t, groupLabel, currentId, availability, options: built });
     catalogOptionsCache.set(models, nextBucket);
   }
   return [...built];
@@ -145,24 +154,28 @@ function resolveProviderGroupLabel(
   return fn;
 }
 
+export function useModelPickerCatalog() {
+  const { client } = useConnection();
+  const providers = useQuery({
+    queryKey: ['providers'],
+    queryFn: () => client.listProviders(),
+    staleTime: 60_000,
+    enabled: typeof client.listProviders === 'function',
+  }).data?.items;
+  const methods = useQuery({
+    queryKey: OAUTH_METHODS_QUERY_KEY,
+    queryFn: () => client.listOAuthMethods(),
+    staleTime: 60_000,
+    enabled: typeof client.listOAuthMethods === 'function',
+  }).data;
+  return { providers, groupLabel: resolveProviderGroupLabel(providers, methods) };
+}
+
 /**
  * Provider id → display label for model group headers: an account sign-in
  * label, else the vendor its base URL points at, else the id. A vendor label
  * two providers would share falls back to the ids so groups stay distinct.
  */
 export function useProviderGroupLabel(): (providerId: string) => string {
-  const { client } = useConnection();
-  const providersQuery = useQuery({
-    queryKey: ['providers'],
-    queryFn: () => client.listProviders(),
-    staleTime: 60_000,
-    enabled: typeof client.listProviders === 'function',
-  });
-  const methodsQuery = useQuery({
-    queryKey: OAUTH_METHODS_QUERY_KEY,
-    queryFn: () => client.listOAuthMethods(),
-    staleTime: 60_000,
-    enabled: typeof client.listOAuthMethods === 'function',
-  });
-  return resolveProviderGroupLabel(providersQuery.data?.items, methodsQuery.data);
+  return useModelPickerCatalog().groupLabel;
 }

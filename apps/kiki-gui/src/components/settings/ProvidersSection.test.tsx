@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../../i18n';
+import { clearToasts, getToasts } from '../../lib/toasts';
 import { AiSection } from './AiSection';
 import { DefaultModelBar } from './DefaultModelBar';
 import { ProvidersSection } from './ProvidersSection';
@@ -65,6 +66,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  clearToasts();
   resetListPrefsCache();
   listDiscoveredModels.mockReset().mockResolvedValue({ items: [] });
   listCatalogProviders.mockReset().mockResolvedValue({ items: [] });
@@ -206,7 +208,7 @@ const SEARCHABLE_FILLERS = Array.from({ length: 6 }, (_, index) => ({
 
 function connectionRows(container: ParentNode): string[] {
   return [...container.querySelectorAll('[data-providers-zone="connections"] [data-connection-row]')]
-    .map((row) => row.getAttribute('data-connection-row') ?? '');
+    .map((row) => row.dataset.connectionRow ?? '');
 }
 
 async function typeSearch(container: HTMLElement, value: string) {
@@ -220,6 +222,24 @@ async function typeSearch(container: HTMLElement, value: string) {
 }
 
 describe('Models status card, attention, and tabs', () => {
+  it.each(['reject', 'missing echo'])('rolls back a provider picker switch when saving yields %s', async (outcome) => {
+    let finish!: () => void;
+    updateProvider.mockReturnValue(new Promise((resolve, reject) => {
+      finish = () => {
+        if (outcome === 'reject') reject(new Error('write rejected'));
+        else resolve({ id: 'openai-api', revision: 'older-server' });
+      };
+    }));
+    const container = await render();
+    const toggle = container.querySelector<HTMLButtonElement>('[data-provider-picker-toggle="openai-api"]')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { toggle.click(); });
+    await act(async () => { await vi.waitFor(() => { expect(toggle.getAttribute('aria-checked')).toBe('false'); }); });
+    expect(updateProvider).toHaveBeenCalledWith('openai-api', { enabled: false });
+    await act(async () => { finish(); });
+    await act(async () => { await vi.waitFor(() => { expect(toggle.getAttribute('aria-checked')).toBe('true'); }); });
+    expect(getToasts().some((toast) => toast.tone === 'error' && toast.text.includes('Could not save picker visibility'))).toBe(true);
+  });
   it('shows the status card first with default model and attention count, and all three tabs on AiSection', async () => {
     listProviders.mockResolvedValue({ items: [API_PROVIDER, MISSING_KEY_PROVIDER] });
     const container = await render(<AiSection />);
@@ -344,7 +364,7 @@ describe('ProvidersSection unified connections list and folds', () => {
     listOAuthMethods.mockResolvedValue([CONFIGURED_ACCOUNT, FRESH_ACCOUNT]);
     const container = await render();
 
-    const zones = [...container.querySelectorAll('[data-providers-zone]')].map((z) => z.getAttribute('data-providers-zone'));
+    const zones = [...container.querySelectorAll('[data-providers-zone]')].map((z) => z.dataset.providersZone);
     expect(zones).toEqual(['connections', 'harnesses']);
     expect(container.querySelector('[data-decision-fold]')).toBeNull();
     expect(container.querySelector('#st-card-auth')).toBeNull();

@@ -73,6 +73,7 @@ import { useConnection } from '../state/connection';
 import { ChipSelect } from './ChipSelect';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FeedbackLine, Hint, type Feedback } from './controls';
+import { PickerAvailabilityToggle } from './settings/PickerAvailabilityToggle';
 import { useDirtyReporter } from './dirtyGuard';
 import { RequestIdentityLayerEditor } from './RequestIdentityLayerEditor';
 import { LIST_ROW_HEIGHT, type ListDensity } from './settings/list';
@@ -685,7 +686,7 @@ function ModelDraftRow({
           className="order-first flex min-w-0 flex-1 items-center gap-2 text-left"
         >
           {/* Name in the reading font; the wire id stays mono but quiet. */}
-          <span className={`truncate text-[13px] ${model.remoteId === '' ? 'text-ink-faint' : 'font-medium text-ink'}`}>
+          <span className={`min-w-0 [overflow-wrap:anywhere] text-[13px] ${model.remoteId === '' ? 'text-ink-faint' : 'font-medium text-ink'}`}>
             {model.remoteId === '' ? 'model-id' : model.displayName || model.remoteId}
           </span>
           {model.remoteId !== '' ? (() => {
@@ -694,15 +695,15 @@ function ModelDraftRow({
               ...(model.id !== '' && model.id !== model.remoteId ? [model.id] : []),
             ];
             return ids.length > 0 ? (
-              <span className="hidden min-w-0 shrink truncate font-mono text-[11px] text-ink-faint sm:inline">
+              <span className="hidden min-w-0 shrink truncate font-mono text-[11px] text-ink-faint @min-[52rem]/provider-models:inline">
                 {ids.join(' · ')}
               </span>
             ) : null;
           })() : null}
-          <span className="shrink-0 text-[11px] tabular-nums text-ink-faint">{formatTokens(model.maxContextSize)}</span>
-          <span className="hidden sm:inline-flex"><CapabilityMarks capabilities={model.capabilities} /></span>
+          <span className="hidden shrink-0 @min-[45rem]/provider-models:inline text-[11px] tabular-nums text-ink-faint">{formatTokens(model.maxContextSize)}</span>
+          <span className="hidden @min-[52rem]/provider-models:inline-flex"><CapabilityMarks capabilities={model.capabilities} /></span>
           {requestIdentitySummary !== 'inherit' ? (
-            <span className="hidden shrink-0 text-[11px] text-ink-faint sm:inline">
+            <span className="hidden shrink-0 text-[11px] text-ink-faint @min-[52rem]/provider-models:inline">
               {t(`st.providers.requestIdentityBadge.${requestIdentitySummary}`)}
             </span>
           ) : null}
@@ -1334,7 +1335,7 @@ export function ProviderFields({
         </button>
         <div className="min-w-0 flex-1"><FeedbackLine feedback={probeFeedback} /></div>
       </div>
-      <div className="space-y-2">
+      <div className="@container/provider-models min-w-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <p className={FORM_LABEL}>
             {t('st.providers.models')}
@@ -1359,7 +1360,7 @@ export function ProviderFields({
             />
           </div>
         ) : null}
-        <div data-provider-model-manager className="grid items-start gap-3 sm:grid-cols-2">
+        <div data-provider-model-manager className="grid min-w-0 grid-cols-1 items-start gap-3 @min-[38rem]/provider-models:grid-cols-2">
           <section className="min-w-0 rounded-lg border border-hairline p-2">
             <h4 className={FORM_LABEL}>{t('modelPicker.candidates')}</h4>
             <input type="search" className={`${INPUT} my-2`} aria-label={t('modelPicker.candidates')} placeholder={t('select.search')} value={candidateQuery} onChange={(event) => { setCandidateQuery(event.target.value); }} />
@@ -1712,6 +1713,7 @@ export function ProviderEditor({
       <div data-connection-row={provider.id} className="space-y-2 rounded-xl border border-hairline bg-paper p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] font-semibold text-ink">{accountLabel ?? provider.id}</p>
+          <PickerAvailabilityToggle kind="provider" item={provider} disabled={saving} />
           <button
             type="button"
             data-provider-remove={provider.id}
@@ -1966,6 +1968,7 @@ export function ProviderEditor({
         </span>
         {dirty ? <span className="shrink-0 text-[11px] font-medium text-amber-ink">{t('st.dirty.badge')}</span> : null}
         {phone ? null : statusBadge}
+        <PickerAvailabilityToggle kind="provider" item={provider} disabled={saving || dirty} />
         <DisclosureChevron open={false} className="text-ink-faint transition-transform group-open/provider:rotate-90" />
       </summary>
       {shouldMountBody ? (

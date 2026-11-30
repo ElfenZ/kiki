@@ -86,6 +86,8 @@ A reading timeout only bounds waiting; it never limits how much can be read. A c
 
 **Settings → Models & agents → Models** opens **Connections** (`/settings/ai?tab=providers`). To edit a model, expand its connection row, open its **Models** list, and click the model; the full editor opens in a side panel. **Defaults** (`/settings/ai?tab=defaults`) sets the models used for other tasks, and **Recipes** (`/settings/ai?tab=recipes`) holds the Recipe library. `/settings/ai?tab=providers&model=<model id>` opens that model's editor directly.
 
+In **Connections**, use the switches on a provider row or under **Selected models** to control the composer’s model picker. Turning off a provider hides all its models; you can also hide individual models. New models start enabled. A model already bound to or in use in the current session stays visible as **Disabled**, and the session can keep using it. Plugins control their own provider switches.
+
 When editing a connection, use **Available models** to find models and **Select visible models** to add the current search results together. In **Selected models**, mark the rows to remove or edit. **Remove selected** removes the marked rows; **Remove all** removes the entire selection. Add a removed model again before saving to restore its draft fields.
 
 Open **Edit common fields** to set a context window (the model's input budget), restrict available thinking efforts, or standardize how the request format is configured. Blank fields stay unchanged. The effort choices come from the intersection of the selected models' supported efforts, and the chosen value must preserve any set default effort. Protocol choices preserve the currently effective format for every selected model. Apply the changes to the drafts, then save. If saving stops partway, Kiki reports how many changes saved and keeps the pending edits.
@@ -239,6 +241,8 @@ The main agent of each session uses the executor's own tools through the existin
 On the same settings page, **Recent models (1–30)** changes how many models the [picker](./interface.md#input-box) shows under **Recently used**. The default is 10, saved on this device for the current space and connection.
 
 ## Appearance
+
+**Conversation width** also sets the width of the Settings content column. If there is not enough room when you expand a provider, **Available models** and **Selected models** stack vertically.
 
 In **Settings → App → Appearance → Typefaces**, change **Interface font** to change menus, buttons and titles. A skin that declares a separate heading font takes precedence for titles. **Assistant replies** controls the font for long replies separately.
 

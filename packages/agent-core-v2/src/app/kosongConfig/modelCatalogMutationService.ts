@@ -267,6 +267,7 @@ function modelEntity(
     id,
     provider_id: ref.providerId,
     provider_source: ref.source,
+    enabled: record.pickerEnabled,
     remote_id: nonEmpty(record.name) ?? nonEmpty(record.model),
     pricing_model: record.pricingModel,
     display_name: record.displayName,
@@ -399,6 +400,7 @@ function applyModelPatch(record: ModelRecord, patch: PatchModelRequest): ModelRe
   if (patch.auto_compact !== undefined && patch.auto_compact !== null) {
     assertTokenBudget('model auto_compact', patch.auto_compact);
   }
+  setOrClear('pickerEnabled', patch.enabled);
   setOrClear('pricingModel', patch.pricing_model);
   setOrClear('displayName', patch.display_name);
   setOrClear('maxContextSize', patch.max_context_size);
@@ -526,6 +528,8 @@ function validateDecisionConnection(provider: ProviderConfig): void {
 function applyProviderPatch(provider: ProviderConfig, patch: PatchProviderRequest): ProviderConfig {
   const next: ProviderConfig = { ...provider };
   if (patch.type !== undefined) next.type = patch.type;
+  if (patch.enabled === null) setCleared(next, 'pickerEnabled');
+  else if (patch.enabled !== undefined) next.pickerEnabled = patch.enabled;
   if (patch.decision_endpoint !== undefined) {
     if (patch.decision_endpoint === null) setCleared(next, 'decisionEndpoint');
     else next.decisionEndpoint = patch.decision_endpoint;
@@ -680,7 +684,7 @@ export class ModelCatalogMutationService
   private async providerEntity(id: string, provider: ProviderConfig): Promise<ProviderEntity> {
     const credential = await resolveProviderCredentialState(id, provider, this.oauth);
     return {
-      ...toProtocolProvider(id, provider, modelsOf(this.config), defaultModelOf(this.config), credential),
+      ...toProtocolProvider(id, provider, effectiveModelsOf(this.config), this.config.get<string>(DEFAULT_MODEL_SECTION), credential),
       revision: revisionOf(provider),
     };
   }
@@ -726,7 +730,7 @@ export class ModelCatalogMutationService
 
   async readProvider(id: string): Promise<ProviderEntity> {
     await this.config.ready;
-    const provider = providersOf(this.config)[id];
+    const provider = effectiveProvidersOf(this.config)[id];
     if (provider === undefined) {
       throw new Error2(ModelCatalogErrors.codes.PROVIDER_NOT_FOUND, `provider ${id} does not exist`);
     }
@@ -874,7 +878,7 @@ export class ModelCatalogMutationService
           );
         }
       }
-      const provider: ProviderConfig = { type: request.type, decisionEndpoint: request.decision_endpoint };
+      const provider: ProviderConfig = { type: request.type, decisionEndpoint: request.decision_endpoint, pickerEnabled: request.enabled };
       if (request.decision_capabilities !== undefined) {
         const decision = decisionCapabilitiesFromWire(request.decision_capabilities);
         if (decision !== undefined) provider.decision = decision;
@@ -951,8 +955,9 @@ export class ModelCatalogMutationService
     await this.config.ready;
     return this.enqueue(async () => {
       const request = parseOrThrow(patchProviderRequestSchema, patch);
-      const providers = providersOf(this.config);
-      const provider = providers[id];
+      const localProviders = this.config.inspect<ProvidersSection>(PROVIDERS_SECTION).userValue;
+      const providers = localProviders ?? {};
+      const provider = effectiveProvidersOf(this.config)[id];
       if (provider === undefined) {
         throw new Error2(ModelCatalogErrors.codes.PROVIDER_NOT_FOUND, `provider ${id} does not exist`);
       }
@@ -967,10 +972,10 @@ export class ModelCatalogMutationService
       }
       const next = applyProviderPatch(provider, request);
       validateDecisionConnection(next);
-      if (decisionProtocolForProviderType(next.type) !== undefined && Object.values(modelsOf(this.config)).some((record) => providerRefOf(record) === id))
+      if (decisionProtocolForProviderType(next.type) !== undefined && Object.values(effectiveModelsOf(this.config)).some((record) => providerRefOf(record) === id))
         throw new Error2(CONFIG_INVALID_ERROR_CODE, 'Remove chat models before changing this connection to a decision service');
       if (request.default_model !== undefined && next.defaultModel !== undefined && decisionProtocolForProviderType(next.type) === undefined) {
-        const bound = modelsOf(this.config)[next.defaultModel];
+        const bound = effectiveModelsOf(this.config)[next.defaultModel];
         if (bound === undefined || providerRefOf(bound) !== id) {
           throw new Error2(
             CONFIG_INVALID_ERROR_CODE,
@@ -978,21 +983,23 @@ export class ModelCatalogMutationService
           );
         }
       }
-      if (deepEqual(next, provider)) return this.providerEntity(id, provider);
+      const local = providers[id] ?? {};
+      const localNext = applyProviderPatch(local, request);
+      if (deepEqual(localNext, local)) return this.readProvider(id);
       if (request.base_revision !== undefined && request.base_revision !== currentRevision) {
         throw conflictError('provider', id, request.base_revision, currentRevision, {
           ...(await this.providerEntity(id, provider)),
         });
       }
       await this.writeSections(
-        { [PROVIDERS_SECTION]: { ...providers, [id]: next } },
-        { [PROVIDERS_SECTION]: providers },
-        async () =>
-          conflictError('provider', id, request.base_revision, revisionOf(providersOf(this.config)[id] ?? next), {
-            ...(await this.providerEntity(id, providersOf(this.config)[id] ?? next)),
-          }),
+        { [PROVIDERS_SECTION]: { ...providers, [id]: localNext } },
+        { [PROVIDERS_SECTION]: localProviders },
+        async () => {
+          const current = await this.readProvider(id);
+          return conflictError('provider', id, request.base_revision, current.revision, { ...current });
+        },
       );
-      return this.providerEntity(id, next);
+      return this.readProvider(id);
     });
   }
 
