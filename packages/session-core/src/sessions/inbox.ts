@@ -231,7 +231,7 @@ export function buildInboxModel(
     const rawTurns = session.usage?.turn_count;
     const turnCount = typeof rawTurns === 'number' && rawTurns > 0 ? rawTurns : undefined;
     const preview = session.last_prompt !== undefined && session.last_prompt.trim() !== ''
-      ? session.last_prompt.replace(/\s+/gu, ' ').trim()
+      ? session.last_prompt.replaceAll(/\s+/gu, ' ').trim()
       : undefined;
 
     const base = {
@@ -331,11 +331,11 @@ export function stepInboxCursor(
 ): string | undefined {
   if (items.length === 0) return undefined;
   if (currentSessionId === undefined) {
-    return delta > 0 ? items[0]?.sessionId : items[items.length - 1]?.sessionId;
+    return delta > 0 ? items[0]?.sessionId : items.at(-1)?.sessionId;
   }
   const index = items.findIndex((item) => item.sessionId === currentSessionId);
   if (index === -1) {
-    return delta > 0 ? items[0]?.sessionId : items[items.length - 1]?.sessionId;
+    return delta > 0 ? items[0]?.sessionId : items.at(-1)?.sessionId;
   }
   const nextIndex = Math.max(0, Math.min(items.length - 1, index + delta));
   return items[nextIndex]?.sessionId;
@@ -442,6 +442,12 @@ export interface UnifiedInboxOptions {
    */
   readonly pinnedViewingKey?: string;
   /**
+   * Keys that were pending in `active` and were read without being triaged.
+   * They stay in `active` until the user settles, snoozes or archives them
+   * (any triage record on the key releases the retention).
+   */
+  readonly retainedKeys?: ReadonlySet<string>;
+  /**
    * Encoded conversation key of the currently entered conversation route. Keeps
    * the currently viewed conversation (including while actively executing or
    * settled/idle) visible in `active` without duplicating it into `working` /
@@ -496,7 +502,7 @@ function compareSnoozed(left: UnifiedInboxItem, right: UnifiedInboxItem): number
 
 function normalizePreview(raw: string | undefined): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
-  return raw.replace(/\s+/gu, ' ').trim();
+  return raw.replaceAll(/\s+/gu, ' ').trim();
 }
 
 function activeSnoozeUntil(
@@ -526,6 +532,7 @@ export function buildUnifiedInbox(
   const archived: UnifiedInboxItem[] = [];
   const seenKeys = new Set<string>();
   const pinnedViewingKey = options.pinnedViewingKey;
+  const retainedKeys = options.retainedKeys;
   const activeConversationKey = options.activeConversationKey;
 
   const routeItem = (item: UnifiedInboxItem): void => {
@@ -552,6 +559,8 @@ export function buildUnifiedInbox(
         break;
       case 'hidden':
         if (pinnedViewingKey !== undefined && item.encodedKey === pinnedViewingKey) {
+          active.push(item);
+        } else if (retainedKeys?.has(item.encodedKey) === true && triageMap[item.encodedKey] === undefined) {
           active.push(item);
         }
         break;

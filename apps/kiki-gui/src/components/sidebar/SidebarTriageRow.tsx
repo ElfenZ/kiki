@@ -190,7 +190,7 @@ export function SidebarTriageRow({
           </span>
           <span
             data-inbox-meta
-            className="mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] leading-4 text-ink-faint"
+            className="sidebar-row-title mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] leading-4 text-ink-faint"
           >
             {bucket === 'snoozed' && item.snoozedUntil !== undefined ? (
               <span className="shrink-0 tabular-nums text-ink-soft">

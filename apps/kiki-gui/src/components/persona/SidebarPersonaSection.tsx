@@ -80,7 +80,13 @@ const GROUP_HEAD = 'flex h-7 items-center gap-0.5 pr-0.5 pl-1';
 const HEAD_BUTTON =
   'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink';
 const HOVER_ICON_BUTTON =
-  'flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.07] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:h-11 pointer-coarse:w-11';
+  'flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.07] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink touch-input:h-11 touch-input:w-11';
+/** Row actions rest hidden and open on hover; a finger keeps them open. */
+const ROW_ACTIONS_REVEAL =
+  'w-0 overflow-hidden opacity-0 group-hover:w-auto group-hover:overflow-visible group-hover:opacity-100 group-focus-within:w-auto group-focus-within:overflow-visible group-focus-within:opacity-100 touch-input:w-auto touch-input:overflow-visible touch-input:opacity-100';
+/** Same reveal for a nested thread row, scoped to its own `group/sub`. */
+const ROW_ACTIONS_REVEAL_SUB =
+  'opacity-0 group-hover/sub:opacity-100 group-focus-within/sub:opacity-100 touch-input:opacity-100';
 
 function activeRoutePersonaId(pathname: string, search: string): string | undefined {
   const dailyMatch = /^\/p\/([^/]+)\/daily(?:\/|$)/.exec(pathname);
@@ -1030,7 +1036,7 @@ export function SidebarPersonaSection({
                     ) : null}
 
                     <div
-                      className={`row-interactive flex h-8 items-center gap-1 pr-1 pl-2 pointer-coarse:min-h-11 ${
+                      className={`row-interactive flex h-8 items-center gap-1 pr-1 pl-2 touch-input:min-h-11 ${
                         isSelectedPersona && (!isExpanded || !inlineSubthreadActive) ? 'bg-ink/[0.055]' : ''
                       }`}
                     >
@@ -1081,7 +1087,7 @@ export function SidebarPersonaSection({
                         <span className={`flex items-center gap-0.5 transition-opacity duration-[var(--kiki-motion-quick)] ${
                           menuOpenForRow
                             ? 'w-auto overflow-visible opacity-100'
-                            : 'w-auto overflow-visible opacity-100 [@media(hover:hover)_and_(pointer:fine)]:w-0 [@media(hover:hover)_and_(pointer:fine)]:overflow-hidden [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:w-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover:overflow-visible [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:w-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:overflow-visible [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100'
+                            : ROW_ACTIONS_REVEAL
                         }`}>
                           <button
                             type="button"
@@ -1127,7 +1133,7 @@ export function SidebarPersonaSection({
                               event.stopPropagation();
                               toggleInlineExpand(persona.id, isExpanded);
                             }}
-                            className={`flex h-6 min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-md px-1.5 text-[11px] leading-none font-medium tabular-nums transition-colors duration-[var(--kiki-motion-quick)] focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
+                            className={`flex h-6 min-w-7 shrink-0 items-center justify-center gap-0.5 rounded-md px-1.5 text-[11px] leading-none font-medium tabular-nums transition-colors duration-[var(--kiki-motion-quick)] focus-visible:outline-2 focus-visible:outline-selected-ink touch-input:min-h-11 touch-input:min-w-11 ${
                               isExpanded
                                 ? 'bg-ink/[0.08] text-ink'
                                 : 'bg-ink/[0.045] text-ink-soft hover:bg-ink/[0.08] hover:text-ink'
@@ -1214,10 +1220,10 @@ export function SidebarPersonaSection({
                                       const rect = event.currentTarget.getBoundingClientRect();
                                       openSubthreadMenu(persona, thread, rect.right + 4, rect.top);
                                     }}
-                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint transition-opacity duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.07] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:h-11 pointer-coarse:w-11 ${
+                                    className={`flex h-5 w-5 shrink-0 items-center justify-center rounded text-ink-faint transition-opacity duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.07] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-selected-ink touch-input:h-11 touch-input:w-11 ${
                                       subMenuOpen
                                         ? 'opacity-100'
-                                        : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/sub:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/sub:opacity-100'
+                                        : ROW_ACTIONS_REVEAL_SUB
                                     }`}
                                   >
                                     <Icon name="more" size={12} />

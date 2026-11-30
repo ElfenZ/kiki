@@ -127,6 +127,7 @@ export function useInboxTriageState({
   const nowMs = fixedNowMs ?? clockTick;
   const [pinnedViewingKey, setPinnedViewingKey] = useState<string | undefined>(undefined);
   const [dismissedActiveKey, setDismissedActiveKey] = useState<string | undefined>(undefined);
+  const [retainedKeys, setRetainedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const undoStackRef = useRef<UndoEntry[]>([]);
   const [undoDepth, setUndoDepth] = useState(0);
 
@@ -252,18 +253,32 @@ export function useInboxTriageState({
     if (scopedEntries.length === 0) return EMPTY_UNIFIED_INBOX;
     return buildUnifiedInbox(scopedEntries, effectiveSeen, triageMap, nowMs, {
       pinnedViewingKey,
+      retainedKeys,
       activeConversationKey: visibleActiveKey,
     });
-  }, [scopedEntries, effectiveSeen, triageMap, nowMs, pinnedViewingKey, visibleActiveKey]);
+  }, [scopedEntries, effectiveSeen, triageMap, nowMs, pinnedViewingKey, retainedKeys, visibleActiveKey]);
+
+  useEffect(() => {
+    const fresh = inbox.active.filter(
+      (item) => item.unread && !item.needsYou && !item.busy && !retainedKeys.has(item.encodedKey),
+    );
+    if (fresh.length === 0) return;
+    setRetainedKeys((current) => {
+      const next = new Set(current);
+      for (const item of fresh) next.add(item.encodedKey);
+      return next;
+    });
+  }, [inbox.active, retainedKeys]);
 
   const allSpacesInbox = useMemo<UnifiedInboxModel>(() => {
     if (allEntries.length === 0) return EMPTY_UNIFIED_INBOX;
     if (scopedEntries.length === allEntries.length) return inbox;
     return buildUnifiedInbox(allEntries, effectiveSeen, triageMap, nowMs, {
       pinnedViewingKey,
+      retainedKeys,
       activeConversationKey: visibleActiveKey,
     });
-  }, [allEntries, scopedEntries.length, inbox, effectiveSeen, triageMap, nowMs, pinnedViewingKey, visibleActiveKey]);
+  }, [allEntries, scopedEntries.length, inbox, effectiveSeen, triageMap, nowMs, pinnedViewingKey, retainedKeys, visibleActiveKey]);
 
   const pushUndo = useCallback((entry: UndoEntry) => {
     const next = [...undoStackRef.current, entry];
@@ -274,7 +289,7 @@ export function useInboxTriageState({
   const undoLast = useCallback((): boolean => {
     const stack = undoStackRef.current;
     if (stack.length === 0) return false;
-    const top = stack[stack.length - 1]!;
+    const top = stack.at(-1)!;
     undoStackRef.current = stack.slice(0, -1);
     setUndoDepth(undoStackRef.current.length);
 
