@@ -65,6 +65,8 @@ Useful scripts:
 - `pnpm lint:fix` — oxlint with auto-fix
 - `pnpm build` — build all packages
 
+For local Windows x64 installer builds, see [Build the Windows installer locally](docs/maintainer/windows-build.md).
+
 ## Commit Convention
 
 All commits and PR titles must follow [Conventional Commits](https://www.conventionalcommits.org/).
