@@ -321,7 +321,7 @@ describe('profile editor detail', () => {
     expect(container.querySelector('[data-detail-split="open"]')).not.toBeNull();
     expect(container.querySelector<HTMLElement>('[data-detail-list]')!.hidden).toBe(true);
     const rail = container.querySelector<HTMLElement>('[data-agent-rail]')!;
-    expect([...rail.querySelectorAll('[data-detail-rail-item]')].map((item) => item.getAttribute('data-detail-rail-item')))
+    expect([...rail.querySelectorAll('[data-detail-rail-item]')].map((item) => item.dataset.detailRailItem))
       .toEqual(['agent', 'explore', 'reviewer']);
     expect(rail.querySelector('[data-detail-rail-item="reviewer"]')?.getAttribute('aria-current')).toBe('page');
     // The rail switches profiles in place.
@@ -404,7 +404,7 @@ describe('profile editor detail', () => {
     await render();
     await open('agent');
     const field = sheet().querySelector<HTMLElement>('[data-subagents-field]')!;
-    expect([...field.querySelectorAll('[data-subagent-row]')].map((row) => row.getAttribute('data-subagent-row'))).toEqual(['reviewer', 'explore']);
+    expect([...field.querySelectorAll('[data-subagent-row]')].map((row) => row.dataset.subagentRow)).toEqual(['reviewer', 'explore']);
     await choose(field.querySelector<HTMLElement>('#lease-effort-explore')!, 'High');
     await save();
     expect(client.updateNamedAgentProfile).toHaveBeenCalledWith('agent', expect.objectContaining({
@@ -420,7 +420,7 @@ describe('profile editor detail', () => {
     // reviewer has no lease: its own pin shows in the trigger.
     expect(field.querySelector('#lease-model-reviewer')?.textContent).toContain('typo/model');
     await act(async () => field.querySelector<HTMLButtonElement>('[data-subagent-down="reviewer"]')!.click());
-    expect([...field.querySelectorAll('[data-subagent-row]')].map((row) => row.getAttribute('data-subagent-row'))).toEqual(['explore', 'reviewer']);
+    expect([...field.querySelectorAll('[data-subagent-row]')].map((row) => row.dataset.subagentRow)).toEqual(['explore', 'reviewer']);
     expect(field.querySelector<HTMLButtonElement>('[data-subagent-up="explore"]')!.disabled).toBe(true);
     await save();
     expect(client.updateNamedAgentProfile).toHaveBeenCalledWith('agent', expect.objectContaining({ allowed_subagents: ['explore', 'reviewer'] }));
@@ -458,11 +458,11 @@ describe('profile editor detail', () => {
     // An empty list is a real state: no preset is selectable here, while a
     // preset file given by path still works, so it is not a save blocker.
     const field = sheet().querySelector<HTMLElement>('[data-dispatch-allowed]')!;
-    expect(field.getAttribute('data-declared')).toBe('true');
+    expect(field.dataset.declared).toBe('true');
     expect(field.querySelector('[data-dispatch-allowed-empty]')?.textContent).toBe('No presets');
     // Nothing is edited, so the footer is not a save blocker: the old
     // "empty list" rejection is gone with the removed three-way control.
-    expect(sheet().querySelector('[data-settings-draft]')?.getAttribute('data-dirty')).not.toBe('true');
+    expect(sheet().querySelector('[data-settings-draft]').dataset.dirty).not.toBe('true');
   });
 
   it('edits model candidates with their condition and effort', async () => {
@@ -557,7 +557,7 @@ describe('profile editor detail', () => {
     expect(engineOptions.some((text) => text.includes('Codex'))).toBe(false);
     expect(engineOptions.some((text) => text.includes('OpenCode'))).toBe(false);
     await act(async () => sheet().querySelector<HTMLElement>('#profile-engine')!.click());
-    expect(sheet().querySelector('[data-profile-field="tools"]')?.getAttribute('data-field-applicability')).toBe('ignored');
+    expect(sheet().querySelector('[data-profile-field="tools"]').dataset.fieldApplicability).toBe('ignored');
     expect(sheet().querySelector('[data-profile-field="tools"]')?.textContent).toContain('Grok Build decides its own tools.');
     expect(sheet().querySelector('[data-profile-field="effort"]')?.textContent).toContain('Translated to the Grok Build equivalent.');
     expect(sheet().querySelector('[data-prompt-delivery]')).not.toBeNull();
@@ -586,20 +586,20 @@ describe('profile editor detail', () => {
     const section = sheet().querySelector<HTMLElement>('[data-profile-section="executor-prompt"]')!;
     const preview = section.querySelector<HTMLElement>('[data-executor-prompt-preview]')!;
     expect(client.previewExecutorPrompt).toHaveBeenCalledWith('claude-helper', 'ws-one', 'claude-acp');
-    expect(preview.getAttribute('data-preview-source')).toBe('server');
+    expect(preview.dataset.previewSource).toBe('server');
     expect(preview.textContent).toContain('Rendered workspace policy');
-    expect(preview.getAttribute('data-preview-delivery')).toBe('preamble');
+    expect(preview.dataset.previewDelivery).toBe('preamble');
     expect(preview.querySelector('[data-executor-prompt-downgrade]')?.textContent).toContain('can’t use Append');
-    expect([...preview.querySelectorAll('[data-preview-part]')].map((part) => part.getAttribute('data-preview-part'))).toEqual(['body', 'agents_md']);
+    expect([...preview.querySelectorAll('[data-preview-part]')].map((part) => part.dataset.previewPart)).toEqual(['body', 'agents_md']);
     expect(preview.querySelector('[data-executor-prompt-steer]')?.textContent).toContain('held for the next turn');
     // Customize for Claude Code: a per-engine override with its own blocks.
     await act(async () => section.querySelector<HTMLButtonElement>('[data-executor-prompt-scope="claude-acp"]')!.click());
     await act(async () => section.querySelector<HTMLButtonElement>('[data-executor-prompt-add-override]')!.click());
     await act(async () => section.querySelector<HTMLInputElement>('[data-executor-prompt-block="memory_snapshot"] input')!.click());
     await act(async () => section.querySelector<HTMLButtonElement>('[data-executor-prompt-delivery="preamble"]')!.click());
-    expect(preview.getAttribute('data-preview-source')).toBe('plan');
+    expect(preview.dataset.previewSource).toBe('plan');
     expect(preview.textContent).not.toContain('Rendered workspace policy');
-    expect([...section.querySelectorAll('[data-preview-part]')].map((part) => part.getAttribute('data-preview-part'))).toEqual(['body', 'agents_md', 'memory_snapshot']);
+    expect([...section.querySelectorAll('[data-preview-part]')].map((part) => part.dataset.previewPart)).toEqual(['body', 'agents_md', 'memory_snapshot']);
     expect(section.querySelector('[data-executor-prompt-downgrade]')).toBeNull();
     // The not-used fold names each ignored field with the server's reason and marks values the file sets.
     const ignored = sheet().querySelector<HTMLElement>('[data-profile-section="ignored-fields"]')!;
@@ -792,7 +792,8 @@ describe('profile menu restriction and advice editor', () => {
     await open('agent');
     await openTab('run');
     const rules = sheet().querySelector<HTMLElement>('[data-model-rules="self"]')!;
-    expect([...rules.querySelectorAll('[data-rule-column]')].map((node) => node.textContent)).toEqual(['Only these', 'Prefer', 'Avoid', 'Never']);
+    // Each cell names its own rule, so the four rules read in order without a header row.
+    expect([...rules.querySelectorAll('[data-rule-cell] > span')].map((node) => node.textContent).slice(0, 4)).toEqual(['Only these', 'Prefer', 'Avoid', 'Never']);
     await choose(rules.querySelector<HTMLElement>('#preferred-models-add')!, 'fixture/lite');
     await act(async () => rules.querySelector<HTMLButtonElement>('[data-preferred-effort="low"]')!.click());
     await save();
