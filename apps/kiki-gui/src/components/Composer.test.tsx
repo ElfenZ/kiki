@@ -2241,6 +2241,22 @@ describe('Composer model chip', () => {
     )!;
     await click(airRow);
     expect(onChangeModel).toHaveBeenCalledWith('fixture/kiki-air');
+    expect(container.querySelector('#composer-model-select-list')).not.toBeNull();
+    expect(container.querySelector('[data-model-effort-controls]')).not.toBeNull();
+  });
+
+  it('closes the panel after a model pick that opens the switch dialog', async () => {
+    listModels.mockResolvedValue(catalog);
+    const onChangeModel = vi.fn(() => 'deferred' as const);
+    const { container } = await renderComposer({ model: 'fixture/kiki-pro', efforts: ['low', 'high'], effort: 'high', onChangeModel });
+    for (let index = 0; index < 5; index += 1) await settle();
+    await click(container.querySelector('#composer-model-select')!);
+    const airRow = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
+      (row) => row.textContent?.includes('Kiki Air'),
+    )!;
+    await click(airRow);
+    await settle();
+    expect(container.querySelector('#composer-model-select-list')).toBeNull();
   });
 
   it('reports a rejected model pick and keeps the live model on the trigger', async () => {

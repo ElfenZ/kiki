@@ -146,6 +146,7 @@ import { errorText } from '@kiki/session-core/i18n';
 import { readFirstSessionMessage, writeFirstSessionMessage, clearFirstSessionMessage, submitFirstSessionMessage, type FirstSessionMessageRecord, type FirstSessionSubmission } from '../lib/newSessionCreation';
 import { spaceStorage } from '../lib/spaceStorage';
 import {
+  catalogModelSupportsEffort,
   composerDefaultsForProfile,
   readLastSessionId,
   readSettings,
@@ -1886,7 +1887,7 @@ export function recoverFailedSubmission(
   sentText: string,
   sentAttachments: readonly ComposerAttachment[],
 ): { text: string; attachments: readonly ComposerAttachment[] } | undefined {
-  if (currentText !== '' || currentAttachments.length !== 0) return undefined;
+  if (currentText !== '' || currentAttachments.length > 0) return undefined;
   return { text: sentText, attachments: sentAttachments };
 }
 
@@ -2826,9 +2827,13 @@ export function SessionView({
       const activeInheritedEffort = isSelectionChanging ? activeProfileEffort : live.thinkingEffort;
       const activeManualEffort = effortTouched && selection.effortChoice === effortChoice
         ? selection.effortOverride : undefined;
-      const resolvedEffectiveEffort = activeManualEffort ?? (isInitialBindingPending ? selection.effortOverride : undefined)
+      const requestedEffectiveEffort = activeManualEffort ?? (isInitialBindingPending ? selection.effortOverride : undefined)
         ?? activeInheritedEffort ?? (activeHarness === undefined
           ? resolveSelectedEffort(resolvedEfforts, undefined, resolvedCatalogItem?.default_effort) : live.thinkingEffort);
+      const resolvedEffectiveEffort = activeHarness === undefined && resolvedCatalogItem !== undefined && requestedEffectiveEffort !== undefined
+        && !catalogModelSupportsEffort(resolvedCatalogItem, requestedEffectiveEffort)
+        ? resolveSelectedEffort(resolvedEfforts, undefined, resolvedCatalogItem.default_effort)
+        : requestedEffectiveEffort;
       const isModelControlPending = modelTouched && selection.modelChoice === modelChoice && selection.modelOverride !== undefined
         && (resolvedSelectedModelId !== resolvedBoundModelId || modelSwitchMode === 'fresh' || modelSwitchMode === 'compact');
       const isEffortControlPending = effortTouched && selection.effortChoice === effortChoice && selection.effortOverride !== undefined
@@ -3321,9 +3326,13 @@ export function SessionView({
   const inheritedEffort = selectionChanging ? profileEffort : state.thinkingEffort;
   const manualEffort = effortTouched && composerSelection.effortChoice === effortChoice
     ? composerSelection.effortOverride : undefined;
-  const effectiveEffort = manualEffort ?? (initialBindingPending ? composerSelection.effortOverride : undefined)
+  const requestedEffort = manualEffort ?? (initialBindingPending ? composerSelection.effortOverride : undefined)
     ?? inheritedEffort ?? (harness === undefined
       ? resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort) : state.thinkingEffort);
+  const effectiveEffort = harness === undefined && catalogItem !== undefined && requestedEffort !== undefined
+    && !catalogModelSupportsEffort(catalogItem, requestedEffort)
+    ? resolveSelectedEffort(supportedEfforts, undefined, catalogItem.default_effort)
+    : requestedEffort;
   const modelControlPending = modelTouched && composerSelection.modelChoice === modelChoice && composerSelection.modelOverride !== undefined
     && (selectedModelId !== boundModelId || modelSwitchMode === 'fresh' || modelSwitchMode === 'compact');
   const effortControlPending = effortTouched && composerSelection.effortChoice === effortChoice && composerSelection.effortOverride !== undefined
@@ -4024,9 +4033,9 @@ export function SessionView({
                   const receipt = await client.sessions.getDurableIngress(sessionId, promptId);
                   void controller.refreshDurableIngress();
                   return receipt;
-                } catch (cause) {
-                  if (cause instanceof ApiError && cause.code === API_CODES.PROMPT_NOT_FOUND) return undefined;
-                  throw cause;
+                } catch (error) {
+                  if (error instanceof ApiError && error.code === API_CODES.PROMPT_NOT_FOUND) return undefined;
+                  throw error;
                 }
               },
             });
@@ -4399,8 +4408,8 @@ boundExecution,
         void controller?.refreshSession();
         pushToast({ tone: 'success', text: t(nextPrivate ? 'private.madeToast' : 'private.exitedToast') });
       })
-      .catch((cause: unknown) => {
-        pushToast({ tone: 'error', text: t('private.updateFailed', { detail: errorText(locale, cause) }) });
+      .catch((error: unknown) => {
+        pushToast({ tone: 'error', text: t('private.updateFailed', { detail: errorText(locale, error) }) });
       })
       .finally(() => {
         pendingPrivacyRef.current.delete(sessionId);

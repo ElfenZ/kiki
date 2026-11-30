@@ -147,9 +147,13 @@ describe('ModelSwitchDialog', () => {
     expect(resolveSwitchEffort({ targetEfforts: ['low', 'medium', 'high'], carried: 'high', targetDefault: 'medium' }))
       .toEqual({ effort: 'high' });
     expect(resolveSwitchEffort({ targetEfforts: ['low', 'medium', 'high'], carried: 'xhigh', targetDefault: 'medium' }))
-      .toEqual({ effort: 'high', adjustedFrom: 'xhigh' });
+      .toEqual({ effort: 'medium', adjustedFrom: 'xhigh' });
     expect(resolveSwitchEffort({ targetEfforts: ['low', 'xhigh'], carried: 'high', targetDefault: 'xhigh' }))
-      .toEqual({ effort: 'low', adjustedFrom: 'high' });
+      .toEqual({ effort: 'xhigh', adjustedFrom: 'high' });
+    expect(resolveSwitchEffort({ targetEfforts: ['low', 'high', 'max'], carried: 'medium', targetDefault: 'high' }))
+      .toEqual({ effort: 'high', adjustedFrom: 'medium' });
+    expect(resolveSwitchEffort({ targetEfforts: ['low', 'high'], carried: 'medium' }))
+      .toEqual({ effort: 'low', adjustedFrom: 'medium' });
     expect(resolveSwitchEffort({ targetEfforts: ['medium', 'high'], carried: 'low', targetDefault: 'medium' }))
       .toEqual({ effort: 'medium', adjustedFrom: 'low' });
     expect(resolveSwitchEffort({ targetEfforts: [], carried: 'high' }))
@@ -162,10 +166,10 @@ describe('ModelSwitchDialog', () => {
       defaultEffort: 'medium',
       effortAdjustedFrom: resolved.adjustedFrom,
     });
-    expect(container.querySelector('[data-model-switch-effort="high"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelector('[data-model-switch-effort="medium"]')?.getAttribute('aria-checked')).toBe('true');
     expect(container.querySelector('[data-model-switch-effort=""]')?.textContent).toContain('Default');
     const adjustedNote = container.querySelector('[data-model-switch-effort-adjusted]')?.textContent;
-    expect(adjustedNote).toBe('Very high isn’t available; preselected High.');
+    expect(adjustedNote).toBe('Very high isn’t available; preselected Medium.');
     expect(adjustedNote).not.toContain('example/new');
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-model-switch-effort="low"]')!.click();

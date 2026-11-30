@@ -5618,7 +5618,8 @@ function ModelChip({
           const result = await onChangeModel(next === '' ? undefined : next);
           if (result === false) return false;
           if (result !== 'deferred' && next !== '' && executorLabel === undefined) memory.record(next);
-          return true;
+          const changed = next !== (resolvedModelKey ?? model ?? '');
+          return result === 'deferred' || !changed || !hasCatalog || executorLabel !== undefined;
         } catch (error) {
           pushToast({ tone: 'error', text: t('subagent.modelChangeFailed', { detail: error instanceof Error ? error.message : String(error) }) });
           return false;

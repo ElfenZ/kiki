@@ -1,9 +1,8 @@
 /**
  * The thinking effort a model switch preselects for its target. A hand-picked
- * effort carries over only when the target offers it; otherwise a supported
- * level stands in (the next lower one first, so a switch never quietly raises
- * cost, then the next higher, and the target's default when the effort has no
- * known rank). When the target offers no effort levels at all, a hand-picked
+ * effort carries over only when the target offers it; otherwise the target's
+ * own default stands in (the next lower supported level when the target has no
+ * usable default, then the next higher). When the target offers no effort levels at all, a hand-picked
  * effort drops to undefined while recording `adjustedFrom` so the dialog can
  * note it. An automatic effort stays automatic without adjustment.
  */
@@ -32,6 +31,7 @@ export function resolveSwitchEffort(input: {
   if (carried === undefined) return { effort: undefined };
   if (targetEfforts.length === 0) return { effort: undefined, adjustedFrom: carried };
   if (targetEfforts.includes(carried)) return { effort: carried };
+  if (targetDefault !== undefined && targetEfforts.includes(targetDefault)) return { effort: targetDefault, adjustedFrom: carried };
   const rank = EFFORT_RANK.get(carried);
   const ranked = targetEfforts.filter((level) => EFFORT_RANK.has(level));
   if (rank !== undefined && ranked.length > 0) {
@@ -41,6 +41,5 @@ export function resolveSwitchEffort(input: {
       .toSorted((a, b) => EFFORT_RANK.get(a)! - EFFORT_RANK.get(b)!)[0];
     return { effort: lower ?? higher, adjustedFrom: carried };
   }
-  const fallback = targetDefault !== undefined && targetEfforts.includes(targetDefault) ? targetDefault : targetEfforts[0];
-  return { effort: fallback, adjustedFrom: carried };
+  return { effort: targetEfforts[0], adjustedFrom: carried };
 }
