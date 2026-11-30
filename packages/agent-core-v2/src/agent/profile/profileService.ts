@@ -66,6 +66,7 @@ import { type ModelOverrides } from '#/kosong/model/model.types';
 import { type ModelRequestParams } from '#/kosong/model/modelRequester';
 import { IProtocolAdapterRegistry } from '#/kosong/protocol/protocol';
 import {
+  derivedBindingThinkingEffort,
   drivesThinkingThroughTraits,
   modelSupportsThinkingEffort,
   normalizeRequestedThinkingEffort,
@@ -2031,8 +2032,11 @@ export class AgentProfileService extends Disposable implements IAgentProfileServ
       routeLockedThinking: previous.lockedThinkingEffort,
       profileThinking: resolveProfileThinkingDefault(currentRoleProfile, model, (id) => this.models.resolveId(id)),
     }) : undefined;
+    const bindingThinking = resetThinking
+      ? defaultThinking ?? derivedBindingThinkingEffort(record, this.config.get<ThinkingConfig>(THINKING_SECTION))
+      : undefined;
     let thinkingLevel = resetThinking
-      ? this.resolveThinkingEffort(defaultThinking, record, true)
+      ? this.resolveThinkingEffort(bindingThinking, record, true)
       : requestedThinking ?? undefined;
     if (rejectedCarry) thinkingLevel = this.fallbackThinking(carriedThinking, thinkingLevel, model, record);
     const config = this.resolveConfigPayload({ modelAlias: model, thinkingLevel,
@@ -3930,6 +3934,7 @@ export class AgentProfileService extends Disposable implements IAgentProfileServ
       model,
       this.strictThinkingValidation(model),
       requireModelDefault,
+      model?.id,
     );
   }
 
