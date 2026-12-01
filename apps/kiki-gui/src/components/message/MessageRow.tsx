@@ -110,7 +110,7 @@ export function SpeakerHead({
       <span data-message-sender className="min-w-0 truncate text-[13px] leading-5 font-medium text-ink">{persona.name}</span>
       {children}
       {at !== undefined ? (
-        <span className="shrink-0 text-[12px] text-ink-faint tabular-nums opacity-0 transition-opacity duration-[var(--kiki-motion-quick)] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100">
+        <span className="shrink-0 text-[12px] text-ink-faint tabular-nums opacity-0 transition-opacity duration-[var(--kiki-motion-quick)] group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 touch-input:opacity-100">
           <RelativeTime at={at} />
         </span>
       ) : null}
@@ -582,7 +582,7 @@ export const MessageRow = memo(function MessageRow({
   // The preview reads media through the open session; a blob owned by another
   // sender session is shown but not opened from here.
   const readable = block.sourceSessionId === undefined || block.sourceSessionId === currentSessionId;
-  const quote = useMemo(() => replyToText?.replace(/\s+/g, ' ').trim(), [replyToText]);
+  const quote = useMemo(() => replyToText?.replaceAll(/\s+/g, ' ').trim(), [replyToText]);
   // Where this body came from decides which bounded field continues: a
   // promoted reply is assistant prose, a delivered message is the call's own
   // argument text.

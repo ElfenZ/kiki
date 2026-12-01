@@ -233,7 +233,7 @@ function isSessionStillListed(queryClient: QueryClient, sessionId: string): bool
 }
 
 function bucketHeaderDomId(groupKey: string): string {
-  return `sidebar-bucket-${groupKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  return `sidebar-bucket-${groupKey.replaceAll(/[^a-zA-Z0-9_-]/g, '_')}`;
 }
 
 function collapsedSessionGroupLife(
@@ -409,12 +409,12 @@ const NAV_ITEMS: readonly { key: NavKey; route: string; hook: Record<string, str
   { key: 'discover', route: '/discover', hook: { 'data-nav-discover': '' }, icon: CompassIcon },
 ];
 
-const WORKSPACE_SCOPED_ROUTES: readonly string[] = ['/cron', '/memory'];
+const WORKSPACE_SCOPED_ROUTES: readonly string[] = new Set(['/cron', '/memory']);
 
 /** Workspace-scoped pages open pre-filtered to the active session's
  * workspace; the page's own switcher widens to all workspaces. */
 function scopedRoute(route: string, workspaceId: string | undefined): string {
-  if (workspaceId === undefined || !WORKSPACE_SCOPED_ROUTES.includes(route)) return route;
+  if (workspaceId === undefined || !WORKSPACE_SCOPED_ROUTES.has(route)) return route;
   return `${route}?workspace=${encodeURIComponent(workspaceId)}`;
 }
 
@@ -1864,8 +1864,8 @@ export function Sidebar({
           const own = result.outcomes?.find((outcome) => outcome.id === item.id);
           if (own?.ok === true || (own === undefined && result.archived)) confirmed.add(item.id);
           else failures.push(own?.ok === false ? own.message : t('sidebar.archiveUnconfirmed'));
-        } catch (cause) {
-          failures.push(sessionActionErrorText(locale, cause));
+        } catch (error) {
+          failures.push(sessionActionErrorText(locale, error));
         }
       }
       if (confirmed.size > 0) markSessionsArchived(confirmed);
@@ -2305,7 +2305,7 @@ export function Sidebar({
   const toggleGroupCollapsed = useCallback((key: string) => {
     const list = listRef.current;
     const header = list === null ? undefined : [...list.querySelectorAll<HTMLElement>('[data-session-group-block]')]
-      .find((node) => node.getAttribute('data-session-group-block') === key);
+      .find((node) => node.dataset.sessionGroupBlock === key);
     if (list !== null && header !== undefined) {
       foldAnchorRef.current = { key, offset: header.getBoundingClientRect().top - list.getBoundingClientRect().top };
     }
@@ -2370,7 +2370,7 @@ export function Sidebar({
     const list = listRef.current;
     if (anchor === null || list === null) return;
     const header = [...list.querySelectorAll<HTMLElement>('[data-session-group-block]')]
-      .find((node) => node.getAttribute('data-session-group-block') === anchor.key);
+      .find((node) => node.dataset.sessionGroupBlock === anchor.key);
     if (header === undefined) return;
     const shift = header.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
     if (shift !== 0) list.scrollTop += shift;
@@ -2972,7 +2972,7 @@ export function Sidebar({
     initialRect: { width: 260, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
+      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
@@ -2996,7 +2996,7 @@ export function Sidebar({
   });
 
   const virtualItems = listWindowed ? listVirtualizer.getVirtualItems() : [];
-  const lastVirtualIndex = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1]!.index : -1;
+  const lastVirtualIndex = virtualItems.length > 0 ? virtualItems.at(-1)!.index : -1;
   const totalVirtualSize = listWindowed ? listVirtualizer.getTotalSize() : 0;
   const visibleContentHeight = hasLoaderRow ? Math.max(0, totalVirtualSize - 40) : totalVirtualSize;
   const isFetchingAnyNext =
@@ -3201,7 +3201,7 @@ export function Sidebar({
             placeholder={t('sidebar.searchPlaceholder')}
             title={t('sidebar.searchHint')}
             aria-label={t('sidebar.searchAria')}
-            className="h-8 w-full rounded-lg border border-transparent bg-transparent pr-7 pl-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-faint hover:bg-ink/[0.04] focus:border-hairline-strong focus:bg-paper focus-visible:outline-none pointer-coarse:h-10 pointer-coarse:text-[16px]"
+            className="h-8 w-full rounded-lg border border-transparent bg-transparent pr-7 pl-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-faint hover:bg-ink/[0.04] focus:border-hairline-strong focus:bg-paper focus-visible:outline-none pointer-coarse:h-10 device-coarse:text-[16px]"
           />
           {searchInput === '' ? (
             <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-hairline px-1 font-sans text-[11px] leading-4 text-ink-faint pointer-coarse:hidden">/</kbd>
@@ -4063,12 +4063,12 @@ export function Sidebar({
                 setJustRenamed((prev) => ({ key: target.key, seq: (prev?.seq ?? 0) + 1 }));
                 setRenaming((current) => current === target ? null : current);
                 refreshRooms();
-              } catch (cause: unknown) {
+              } catch (error: unknown) {
                 if (renameSequences.current.get(target.key) === sequence) {
                   setRenamedTitles((prev) => { const next = new Map(prev); next.delete(target.key); return next; });
                   refreshRooms();
                 }
-                throw cause;
+                throw error;
               }
               return;
             }
@@ -4128,12 +4128,12 @@ export function Sidebar({
                   invalidatePersonaSessionLists(queryClient);
                 }
               }
-            } catch (cause: unknown) {
+            } catch (error: unknown) {
               if (renameSequences.current.get(target.key) === sequence) {
                 setRenamedTitles((prev) => { const next = new Map(prev); next.delete(target.key); return next; });
                 patchSessionTitle(previousTitle);
               }
-              throw cause;
+              throw error;
             }
           }}
           onClose={closeRenameEditor}
@@ -5404,7 +5404,7 @@ function SearchResults({
     initialRect: { width: 260, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
+      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
@@ -6005,7 +6005,7 @@ function SidebarFilterMenu({
                 className={`mr-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded transition-colors hover:bg-paper disabled:opacity-50 pointer-coarse:h-10 pointer-coarse:w-10 ${
                   workspace.pinned
                     ? 'text-ink-soft'
-                    : 'text-transparent group-focus-within:text-ink-faint group-hover:text-ink-faint hover:!text-ink [@media(hover:none)]:text-ink-faint'
+                    : 'text-transparent group-focus-within:text-ink-faint group-hover:text-ink-faint hover:!text-ink touch-input:text-ink-faint'
                 }`}
               >
                 <PinIcon />
@@ -6106,7 +6106,7 @@ function SidebarRenameEditor({
     if (item.session.title.trim() !== '') return item.session.title;
     const rawPrompt = item.session.last_prompt?.trim() ?? '';
     if (rawPrompt === '') return '';
-    return resolveTitle(rawPrompt).replace(/\s+/g, ' ').trim().slice(0, 200);
+    return resolveTitle(rawPrompt).replaceAll(/\s+/g, ' ').trim().slice(0, 200);
   });
   const placeholder = item.kind === 'session' ? untitled : undefined;
   const [busy, setBusy] = useState(false);
@@ -6206,10 +6206,10 @@ function SidebarRenameEditor({
     submittingRef.current = true;
     setBusy(true);
     setError(null);
-    void Promise.resolve(onSubmitRef.current(trimmed)).catch((cause: unknown) => {
+    void Promise.resolve(onSubmitRef.current(trimmed)).catch((error: unknown) => {
       submittingRef.current = false;
       setBusy(false);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(error instanceof Error ? error.message : String(error));
       window.requestAnimationFrame(() => {
         inputRef.current?.focus();
       });

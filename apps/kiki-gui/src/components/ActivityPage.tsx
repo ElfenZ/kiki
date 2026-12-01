@@ -236,7 +236,7 @@ function InboxRow({
       : 'hover:bg-ink/[0.03]';
   const quietReveal = focused || selected
     ? 'opacity-100'
-    : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100 focus-visible:opacity-100';
+    : 'opacity-100 mouse-input:opacity-0 mouse-input:group-hover:opacity-100 mouse-input:group-focus-within:opacity-100 focus-visible:opacity-100';
 
   const body = (
     <div
@@ -949,7 +949,7 @@ export function ActivityPage({ sessions, rooms = [], workspaceOptions, onToggleS
     initialRect: { width: 720, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
+      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;

@@ -57,7 +57,7 @@ function sanitizeErrorText(input: string): string {
   return input
     .replace(REDACT_URL, '[url]')
     .replace(REDACT_CREDENTIAL, '[redacted]')
-    .replace(/\s+/g, ' ')
+    .replaceAll(/\s+/g, ' ')
     .trim();
 }
 
@@ -74,21 +74,21 @@ function formatZodIssues(issues: readonly unknown[]): { readonly diagnostic?: st
     };
     const path = Array.isArray(issue.path)
       ? issue.path
-          .map((segment) => String(segment).replace(/[^A-Za-z0-9_.-]/g, ''))
+          .map((segment) => String(segment).replaceAll(/[^A-Za-z0-9_.-]/g, ''))
           .filter((segment) => segment !== '')
           .join('.')
           .slice(0, 64)
       : '';
     const code = typeof issue.code === 'string'
-      ? issue.code.replace(/[^A-Za-z0-9_-]/g, '')
+      ? issue.code.replaceAll(/[^A-Za-z0-9_-]/g, '')
       : '';
     const expected = typeof issue.expected === 'string'
-      ? issue.expected.replace(/[^A-Za-z0-9_|-]/g, '').slice(0, 32)
+      ? issue.expected.replaceAll(/[^A-Za-z0-9_|-]/g, '').slice(0, 32)
       : '';
     const cleanMessage = typeof issue.message === 'string'
       ? sanitizeErrorText(issue.message).slice(0, 96)
       : '';
-    const safeMessage = cleanMessage !== '' && !ZOD_ISSUE_SHAPE.test(cleanMessage) && !/^[\[{]/.test(cleanMessage)
+    const safeMessage = cleanMessage !== '' && !ZOD_ISSUE_SHAPE.test(cleanMessage) && !/^[[{]/.test(cleanMessage)
       ? cleanMessage
       : '';
     const detail = code !== ''
@@ -124,7 +124,7 @@ function extractStringifiedZodDiagnostic(raw: string): string | undefined {
   const pathMatch = /"path"\s*:\s*\[([^\]]*)\]/.exec(raw);
   const path = pathMatch?.[1]
     ?.split(',')
-    .map((part) => part.replace(/[\s"']/g, '').replace(/[^A-Za-z0-9_.-]/g, ''))
+    .map((part) => part.replaceAll(/[\s"']/g, '').replaceAll(/[^A-Za-z0-9_.-]/g, ''))
     .filter((part) => part !== '')
     .join('.')
     .slice(0, 64) ?? '';
@@ -164,7 +164,7 @@ export function describePluginLoadError(
     };
   }
   const localized = errorText(locale, error);
-  if (ZOD_ISSUE_SHAPE.test(localized) || /^[\[{]\s*"/.test(localized.trim())) {
+  if (ZOD_ISSUE_SHAPE.test(localized) || /^[[{]\s*"/.test(localized.trim())) {
     return {
       summary: serverDataText,
       diagnostic: extractStringifiedZodDiagnostic(rawMessage || localized),
@@ -651,7 +651,7 @@ function InstalledRow({
       ) : null}
 
       {(onOpenSettings !== undefined || onReload !== undefined) ? (
-        <span className="hidden items-center gap-0.5 opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] min-[640px]:flex [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100">
+        <span className="hidden items-center gap-0.5 opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] min-[640px]:flex mouse-input:opacity-0 mouse-input:group-hover:opacity-100 mouse-input:group-focus-within:opacity-100">
           {onOpenSettings !== undefined ? (
             <button
               type="button"

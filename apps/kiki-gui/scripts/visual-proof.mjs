@@ -3856,6 +3856,27 @@ async function scenarioSidebarInbox() {
     if (cluster.fadeStart !== null && cluster.fadeStart > cluster.clusterLeft) {
       throw new Error(`sidebar-inbox: title is still visible at ${cluster.fadeStart}px but the actions begin at ${cluster.clusterLeft}px`);
     }
+    // The same row on a touchscreen laptop: the device reports a coarse
+    // pointer while the hand is on the mouse. Built CSS must size by the hand
+    // (`<html data-input>`), not by `@media (pointer: coarse)`.
+    const cdp = await page.context().newCDPSession(job().page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 10 });
+    try {
+      await doneRow.hover();
+      const laptop = await doneRow.evaluate((node) => ({
+        deviceCoarse: matchMedia('(pointer: coarse)').matches,
+        input: document.documentElement.dataset.input,
+        button: Math.round(node.querySelector('[data-inbox-action]').getBoundingClientRect().height),
+      }));
+      console.log(`[check] sidebar-inbox touchscreen laptop under mouse: ${JSON.stringify(laptop)}`);
+      if (!laptop.deviceCoarse || laptop.input !== 'mouse' || laptop.button !== 28) {
+        throw new Error(`sidebar-inbox: touchscreen laptop under mouse sized row actions as ${JSON.stringify(laptop)}`);
+      }
+    } finally {
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await cdp.detach();
+    }
+    await doneRow.hover();
     await doneRow.locator('[data-inbox-action="snooze"]').click();
     await page.locator('[data-snooze-preset="1h"]').waitFor({ state: 'visible', timeout: 5_000 });
     await shot('sidebar-inbox-snooze-popover');

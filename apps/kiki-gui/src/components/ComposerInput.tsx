@@ -103,7 +103,7 @@ function referenceDecorations(state: EditorState, labels: readonly ComposerRefer
   const refs = [
     ...findConversationRefs(doc),
     ...findAgentRefs(doc).map((ref) => ({ ...ref, kind: 'agent' })),
-  ].sort((a, b) => a.start - b.start || a.end - b.end);
+  ].toSorted((a, b) => a.start - b.start || a.end - b.end);
   if (refs.length === 0) return Decoration.none;
   const byRaw = new Map(labels.map((entry) => [entry.raw, entry]));
   const selection = state.selection.main;
@@ -357,7 +357,7 @@ export function ComposerInput(props: ComposerInputProps) {
   return (
     <div
       ref={containerRef}
-      className="composer-input text-[length:calc(var(--kiki-prose-font-size,15.5px)-1px)] pointer-coarse:text-[length:max(16px,calc(var(--kiki-prose-font-size,15.5px)-1px))]"
+      className="composer-input text-[length:calc(var(--kiki-prose-font-size,15.5px)-1px)] device-coarse:text-[length:max(16px,calc(var(--kiki-prose-font-size,15.5px)-1px))]"
     />
   );
 }

@@ -840,7 +840,7 @@ function UserRoomRow({ entry, spaced }: { readonly entry: RoomMessage; readonly 
         {entry.text}
       </div>
       <RoomAttachmentList attachments={entry.attachments} align="end" />
-      <span className="mt-1 text-[12px] text-ink-faint tabular-nums opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/msg:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/msg:opacity-100">
+      <span className="mt-1 text-[12px] text-ink-faint tabular-nums opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] mouse-input:opacity-0 mouse-input:group-hover/msg:opacity-100 mouse-input:group-focus-within/msg:opacity-100">
         <RelativeTime at={entry.at} />
       </span>
     </div>
@@ -859,7 +859,7 @@ function BotRoomRow({
   readonly replyText: string | undefined;
 }) {
   const { t } = useI18n();
-  const quote = replyText?.replace(/\s+/gu, ' ').trim();
+  const quote = replyText?.replaceAll(/\s+/gu, ' ').trim();
   return (
     <div data-room-message={entry.id} data-room-from={entry.from}
       className={`anim-enter group/msg w-full max-w-[var(--kiki-agent-column,640px)] ${continued ? 'mt-2' : 'mt-5'}`}>

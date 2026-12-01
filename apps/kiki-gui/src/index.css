@@ -126,8 +126,27 @@
    controls use this instead of `@media (hover: none)`, which a touch laptop
    with an external monitor reports wrongly for a mouse. */
 @custom-variant touch-input (&:where([data-input='touch'] *));
+/* Tailwind's own `pointer-coarse:` is `@media (pointer: coarse)`, a question
+   about the device: a touchscreen laptop answers yes for its mouse, so every
+   touch-sized hit target (h-11, min-h-11, w-10 …) rendered under the mouse.
+   Redefined to the same attribute as `touch-input:`, so the two names are one
+   variant and every existing call site follows the hand actually in use. Do
+   not add raw `@media (pointer: coarse)` / `(hover: none)` for sizing or
+   reveals; inputModality.test.ts keeps the remaining device queries listed. */
+@custom-variant pointer-coarse (&:where([data-input='touch'] *));
+/* The last pointer was a mouse, pen or touchpad (or none yet on a device with
+   a fine pointer). Hover-revealed controls hide behind this, not behind
+   `@media (hover: hover) and (pointer: fine)`, which a touchscreen laptop
+   fails for its mouse and so left every reveal permanently visible. */
+@custom-variant mouse-input (&:where(:root:not([data-input='touch']) *));
+/* The device's primary pointer is coarse, whatever hand is on it now. Only for
+   device facts that do not change with the hand: the software-keyboard
+   viewport (--kiki-visual-height) and the 16px floor that stops iOS zooming a
+   focused field. Never for hit-target size or hover reveals. */
+@custom-variant device-coarse (@media (pointer: coarse));
 /* Phone mode — touch and narrow together; same condition as PHONE_QUERY in
-   lib/layoutHooks.ts. `pointer-coarse:` stays the variant for touch alone. */
+   lib/layoutHooks.ts. Layout that only a phone needs stays on the device
+   query; sizing for a finger uses `pointer-coarse:` / `touch-input:`. */
 @custom-variant phone (@media (pointer: coarse) and (max-width: 639px));
 
 :root,
@@ -271,12 +290,12 @@ h3,
 /* Touch has no hover, so a press is the only feedback a control can give:
  * rows take the hover wash while held, buttons dim. The browser's own tap
  * rectangle is switched off above in favour of these. In the base layer so a
- * control that sets its own opacity (a hidden reveal, a muted glyph) keeps it. */
+ * control that sets its own opacity (a hidden reveal, a muted glyph) keeps it.
+ * Keyed to the hand in use (`data-input`), not `hover: none`, which a
+ * touchscreen laptop also reports for its mouse; `:where` keeps specificity. */
 @layer base {
-  @media (hover: none) {
-    :where(button, [role='button'], [role='menuitem'], [role='option'], [role='tab'], summary):not(:disabled):active {
-      opacity: 0.7;
-    }
+  :where(html[data-input='touch']) :where(button, [role='button'], [role='menuitem'], [role='option'], [role='tab'], summary):not(:disabled):active {
+    opacity: 0.7;
   }
 }
 
@@ -978,11 +997,9 @@ html[data-input='touch'] [data-sidebar-compact-row] .sidebar-row-time {
 .row-interactive:not([aria-current]):hover {
   background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
 }
-@media (hover: none) {
-  .row-interactive:not([aria-current]):active {
-    background-color: color-mix(in srgb, var(--color-ink) 8%, transparent);
-    opacity: 1;
-  }
+:where(html[data-input='touch']) .row-interactive:not([aria-current]):active {
+  background-color: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  opacity: 1;
 }
 .row-interactive[data-agent-peek]:not([aria-current]) {
   background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
@@ -1943,7 +1960,7 @@ input[data-add-search]:focus-visible {
   }
 }
 
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) {
   .hero-wordmark:hover .kiki-wordmark-dot {
     animation: kiki-hero-dot-drift 900ms ease-in-out;
   }
@@ -2087,13 +2104,12 @@ input[data-add-search]:focus-visible {
   text-decoration-color: var(--color-hairline-strong);
   transition: color 150ms ease-out, text-decoration-color 150ms ease-out;
 }
-@media (pointer: coarse) {
-  .kiki-md a {
-    padding-block: 0.25em;
-    margin-block: -0.25em;
-    box-decoration-break: clone;
-    -webkit-box-decoration-break: clone;
-  }
+/* A finger needs a taller target than an underline; follows the hand in use. */
+:where(html[data-input='touch']) .kiki-md a {
+  padding-block: 0.25em;
+  margin-block: -0.25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .kiki-md a:hover {
   color: var(--color-selected-ink);

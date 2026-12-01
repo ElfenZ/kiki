@@ -750,7 +750,7 @@ const UserMessage = memo(function UserMessage({
           className={`text-[12px] text-ink-faint transition-opacity duration-[var(--kiki-motion-quick)] ${
             senderLabel !== undefined || block.peerThread !== undefined
               ? ''
-              : 'opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100'
+              : 'opacity-0 group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 touch-input:opacity-100'
           }`}
         >
           <RelativeTime at={block.createdAt} />
@@ -1232,7 +1232,7 @@ function firstLineOf(text: string): string {
 /** An injected body's first readable line: envelope tags are transport. */
 function injectionSummary(text: string): string {
   for (const raw of text.split('\n')) {
-    const line = raw.replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?>/gi, '').trim();
+    const line = raw.replaceAll(/<\/?[a-z][\w-]*(?:\s[^>]*)?>/gi, '').trim();
     if (line !== '') return line;
   }
   return '';
@@ -1378,7 +1378,7 @@ function isFailedTaskNotificationText(text: string): boolean {
  */
 function systemHeadline(text: string): string | undefined {
   for (const raw of text.split('\n')) {
-    const line = raw.replace(/<\/?notification[^>]*>/g, '').replace(/^Title:\s*/, '').trim();
+    const line = raw.replaceAll(/<\/?notification[^>]*>/g, '').replace(/^Title:\s*/, '').trim();
     if (line !== '') return line;
   }
   return undefined;
@@ -4398,7 +4398,7 @@ function captureTranscriptAnchor(
   // Direct DOM updates and the model can settle on different frames. Select
   // the row the reader actually sees, never an unmounted model-only key.
   const row = rows.find(({ box }) => box.top <= top && box.bottom > top)?.row
-    ?? rows.filter(({ box }) => box.top >= top).sort((left, right) => left.box.top - right.box.top)[0]?.row;
+    ?? rows.filter(({ box }) => box.top >= top).toSorted((left, right) => left.box.top - right.box.top)[0]?.row;
   if (row === undefined) return modelAnchor;
   const rowIndex = Number(row.dataset['index']);
   const rowKey = virtualizer.options.getItemKey(rowIndex);
@@ -6315,13 +6315,13 @@ export const Transcript = memo(function Transcript({
       const index = nodeIndexes.get(rowKey);
       if (index !== undefined) indexes.add(index);
     }
-    return [...indexes].sort((left, right) => left - right);
+    return [...indexes].toSorted((left, right) => left - right);
   }, [activeTranscriptMedia.pinnedRowKeys, editingBlockIds, nodeIndexes, virtualNodes]);
   const rangeExtractor = useCallback((range: Parameters<typeof defaultRangeExtractor>[0]) => {
     if (pinnedIndexes.length === 0) return defaultRangeExtractor(range);
     const indexes = new Set(defaultRangeExtractor(range));
     for (const index of pinnedIndexes) indexes.add(index);
-    return [...indexes].sort((left, right) => left - right);
+    return [...indexes].toSorted((left, right) => left - right);
   }, [pinnedIndexes]);
   const stickToBottom = useStickToBottom({
     initial: 'instant',
@@ -7199,7 +7199,7 @@ export const Transcript = memo(function Transcript({
     const viewport = scroll.getBoundingClientRect();
     const firstVisible = [...scroll.querySelectorAll<HTMLElement>('[data-transcript-virtual-item]')]
       .filter(element => element.getBoundingClientRect().bottom > viewport.top)
-      .sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)[0];
+      .toSorted((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)[0];
     if (firstVisible !== row) return;
     const member = [...row.querySelectorAll<HTMLElement>('[data-fold-member], [data-fold-member] [data-block-id]')].find(element => {
       const id = element.dataset['blockId'];
@@ -7276,7 +7276,7 @@ export const Transcript = memo(function Transcript({
       const blockIds = [...scroll.querySelectorAll<HTMLElement>('[data-edit-editor]')]
         .map((editor) => editor.closest<HTMLElement>('[data-block-id]')?.dataset['blockId'])
         .filter((blockId): blockId is string => blockId !== undefined)
-        .sort();
+        .toSorted();
       hasEditing = blockIds.length > 0;
       setEditingBlockIds((previous) =>
         previous.length === blockIds.length && previous.every((blockId, index) => blockId === blockIds[index])
@@ -7286,7 +7286,7 @@ export const Transcript = memo(function Transcript({
     };
     const nodeMayTouchEditor = (node: Node): boolean => {
       if (!(node instanceof Element)) return false;
-      return node.hasAttribute('data-edit-editor') || node.querySelector('[data-edit-editor]') !== null;
+      return Object.hasOwn(node.dataset, "editEditor") || node.querySelector('[data-edit-editor]') !== null;
     };
     updateEditingRows();
     const observer = new MutationObserver((records) => {

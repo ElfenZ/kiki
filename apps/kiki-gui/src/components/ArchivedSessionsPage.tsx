@@ -42,7 +42,7 @@ export const MAX_ARCHIVE_RESTORE_CONCURRENCY = 4;
 
 /** Fine-hover reveal rule: visible on touch/keyboard/open-menu, quiet at rest on hover-capable desktops. */
 const ROW_ACTION_QUIET =
-  'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/row:opacity-100 focus-visible:opacity-100';
+  'opacity-100 mouse-input:opacity-0 mouse-input:group-hover/row:opacity-100 mouse-input:group-focus-within/row:opacity-100 focus-visible:opacity-100';
 
 interface FailedEntry {
   readonly id: string;
@@ -434,7 +434,7 @@ function ArchivedSessionsScope({ onToggleSidebar }: { readonly onToggleSidebar: 
     initialRect: { width: 720, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
+      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
@@ -727,7 +727,7 @@ function shortCwd(cwd: string | undefined): string | undefined {
   const trimmed = cwd.trim().replace(/[\\/]+$/, '');
   if (!trimmed) return undefined;
   const parts = trimmed.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1];
+  return parts.at(-1);
 }
 
 function ArchivedRow({

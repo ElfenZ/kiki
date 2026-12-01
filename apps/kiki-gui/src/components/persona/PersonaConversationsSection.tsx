@@ -135,7 +135,7 @@ export function PersonaConversationsSection({
     const matched = needle === ''
       ? items
       : items.filter((session) => (session.title ?? session.last_prompt ?? '').toLocaleLowerCase().includes(needle));
-    return matched.sort((a, b) => {
+    return matched.toSorted((a, b) => {
       // The daily conversation stays the first thing you see; the rest is
       // recency, which is also how the sidebar orders them.
       if (a.id === persona.homeSessionId) return -1;
@@ -362,7 +362,7 @@ export function PersonaConversationsSection({
                       title={t('persona.setAsDaily')}
                       onClick={() => { changeDaily.mutate(session.id); }}
                       disabled={changeDaily.isPending}
-                      className="max-sm:hidden shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[12px] text-ink-soft opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-50 pointer-coarse:min-h-11 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100"
+                      className="max-sm:hidden shrink-0 whitespace-nowrap rounded-md px-2 py-1 text-[12px] text-ink-soft opacity-100 transition-opacity duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-50 pointer-coarse:min-h-11 mouse-input:opacity-0 mouse-input:group-hover:opacity-100 mouse-input:group-focus-within:opacity-100"
                     >
                       {t('persona.setDailyShort')}
                     </button>

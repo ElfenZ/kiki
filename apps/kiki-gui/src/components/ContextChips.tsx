@@ -47,7 +47,7 @@ function RemoveButton({ label, onRemove }: { label: string; onRemove: () => void
 
 /** One line of the quoted text (newlines fold to spaces for the chip). */
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+  return text.replaceAll(/\s+/g, ' ').trim();
 }
 
 export function QuoteChip({
@@ -151,7 +151,7 @@ export function ImageTile({
           aria-label={removeLabel}
           title={removeLabel}
           onClick={onRemove}
-          className={`absolute -top-1.5 -right-1.5 flex items-center justify-center rounded-full bg-panel text-ink-soft opacity-0 shadow-[var(--kiki-sheet-shadow)] ring-1 ring-hairline transition-opacity duration-[var(--kiki-motion-quick)] group-focus-within:opacity-100 group-hover:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none [@media(hover:none)]:opacity-100 ${
+          className={`absolute -top-1.5 -right-1.5 flex items-center justify-center rounded-full bg-panel text-ink-soft opacity-0 shadow-[var(--kiki-sheet-shadow)] ring-1 ring-hairline transition-opacity duration-[var(--kiki-motion-quick)] group-focus-within:opacity-100 group-hover:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none touch-input:opacity-100 ${
             isShelf ? 'h-[18px] w-[18px]' : 'h-5 w-5'
           }`}
         >
