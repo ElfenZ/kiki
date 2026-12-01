@@ -434,7 +434,8 @@ function ArchivedSessionsScope({ onToggleSidebar }: { readonly onToggleSidebar: 
     initialRect: { width: 720, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- the virtualizer hands over an Element, which has no typed dataset
+      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;

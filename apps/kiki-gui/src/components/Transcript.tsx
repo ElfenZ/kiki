@@ -7286,7 +7286,8 @@ export const Transcript = memo(function Transcript({
     };
     const nodeMayTouchEditor = (node: Node): boolean => {
       if (!(node instanceof Element)) return false;
-      return Object.hasOwn(node.dataset, "editEditor") || node.querySelector('[data-edit-editor]') !== null;
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- any Element (SVG included) can carry the marker; Element has no typed dataset
+      return node.hasAttribute('data-edit-editor') || node.querySelector('[data-edit-editor]') !== null;
     };
     updateEditingRows();
     const observer = new MutationObserver((records) => {

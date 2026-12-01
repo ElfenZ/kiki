@@ -409,7 +409,7 @@ const NAV_ITEMS: readonly { key: NavKey; route: string; hook: Record<string, str
   { key: 'discover', route: '/discover', hook: { 'data-nav-discover': '' }, icon: CompassIcon },
 ];
 
-const WORKSPACE_SCOPED_ROUTES: readonly string[] = new Set(['/cron', '/memory']);
+const WORKSPACE_SCOPED_ROUTES: ReadonlySet<string> = new Set(['/cron', '/memory']);
 
 /** Workspace-scoped pages open pre-filtered to the active session's
  * workspace; the page's own switcher widens to all workspaces. */
@@ -2305,7 +2305,8 @@ export function Sidebar({
   const toggleGroupCollapsed = useCallback((key: string) => {
     const list = listRef.current;
     const header = list === null ? undefined : [...list.querySelectorAll<HTMLElement>('[data-session-group-block]')]
-      .find((node) => node.dataset.sessionGroupBlock === key);
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- dataset is an index signature under noPropertyAccessFromIndexSignature
+      .find((node) => node.getAttribute('data-session-group-block') === key);
     if (list !== null && header !== undefined) {
       foldAnchorRef.current = { key, offset: header.getBoundingClientRect().top - list.getBoundingClientRect().top };
     }
@@ -2370,7 +2371,8 @@ export function Sidebar({
     const list = listRef.current;
     if (anchor === null || list === null) return;
     const header = [...list.querySelectorAll<HTMLElement>('[data-session-group-block]')]
-      .find((node) => node.dataset.sessionGroupBlock === anchor.key);
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- dataset is an index signature under noPropertyAccessFromIndexSignature
+      .find((node) => node.getAttribute('data-session-group-block') === anchor.key);
     if (header === undefined) return;
     const shift = header.getBoundingClientRect().top - list.getBoundingClientRect().top - anchor.offset;
     if (shift !== 0) list.scrollTop += shift;
@@ -2972,7 +2974,8 @@ export function Sidebar({
     initialRect: { width: 260, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- the virtualizer hands over an Element, which has no typed dataset
+      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
@@ -5404,7 +5407,8 @@ function SearchResults({
     initialRect: { width: 260, height: 640 },
     measureElement: (element, _entry, instance) => {
       const height = Math.round(element.getBoundingClientRect().height);
-      return height > 0 ? height : instance.options.estimateSize(Number(element.dataset.index ?? 0));
+      // oxlint-disable-next-line unicorn/prefer-dom-node-dataset -- the virtualizer hands over an Element, which has no typed dataset
+      return height > 0 ? height : instance.options.estimateSize(Number(element.getAttribute('data-index') ?? 0));
     },
     observeElementRect: (instance, cb) => {
       const el = instance.scrollElement;
