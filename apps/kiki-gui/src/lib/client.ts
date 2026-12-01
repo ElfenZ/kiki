@@ -279,6 +279,15 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+export function describeTimeout(message: string, details: unknown): string {
+  const base = message.replace('call timed out', translate('en', 'common.requestTimedOut'));
+  if (!isPlainObject(details)) return base;
+  const { method, path, phase } = details;
+  if (typeof method !== 'string' || typeof path !== 'string') return base;
+  const where = typeof phase === 'string' ? `${method} ${path}, ${phase}` : `${method} ${path}`;
+  return `${base} [${where}]`;
+}
+
 function parseConfigStringList(value: unknown, field: string): string[] {
   if (value === undefined || value === null) return [];
   if (typeof value === 'string') return [value];
@@ -978,7 +987,7 @@ export class KikiClient {
         const timedOut = error.reason === HTTP_TRANSPORT_TIMEOUT_REASON;
         throw new ApiError({
           code: timedOut ? API_CODES.TIMEOUT : error.code,
-          msg: timedOut ? error.message.replace('call timed out', translate('en', 'common.requestTimedOut')) : error.message,
+          msg: timedOut ? describeTimeout(error.message, error.details) : error.message,
           data: error.data ?? null,
           details: error.details,
           request_id: error.requestId,

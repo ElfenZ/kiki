@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   API_CODES,
   ApiError,
+  describeTimeout,
   configureMediaTransportLimits,
   isSessionIndexBuildingError,
   isUnconfirmedTransportError,
@@ -775,7 +776,7 @@ describe('KikiClient transport error mapping', () => {
     expect((failure as ApiError).code).toBe(API_CODES.TIMEOUT);
     expect((failure as ApiError).source).toBe('transport');
     expect((failure as ApiError).reason).toBe('transport.timeout');
-    expect((failure as ApiError).message).toContain('Request timed out after 5ms');
+    expect((failure as ApiError).message).toBe('Request timed out after 5ms [GET /api/meta, headers] (code -2)');
     const requestId = new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('x-request-id');
     expect(requestId).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
     expect((failure as ApiError).requestId).toBe(requestId);
@@ -801,6 +802,15 @@ describe('KikiClient transport error mapping', () => {
     expect(failure.code).toBe(API_CODES.TIMEOUT);
     expect(failure.requestId).toBe(responseId);
     expect(failure.details).toEqual({ method: 'GET', path: '/api/meta', phase: 'body', timeoutMs: 5, elapsedMs: expect.any(Number), request_id: responseId });
+    expect(failure.message).toBe('Request timed out after 5ms [GET /api/meta, body] (code -2)');
+  });
+
+  it('names the timed-out request and falls back to the bare text without details', () => {
+    const details = { method: 'POST', path: '/api/sessions/s1/prompts', phase: 'headers' };
+    expect(describeTimeout('call timed out after 30000ms', details)).toBe('Request timed out after 30000ms [POST /api/sessions/s1/prompts, headers]');
+    expect(describeTimeout('call timed out after 30000ms', { method: 'GET', path: '/api/meta' })).toBe('Request timed out after 30000ms [GET /api/meta]');
+    expect(describeTimeout('call timed out after 30000ms', undefined)).toBe('Request timed out after 30000ms');
+    expect(describeTimeout('call timed out after 30000ms', { path: 42 })).toBe('Request timed out after 30000ms');
   });
 
   it('forwards the ordered bootstrap capability through the GUI session view wrapper', async () => {

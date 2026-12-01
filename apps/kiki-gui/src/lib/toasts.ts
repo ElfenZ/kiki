@@ -44,7 +44,7 @@ export interface ToastInput {
    * of a change that already happened; it never commits a deferred one.
    */
   readonly undo?: ToastUndo;
-  /** Overrides the auto-dismiss delay; undo toasts default to UNDO_TOAST_MS. */
+  /** Overrides the auto-dismiss delay; defaults: errors ERROR_TOAST_AUTO_DISMISS_MS, undo UNDO_TOAST_MS. */
   readonly durationMs?: number;
 }
 
@@ -59,8 +59,10 @@ export interface ToastItem extends ToastInput {
   readonly id: number;
 }
 
-/** Success/info toasts self-dismiss after this long; errors stay sticky. */
+/** Success/info toasts self-dismiss after this long. */
 export const TOAST_AUTO_DISMISS_MS = 3600;
+/** Errors self-dismiss too, but later: long enough to read and copy the message. */
+export const ERROR_TOAST_AUTO_DISMISS_MS = 10000;
 export const MAX_TOASTS = 5;
 /** How long an undo stays offered. Hovering or focusing the toast pauses it. */
 export const UNDO_TOAST_MS = 8000;
@@ -84,7 +86,7 @@ function removeLocalToast(id: number): void {
 }
 
 export function toastTimeoutFor(item: ToastItem): number {
-  return item.tone === 'error' ? 0 : (item.durationMs ?? TOAST_AUTO_DISMISS_MS);
+  return item.durationMs ?? (item.tone === 'error' ? ERROR_TOAST_AUTO_DISMISS_MS : TOAST_AUTO_DISMISS_MS);
 }
 
 export function addItemToManager(item: ToastItem): void {
@@ -92,7 +94,9 @@ export function addItemToManager(item: ToastItem): void {
     id: String(item.id),
     title: item.text,
     type: item.undo !== undefined ? 'undo' : item.tone,
-    timeout: toastTimeoutFor(item),
+    // The card owns the countdown so expanding its details pauses both the
+    // timeout and its progress line without resetting either.
+    timeout: 0,
     priority: item.tone === 'error' ? 'high' : 'low',
     data: item,
     onClose: () => {
@@ -214,14 +218,12 @@ export function dismissToast(id: number): void {
   emit();
 }
 
-/** Dismiss sticky error toasts on route navigation while preserving success/undo feedback. */
+/** Compatibility helper for mobile route transitions; errors still auto-dismiss on their own. */
 export function clearErrorToasts(): void {
   const errorToasts = toasts.filter((item) => item.tone === 'error');
   if (errorToasts.length === 0) return;
   toasts = toasts.filter((item) => item.tone !== 'error');
-  for (const item of errorToasts) {
-    toastManager.close(String(item.id));
-  }
+  for (const item of errorToasts) toastManager.close(String(item.id));
   emit();
 }
 
