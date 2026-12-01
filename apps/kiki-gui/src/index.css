@@ -820,6 +820,20 @@ html[data-input='touch'] [data-sidebar-compact-row] {
   --sidebar-row-end-cover: 32px;
 }
 
+/* An inbox row states how many actions it holds instead of a fixed cover, so
+ * the title fades exactly where the cluster begins. The cluster is n × 28px at
+ * a mouse and n × 40px once the last pointer was a finger (`touch-input:`, the
+ * same variant the buttons use), inset 4px from the row's right edge, so its
+ * left edge sits `n × size + 4` from that edge. A snoozed row's wake button is a
+ * text label with no fixed box and states its own cover instead. */
+[data-inbox-row][data-sidebar-compact-row] {
+  --sidebar-row-end-cover: calc(var(--sidebar-row-action-count, 1) * 28px + 4px);
+}
+
+html[data-input='touch'] [data-inbox-row][data-sidebar-compact-row] {
+  --sidebar-row-end-cover: calc(var(--sidebar-row-action-count, 1) * 40px + 4px);
+}
+
 [data-sidebar-compact-row]:is(:hover, :focus-within, [data-sidebar-actions-open]) .sidebar-row-title,
 html[data-input='touch'] [data-sidebar-compact-row] .sidebar-row-title {
   mask-image: linear-gradient(to left, transparent var(--sidebar-row-end-cover), black calc(var(--sidebar-row-end-cover) + 10px));

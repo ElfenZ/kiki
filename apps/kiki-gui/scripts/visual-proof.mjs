@@ -3826,8 +3826,36 @@ async function scenarioSidebarInbox() {
 
   // 2. Hover + @base-ui/react snooze popover on a done row (desktop only so touch drawer stays clean).
   if (!narrow) {
+    // Triage actions belong to the pointer in use, not to the media query: a
+    // touchscreen laptop reports `pointer: coarse` for its mouse, which used to
+    // render 40px buttons and leave a title that reads as clickable on top of
+    // them. At a mouse they stay 28px, and the title's fade must start exactly
+    // where the cluster begins so the row's title never sits under a button.
     const doneRow = page.locator('[data-inbox-row="session_inbox_done"]');
     await doneRow.hover();
+    const cluster = await doneRow.evaluate((node) => {
+      const row = node.getBoundingClientRect();
+      const actions = node.querySelector('[data-inbox-actions]').getBoundingClientRect();
+      const title = node.querySelector('[data-inbox-title]');
+      const titleRect = title.getBoundingClientRect();
+      const fade = getComputedStyle(title).maskImage.match(/(\d+(?:\.\d+)?)px/);
+      return {
+        button: Math.round(actions.height),
+        clusterLeft: Math.round(actions.left - row.left),
+        // The mask runs from the title's own right edge, so translate the fade
+        // start into row coordinates before comparing it with the cluster.
+        fadeStart: fade === null ? null : Math.round(titleRect.right - Number(fade[1]) - row.left),
+        titleRight: Math.round(titleRect.right - row.left),
+        input: document.documentElement.dataset.input,
+      };
+    });
+    console.log(`[check] sidebar-inbox row actions: ${JSON.stringify(cluster)}`);
+    if (cluster.input !== 'touch' && cluster.button !== 28) {
+      throw new Error(`sidebar-inbox: mouse row actions are ${cluster.button}px, expected 28px`);
+    }
+    if (cluster.fadeStart !== null && cluster.fadeStart > cluster.clusterLeft) {
+      throw new Error(`sidebar-inbox: title is still visible at ${cluster.fadeStart}px but the actions begin at ${cluster.clusterLeft}px`);
+    }
     await doneRow.locator('[data-inbox-action="snooze"]').click();
     await page.locator('[data-snooze-preset="1h"]').waitFor({ state: 'visible', timeout: 5_000 });
     await shot('sidebar-inbox-snooze-popover');

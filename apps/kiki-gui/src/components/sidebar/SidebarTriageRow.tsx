@@ -91,7 +91,7 @@ function formatClock(ms: number, locale: string): string {
 }
 
 const ACTION_BTN =
-  'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:h-10 pointer-coarse:w-10';
+  'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink touch-input:h-10 touch-input:w-10';
 
 export function SidebarTriageRow({
   item,
@@ -138,7 +138,14 @@ export function SidebarTriageRow({
   const showRestore = bucket === 'archived' && onRestore !== undefined;
   const hasActions = showSettle || showSnooze || showArchive || showWake || showRestore;
   const actionCount = [showSettle, showSnooze, showArchive, showRestore].filter(Boolean).length;
-  const endCover = showWake ? 64 : actionCount * 28 + 2;
+  // The cover is the action cluster's real width, so the title fades exactly
+  // where the buttons begin instead of running underneath them. The wake
+  // button is a text label with no fixed box, so it states its own cover.
+  const rowStyle = hasActions
+    ? (showWake
+      ? ({ '--sidebar-row-end-cover': '64px' } as CSSProperties)
+      : ({ '--sidebar-row-action-count': actionCount } as CSSProperties))
+    : undefined;
 
   return (
     <div
@@ -150,7 +157,7 @@ export function SidebarTriageRow({
       data-inbox-focused={focused ? 'true' : undefined}
       data-sidebar-compact-row={hasActions ? '' : undefined}
       data-sidebar-actions-open={snoozeOpen ? '' : undefined}
-      style={hasActions ? ({ '--sidebar-row-end-cover': `${endCover}px` } as CSSProperties) : undefined}
+      style={rowStyle}
       onContextMenu={onContextMenu === undefined ? undefined : (event) => {
         event.preventDefault();
         onContextMenu(event.clientX, event.clientY);
