@@ -3318,7 +3318,6 @@ export interface AgentStateSnapshot {
       readonly maxCompletionTokens?: number;
       readonly usedContextTokens?: number;
       readonly usedContextTokensTrusted?: boolean;
-      readonly reasoningHistoryProjected?: boolean;
       readonly maxContextTokens?: number;
       readonly onTraceId?: (traceId: string | null) => void;
       readonly onRequestAttempt?: () => void;

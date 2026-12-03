@@ -73,7 +73,6 @@ export interface ModelRequestParams {
   /** False when the used total is an estimate, not a measurement of this request's context. Defaults to true for direct callers. */
   readonly usedContextTokensTrusted?: boolean;
   /** The caller removed incompatible reasoning; the canonical input count no longer applies. */
-  readonly reasoningHistoryProjected?: boolean;
   readonly maxContextTokens?: number;
   readonly onTraceId?: (traceId: string | null) => void;
   readonly onRequestAttempt?: () => void;

@@ -205,21 +205,23 @@ export class ModelRequesterImpl implements ModelRequester {
     const projectedMessages = projectMessagesForModelTarget(input.messages, reasoningOrigin, {
       unmarkedOpaquePolicy: params?.unmarkedOpaquePolicy,
     });
-    const reasoningHistoryProjected = params.reasoningHistoryProjected === true || projectedMessages !== input.messages;
+    const historyUnchanged = projectedMessages === input.messages;
     const configured = this.model.generationParameters;
     const preferredTokens = this.model.maxCompletionTokens;
     const requestedTokens = params?.maxCompletionTokens;
     const limit = Math.min(preferredTokens ?? Infinity, requestedTokens ?? Infinity, this.model.maxOutputSize ?? Infinity);
     const maxContextTokens = params?.maxContextTokens ?? this.model.maxContextSize;
-    const canSubtractUsedContext = maxContextTokens > 0 && !reasoningHistoryProjected && params.usedContextTokensTrusted !== false;
-    const hasWindow = maxContextTokens > 0 && (reasoningHistoryProjected || canSubtractUsedContext);
-    const usedContextTokens = canSubtractUsedContext ? params.usedContextTokens : undefined;
-    const available = hasWindow ? maxContextTokens - (usedContextTokens ?? 0) : Infinity;
+    const canClampToWindow =
+      maxContextTokens > 0 &&
+      params?.usedContextTokensTrusted !== false &&
+      historyUnchanged;
+    const usedContextTokens = canClampToWindow ? params?.usedContextTokens : undefined;
+    const available = canClampToWindow ? maxContextTokens - (usedContextTokens ?? 0) : Infinity;
     if (available <= 0) {
       throw new Error2(CONFIG_INVALID_ERROR_CODE, `Model "${this.model.id}" has no remaining context for output`);
     }
     const cap = Math.min(limit, available);
-    const hasBudget = Number.isFinite(limit) || (hasWindow && (params.maxContextTokens !== undefined || (usedContextTokens ?? 0) > 0));
+    const hasBudget = Number.isFinite(limit) || (canClampToWindow && (params?.maxContextTokens !== undefined || (usedContextTokens ?? 0) > 0));
     const modelRequestParams = { ...this.model.requestParams };
     if (isApiDefault(configured?.temperature)) delete modelRequestParams['temperature'];
     if (isApiDefault(configured?.topP)) delete modelRequestParams['top_p'];

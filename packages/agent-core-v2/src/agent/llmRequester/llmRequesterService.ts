@@ -1001,7 +1001,6 @@ export class AgentLLMRequesterService extends Disposable implements IAgentLLMReq
                 capturedProviderEvidence = evidence;
               }
             : undefined,
-          reasoningHistoryProjected: targetMessages !== providerMessages,
           usedContextTokensTrusted: params.usedContextTokensTrusted === true &&
             this.tokenCounting.isCurrentContextMeasured() &&
             isUnchangedModelHistory(this.context.get(), request.messages) &&

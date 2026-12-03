@@ -1136,33 +1136,29 @@ describe('dynamic protocol adapter generations', () => {
 });
 
 describe('opaque reasoning target provenance (#76)', () => {
-  it.each([undefined, false, true])('uses the target window after removing incompatible reasoning (trusted: %s)', async (trusted) => {
+  it.each([
+    [undefined, 9000],
+    [true, 9000],
+    [true, 1999],
+    [false, 9000],
+  ])('treats the used-context count as unknown once incompatible reasoning is removed (trusted: %s, used: %s)', async (trusted, used) => {
     const provider = new FakeChatProvider();
     const history: Message[] = [
+      { role: 'user', content: [{ type: 'text', text: 'hello' }], toolCalls: [] },
       { role: 'assistant', content: [{ type: 'think', think: '', encrypted: 'legacy-signature' }], toolCalls: [] },
     ];
     await collect(new ModelRequesterImpl(modelWith(staticAuth()), registryReturning(provider)).request(
       { ...INPUT, messages: history },
       undefined,
-      { unmarkedOpaquePolicy: 'omit', usedContextTokens: 9000, usedContextTokensTrusted: trusted, maxContextTokens: 2000 },
+      {
+        unmarkedOpaquePolicy: 'omit', maxContextTokens: 2000, usedContextTokens: used,
+        usedContextTokensTrusted: trusted, maxCompletionTokens: 500,
+      },
     ));
-    expect(provider.calls[0]?.history).toEqual([]);
-    expect(provider.calls[0]?.options?.maxCompletionTokens).toBe(2000);
+    expect(provider.calls[0]?.history).toEqual([history[0]]);
+    expect(provider.calls[0]?.options?.maxCompletionTokens).toBe(500);
     expect(provider.calls[0]?.options?.usedContextTokens).toBeUndefined();
-    expect(history[0]?.content).toEqual([{ type: 'think', think: '', encrypted: 'legacy-signature' }]);
-  });
-
-  it('keeps the target window ceiling when the agent already projected reasoning', async () => {
-    const provider = new FakeChatProvider();
-    const params = {
-      reasoningHistoryProjected: true,
-      maxContextTokens: 2000,
-      usedContextTokens: 9000,
-      usedContextTokensTrusted: false,
-    } as const;
-    await collect(new ModelRequesterImpl(modelWith(staticAuth()), registryReturning(provider)).request(INPUT, undefined, params));
-    expect(provider.calls[0]?.options?.maxCompletionTokens).toBe(2000);
-    expect(provider.calls[0]?.options?.usedContextTokens).toBeUndefined();
+    expect(history[1]?.content).toEqual([{ type: 'think', think: '', encrypted: 'legacy-signature' }]);
   });
 
   it('stamps reasoningOrigin without secrets, replays on same/alias/effort-changed targets, omits across model/endpoint/protocol switches while preserving canonical history and tool signatures, and replays again on switch-back', async () => {
