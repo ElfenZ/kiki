@@ -113,7 +113,7 @@ describe('browser components in isolated Kiki home', () => {
     expect(spawnProbe).not.toHaveBeenCalled();
   }, 30_000);
 
-  it.skipIf(process.platform !== 'win32')('gives the Chrome sandbox read and execute access after install, reuse and update', async () => {
+  it.skipIf(process.platform !== 'win32')('grants the Chrome sandbox read and execute access on install, update and first reuse only', async () => {
     const paths = browserResourcePaths(home);
     const aclFile = join(home, 'chrome-acl.txt');
     const icacls = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'icacls.exe');
@@ -131,6 +131,9 @@ describe('browser components in isolated Kiki home', () => {
     execFileSync(icacls, [paths.chromeDirectory, '/remove:g', sandboxSid, '/T', '/Q']);
     expect(await readExecutableAcl()).not.toMatch(sandboxRx);
     const noFetch: typeof fetch = async () => { throw new Error('An installed browser must not download again'); };
+    await installBrowserChrome(home, () => {}, noFetch);
+    expect(await readExecutableAcl()).not.toMatch(sandboxRx);
+    await rm(join(paths.chromeDirectory, '.sandbox-acl'));
     await installBrowserChrome(home, () => {}, noFetch);
     expect(await readExecutableAcl()).toMatch(sandboxRx);
     await updateBrowserChrome(home, () => {}, fetchSource);
