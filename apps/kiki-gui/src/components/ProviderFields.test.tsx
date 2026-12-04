@@ -557,8 +557,8 @@ describe('ProviderEditor save channel', () => {
   it('keeps provider A draft and baseline through provider B save and real query invalidation', async () => {
     const { container } = await renderSurface(<ConnectionsTab />);
     const editors = [...container.querySelectorAll<HTMLDetailsElement>('#st-card-providers details, #st-card-auth details')];
-    const first = editors.find((editor) => editor.getAttribute('data-connection-row') === 'edge:gateway')!;
-    const second = editors.find((editor) => editor.getAttribute('data-connection-row') === 'managed:kimi-code')!;
+    const first = editors.find((editor) => editor.dataset.connectionRow === 'edge:gateway')!;
+    const second = editors.find((editor) => editor.dataset.connectionRow === 'managed:kimi-code')!;
     await act(async () => { for (const editor of editors) editor.open = true; });
     const baseUrl = [...first.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
     await act(async () => { setInputValue(baseUrl, 'https://draft.example.test/v1'); });
@@ -1000,13 +1000,27 @@ describe('ProviderEditor save channel', () => {
     expect(updateModel).not.toHaveBeenCalled();
   });
 
-  it('reports an empty refresh result as unsupported instead of unchanged success', async () => {
+  it('labels suggestions read from the local Codex cache instead of calling them fetched', async () => {
+    const items = [{ provider_id: 'edge:gateway', fetched_at: Date.parse('2026-11-19T01:40:40Z'), attempted_at: 100, source: 'local_codex_cache', models: [{ remote_id: 'gpt-6.2-sol' }] }];
+    refreshProvider.mockImplementation(async () => {
+      listDiscoveredModels.mockResolvedValue({ items });
+      return { changed: [], unchanged: [], failed: [], discovered: items };
+    });
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, vi.fn(async () => {}));
+    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain('Listed 1 models from this computer’s Codex cache');
+    expect(container.textContent).toContain('not from a live request');
+    expect(createModel).not.toHaveBeenCalled();
+  });
+
+  it('reports an empty refresh result as manually maintained instead of unchanged success', async () => {
     refreshProvider.mockResolvedValue({ changed: [], unchanged: [], failed: [] });
     const onSaved = vi.fn(async () => {});
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, onSaved);
     await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
 
-    expect(container.textContent).toContain('This provider has no refreshable catalog source.');
+    expect(container.textContent).toContain('This connection’s models are maintained manually; no connection test or remote fetch was run.');
     expect(container.textContent).not.toContain('Catalog unchanged.');
     expect(onSaved).not.toHaveBeenCalled();
   });
@@ -1226,7 +1240,7 @@ describe('Connections list', () => {
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-first-run-lane="account"]')!.click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const methods = [...container.querySelectorAll<HTMLElement>('[data-oauth-method]')];
-    expect(methods.map((row) => row.getAttribute('data-oauth-method'))).toEqual(['kimi-code', 'openai-codex']);
+    expect(methods.map((row) => row.dataset.oauthMethod)).toEqual(['kimi-code', 'openai-codex']);
     expect(methods[1]!.querySelector('[data-account-sign-in-button]')).not.toBeNull();
 
     // Switching to key lane and pressing "Add it in Settings" opens the full NewProviderWizard inside the same add flow.
@@ -1264,10 +1278,10 @@ describe('Connections list', () => {
 
     // The filter is the configured provider id, not the credential: a spent
     // Grok token still has a connection, and that row is where it is recovered.
-    const offered = [...panel!.querySelectorAll('[data-oauth-method]')].map((row) => row.getAttribute('data-oauth-method'));
+    const offered = [...panel!.querySelectorAll('[data-oauth-method]')].map((row) => row.dataset.oauthMethod);
     expect(offered).toEqual(['openai-codex']);
     // And both connections are still on the list, Grok among them.
-    expect([...container.querySelectorAll('[data-connection-row]')].map((row) => row.getAttribute('data-connection-row')))
+    expect([...container.querySelectorAll('[data-connection-row]')].map((row) => row.dataset.connectionRow))
       .toEqual(expect.arrayContaining(['managed:kimi-code', 'managed:grok-build']));
   });
   });

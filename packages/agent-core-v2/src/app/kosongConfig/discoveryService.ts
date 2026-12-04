@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { decisionProtocolForProviderType, type ProbeProviderRequest, type ProbeProviderResponse } from '@kiki/protocol';
 import {
   probeProviderModels,
+  readCodexModelsCache,
   refreshProviderModels,
   isManagedKimiCodeBaseUrl,
   isOpenPlatformId,
@@ -167,7 +168,7 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
       }
       if (this.effectiveModelSource(provider) === 'static') {
         this.discovered.delete(options.providerId);
-        return { changed: [], unchanged: [options.providerId], failed: [] };
+        return (await this.discoverLocalCodexModels(options.providerId, provider)) ?? { changed: [], unchanged: [], failed: [] };
       }
     }
 
@@ -255,6 +256,45 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
       }
     }
     return matches;
+  }
+
+  private async discoverLocalCodexModels(
+    providerId: string,
+    provider: ProviderConfig,
+  ): Promise<RefreshProviderModelsResponse | undefined> {
+    const source = provider.oauth?.source;
+    if (source?.kind !== 'local_original' || source.provider !== 'openai-codex') return undefined;
+    const attemptedAt = Date.now();
+    const connection = connectionFingerprint(this.readUserConfigShape().providers[providerId]);
+    let failure: string | undefined;
+    try {
+      const cache = await readCodexModelsCache(source.homeDir);
+      if (cache === undefined) failure = 'No models_cache.json was found in the linked Codex home. Run Codex once, then refresh again.';
+      else if (cache.models.length === 0) failure = 'The linked Codex home lists no visible models.';
+      else {
+        this.discovered.set(providerId, {
+          connection,
+          value: {
+            provider_id: providerId,
+            fetched_at: cache.fetchedAt,
+            attempted_at: attemptedAt,
+            source: 'local_codex_cache',
+            models: cache.models.map(toDiscoveredModel),
+          },
+        });
+      }
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
+    }
+    if (failure !== undefined) return { changed: [], unchanged: [], failed: [{ provider: providerId, reason: failure }] };
+    const response: RefreshProviderModelsResponse = {
+      changed: [],
+      unchanged: [],
+      failed: [],
+      discovered: (await this.listDiscoveredModels()).items.filter((group) => group.provider_id === providerId),
+    };
+    this.events.publish(new ModelCatalogChanged({ payload: response }));
+    return response;
   }
 
   private effectiveModelSource(provider: ProviderConfig): ModelSource | undefined {
