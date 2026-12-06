@@ -79,6 +79,7 @@ export interface SessionMenuProps {
   readonly y: number;
   readonly onClose: () => void;
   readonly onRename: () => void;
+  readonly onRebindCwd?: (cwd: string) => Promise<import('@kiki/protocol').RebindSessionCwdResponse>;
   readonly onTogglePin: () => void;
   readonly onTogglePrivate: () => void;
   readonly onCreateBranch: (seed: SessionSeedMode) => void;
@@ -205,6 +206,7 @@ function SessionMenuEntries({
   activeSessionId,
   onClose,
   onRename,
+  onRebindCwd,
   onTogglePin,
   onTogglePrivate,
   onCreateBranch,
@@ -229,7 +231,7 @@ function SessionMenuEntries({
   onOpenSeedSubmenu?: (kind: 'branch' | 'fork') => void;
 }) {
   const host = useHost();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const archived = session.archived === true;
   const canTogglePrivate = session.ephemeral !== true && !isSubagentSession(session);
   const canBranchOrFork = !isRemote && canTogglePrivate;
@@ -244,6 +246,23 @@ function SessionMenuEntries({
   return (
     <>
       {renderExtraEntries(extraTopEntries, onClose)}
+      {!isRemote && !scopeId.startsWith('ssh:') && session.ephemeral !== true && session.worktree === undefined && host.pickDirectory !== undefined && onRebindCwd !== undefined ? (
+        <button type="button" role="menuitem" data-menu-item="rebind-cwd" className={SESSION_ROW_MENU_ITEM} onClick={() => {
+          onClose();
+          void (async () => {
+            try {
+              const picked = await host.pickDirectory!();
+              if (picked === null) return;
+              const result = await onRebindCwd(picked);
+              pushToast({ tone: result.changed ? 'success' : 'info', text: t(result.changed ? 'menu.changeWorkingDirectoryDone' : 'menu.changeWorkingDirectoryUnchanged') });
+            } catch (error) {
+              pushToast({ tone: 'error', text: t('menu.changeWorkingDirectoryFailed', { detail: errorText(locale, error) }) });
+            }
+          })();
+        }}>
+          {t('menu.changeWorkingDirectory')}
+        </button>
+      ) : null}
       {onToggleThreadDisplay !== undefined && sessionRelationOf(session)?.kind === 'thread' ? (
         <>
           <button type="button" role="menuitem" data-menu-item="thread-display" className={SESSION_ROW_MENU_ITEM} onClick={onToggleThreadDisplay}>
@@ -1052,6 +1071,11 @@ export function useSessionContextMenu(options: {
           onRename={() => {
             setRenaming(menu.session);
             setMenu(null);
+          }}
+          onRebindCwd={client?.klient?.rest === undefined ? undefined : async (cwd) => {
+            const result = await client.klient.rest!.sessions.rebindCwd(menu.session.id, { cwd });
+            refreshAll();
+            return result;
           }}
           onTogglePin={() => { handleTogglePin(menu.session); }}
           onTogglePrivate={() => { handleTogglePrivate(menu.session); }}

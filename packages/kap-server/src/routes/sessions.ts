@@ -149,6 +149,8 @@ import {
   undoSessionRequestSchema,
   undoSessionResponseSchema,
   updateSessionProfileRequestSchema,
+  rebindSessionCwdRequestSchema,
+  rebindSessionCwdResponseSchema,
   emptySessionUsage,
   sessionSchema,
   workspaceIdSchema,
@@ -1152,6 +1154,35 @@ export function registerSessionsRoutes(
     getProfileRoute.path,
     getProfileRoute.options,
     getProfileRoute.handler as Parameters<SessionRouteHost['get']>[2],
+  );
+
+  const rebindCwdRoute = defineRoute({
+    method: 'POST',
+    path: '/sessions/{session_id}/cwd',
+    params: sessionIdParamSchema,
+    body: rebindSessionCwdRequestSchema,
+    success: { data: rebindSessionCwdResponseSchema },
+    errors: {
+      [ErrorCode.VALIDATION_FAILED]: { detailsSchema },
+      [ErrorCode.SESSION_NOT_FOUND]: {},
+      [ErrorCode.SESSION_BUSY]: {},
+      [ErrorCode.SESSION_INDEX_BUILDING]: {},
+      [ErrorCode.FS_PATH_NOT_FOUND]: {},
+    },
+    description: 'Change the working directory of one unloaded session',
+    tags: ['sessions'],
+  }, async (req, reply) => {
+    try {
+      const result = await core.accessor.get(ISessionManager).rebindCwd(req.params.session_id, req.body.cwd);
+      reply.send(okEnvelope(result, req.id));
+    } catch (error) {
+      sendMappedError(reply, req, error);
+    }
+  });
+  app.post(
+    rebindCwdRoute.path,
+    rebindCwdRoute.options,
+    rebindCwdRoute.handler as Parameters<SessionRouteHost['post']>[2],
   );
 
   const updateProfileRoute = defineRoute(

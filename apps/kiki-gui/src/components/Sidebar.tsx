@@ -3986,6 +3986,11 @@ export function Sidebar({
             setRenaming(menuItem);
             setMenu(null);
           }}
+          onRebindCwd={async (cwd) => {
+            const result = await clientForSpace(menuItem.spaceKey).klient.rest!.sessions.rebindCwd(menuItem.session.id, { cwd });
+            refreshSessions();
+            return result;
+          }}
           onTogglePin={() => { togglePin(menuItem.session, menuItem.spaceKey); }}
           onTogglePrivate={() => { togglePrivate(menuItem.session, menuItem.spaceKey); }}
           onCreateBranch={(seed) => { runCreateBranch(menuItem.session, seed); }}
