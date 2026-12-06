@@ -106,8 +106,9 @@ export async function promoteResourcePath(staged: string, destination: string): 
   try { await rename(staged, destination); }
   catch (error) {
     if (replaced) {
+      const replaceError = error;
       try { await rename(previous, destination); }
-      catch (error) { throw new AggregateError([error, error], `Browser resource replacement failed; previous files remain at ${previous}`, { cause: rollback }); }
+      catch (error) { throw new AggregateError([replaceError, error], `Browser resource replacement failed; previous files remain at ${previous}`, { cause: error }); }
     }
     throw error;
   }
