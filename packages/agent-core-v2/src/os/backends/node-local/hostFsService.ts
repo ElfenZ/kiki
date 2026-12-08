@@ -1,4 +1,6 @@
 import {
+  access,
+  constants,
   appendFile,
   copyFile as nodeCopyFile,
   lstat,
@@ -214,6 +216,11 @@ export class HostFileSystem implements IHostFileSystem {
     } catch (error) {
       throw toHostFsError(error, { path, op: 'lstat' });
     }
+  }
+
+  async assertReadableWritableDirectory(path: string): Promise<void> {
+    if (!(await this.stat(path)).isDirectory) throw new Error('Expected a directory');
+    await access(path, constants.R_OK | constants.W_OK | (process.platform === 'win32' ? 0 : constants.X_OK));
   }
 
   async readdir(path: string): Promise<readonly HostDirEntry[]> {

@@ -402,6 +402,7 @@ Claude ACP、Codex ACP 与 Codex app-server 提供独立的本机历史目录。
 | `GET /api/sessions/{session_id}` | 读取单个会话 |
 | `GET /api/sessions/{session_id}/profile` | 读取会话档案 |
 | `POST /api/sessions/{session_id}/profile` | 更新标题、私密状态、元数据或 Agent 配置 |
+| `POST /api/sessions/{session_id}/move` | 预检或移动已卸载的会话 |
 | `POST /api/sessions/{session_id}:{action}` | 会话动作：`fork` / `compact` / `undo` / `abort`（请求体或查询参数可带可选 `agent_id`）/ `btw` / `branch` / `archive` / `restore` |
 | `POST /api/sessions/{session_id}/agents/{agent_id}:promote` | 把子智能体复制成新的顶层会话 |
 | `POST /api/sessions/{session_id}:delete-archived` | 永久删除已归档对话及仍附属的归档对话 |
@@ -416,6 +417,12 @@ Claude ACP、Codex ACP 与 Codex app-server 提供独立的本机历史目录。
 | `GET /api/sessions/{session_id}/skills` | 读取会话技能目录 |
 | `POST /api/sessions/{session_id}/export` | 导出会话与诊断信息（zip 流，不走信封） |
 | `GET /api/sessions/{session_id}/snapshot` | 客户端重建用全量快照（含 `as_of_seq` 与 `epoch`） |
+
+#### 移动已卸载的会话
+
+`POST /api/sessions/{session_id}/move` 将已保存的会话移到已注册的本地工作区。先发送 `target_workspace_id` 和 `dry_run: true`。`ready` 返回目标 `cwd`；`blocked` 返回阻止移动的原因代码，以及相关的附属会话 ID。
+
+执行时发送 `dry_run: false`，并将预检得到的路径填入 `confirm_cwd`。如果无法找回源工作区根目录，预检时也要通过 `confirm_cwd` 提供确切的目标绝对路径。收到 `preview_changed` 时请重新预检。收到 `publication_pending` 后，请对同一目标重试执行请求。发布完成前，会话可能暂时不出现在列表中。
 
 向 `POST /api/sessions` 发送 `"private": true`，可创建持久保存的私密会话。为已隐藏的 Persona 新建会话时，默认设为私密；显式传入 `private: false` 可覆盖默认值。要更改现有会话，向该会话的档案接口发送 `{"private": true}` 或 `{"private": false}`。
 

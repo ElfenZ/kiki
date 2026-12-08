@@ -86,7 +86,8 @@ const archiveSession = vi.fn<(
 ) => Promise<ArchiveFamilyResponse>>();
 /** A family archive that confirmed exactly one conversation. */
 const archived = (id: string): ArchiveFamilyResponse => ({ archived: true, outcomes: [{ id, ok: true }] });
-const rebindCwd = vi.fn();
+const moveSession = vi.fn();
+const registerWorkspace = vi.fn();
 const restoreSession = vi.fn(async () => { throw new Error('not stubbed'); });
 const recoverSession = vi.fn(async (_id: string) => ({ recovered: true }));
 const updateSession = vi.fn(async (_id: string, body: Record<string, unknown>) => ({ id: _id, ...body }));
@@ -133,7 +134,7 @@ vi.mock('../state/connection', () => {
       forkSession: forkSessionMock,
       createBranch: createBranchMock,
       updateSessionProfile,
-      klient: { rest: { rooms: roomRest, sessions: { rebindCwd } } },
+      klient: { rest: { rooms: roomRest, sessions: { moveSession }, workspaces: { list: async () => ({ items: [] }), create: registerWorkspace } } },
     },
     scopeId: connectionScope.id,
     spaceKey: connectionScope.spaceKey,
@@ -1027,26 +1028,27 @@ describe('Sidebar archive feedback', () => {
     return menu;
   }
 
-  it('changes the working directory from the session menu and reports the outcome', async () => {
-    const target = session('s-rebind');
-    const pickDirectory = vi.fn(async () => '/moved');
-    rebindCwd.mockResolvedValueOnce({ cwd: '/moved', changed: true }).mockRejectedValueOnce(new Error('Folder no longer exists'));
+  it('previews a workspace move before confirming it', async () => {
+    const target = session('s-move');
+    registerWorkspace.mockResolvedValueOnce({ id: 'wd_target', root: '/moved', name: 'Moved' });
+    moveSession.mockResolvedValueOnce({ status: 'ready', cwd: '/moved', blockers: [] }).mockResolvedValueOnce({ status: 'moved', cwd: '/moved', blockers: [] });
     const { container } = await mount({
-      sessions: [target],
-      sessionGroups: [{ key: 'today', label: 'Today', items: [target] }],
-    }, { ...browserHost, pickDirectory });
-    const choose = async () => {
-      const menu = await openMenuFor(container, target.id);
-      const entry = menu.querySelector<HTMLButtonElement>('[data-menu-item="rebind-cwd"]');
-      expect(entry?.textContent).toContain('Change working directory');
-      await act(async () => { entry!.click(); });
+      sessions: [target], sessionGroups: [{ key: 'today', label: 'Today', items: [target] }],
+    }, { ...browserHost, pickDirectory: async () => '/moved' });
+    const menu = await openMenuFor(container, target.id);
+    await act(async () => menu.querySelector<HTMLButtonElement>('[data-menu-item="move-workspace"]')!.click());
+    const click = async (label: string) => {
+      const button = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
     };
-    await choose();
-    expect(pickDirectory).toHaveBeenCalledOnce();
-    expect(rebindCwd).toHaveBeenCalledWith(target.id, { cwd: '/moved' });
-    expect(getToasts()).toContainEqual(expect.objectContaining({ tone: 'success', text: expect.stringContaining('Parent and child sessions are unchanged') }));
-    await choose();
-    expect(getToasts()).toContainEqual(expect.objectContaining({ tone: 'error', text: expect.stringContaining('Folder no longer exists') }));
+    await click('Register a folder as workspace');
+    await click('Check move');
+    expect(moveSession).toHaveBeenCalledWith(target.id, expect.objectContaining({ target_workspace_id: 'wd_target', dry_run: true }));
+    expect(document.body.textContent).toContain('New working directory: /moved');
+    await click('Move session');
+    expect(moveSession).toHaveBeenLastCalledWith(target.id, expect.objectContaining({ target_workspace_id: 'wd_target', dry_run: false }));
+    expect(getToasts()).toContainEqual(expect.objectContaining({ tone: 'success' }));
   });
 
   it('says the row is archiving at once, keeps it readable, and never asks twice', async () => {

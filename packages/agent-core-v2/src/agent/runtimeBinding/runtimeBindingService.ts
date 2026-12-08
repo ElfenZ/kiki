@@ -39,6 +39,12 @@ export class AgentRuntimeBindingService implements IAgentRuntimeBindingService {
       const replayed = this.state.get(runtimeBindingKey);
       if (replayed === undefined) {
         void this.dispatcher.dispatch(new RuntimeSetBinding(this.current));
+      } else if (replayed.workspaceId !== this.session.workspaceId && replayed.runtimeId === 'local' &&
+        this.session.workspaceMoveOrigins?.includes(replayed.workspaceId) === true) {
+        const relocated = { workspaceId: this.session.workspaceId, runtimeId: 'local' };
+        await this.dispatcher.dispatch(new RuntimeSetBinding(relocated));
+        await this.dispatcher.flush();
+        this.state.set(agentRuntimeBindingKey, relocated);
       } else {
         this.assertSessionWorkspace(replayed);
         this.state.set(agentRuntimeBindingKey, replayed);

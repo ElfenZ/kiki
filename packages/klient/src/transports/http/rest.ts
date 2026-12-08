@@ -279,7 +279,7 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
         `/sessions/${encodeURIComponent(sessionId)}:undo`,
         { method: 'POST', body },
       ),
-      rebindCwd: (sessionId, body) => transport.json(`/sessions/${encodeURIComponent(sessionId)}/cwd`, { method: 'POST', body }),
+      moveSession: (sessionId, body) => transport.json(`/sessions/${encodeURIComponent(sessionId)}/move`, { method: 'POST', body }),
       updateProfile: (sessionId: string, body: UpdateSessionProfileRequest) => transport.json<Session>(
         `/sessions/${encodeURIComponent(sessionId)}/profile`,
         { method: 'POST', body },
@@ -602,6 +602,7 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
     },
 
     workspaces: {
+      create: (body) => transport.json('/workspaces', { method: 'POST', body }),
       list: () => transport.json('/workspaces'),
       listCatalog: (opts, options) => transport.json('/workspaces', {
         query: opts?.includeTrust === true ? { view: 'catalog', include_trust: '1' } : { view: 'catalog' },

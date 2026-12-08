@@ -741,6 +741,7 @@ describe('AgentLifecycleService', () => {
       controllerIx.stub(ILogService, noopLog);
       controllerIx.stub(ITelemetryService, ix.get(ITelemetryService));
       controllerIx.stub(IAppendLogStore, ix.get(IAppendLogStore));
+      controllerIx.stub(IFileSystemStorageService, ix.get(IFileSystemStorageService));
       controllerIx.stub(IAtomicDocumentStore, ix.get(IAtomicDocumentStore));
       controllerIx.set(ISessionLifecycleService, new SyncDescriptor(SessionLifecycleService, [{}]));
       const controller = controllerIx.get(ISessionLifecycleService);

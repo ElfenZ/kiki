@@ -5,4 +5,4 @@
 "@kiki/session-core": patch
 ---
 
-Use **Change working directory…** in the desktop session menu to reconnect an unloaded session to a moved project folder.
+Move an unloaded session to another registered workspace with **Move to workspace…** in its sidebar menu.

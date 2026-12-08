@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
@@ -6,8 +8,8 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
 import {
-  agentScopeOf, getLiveSessionById, IAgentExecutionService, IAgentLifecycleService, IAgentTaskService,
-  IAppendLogStore, IEventDispatcher, IFileService, IFileSystemStorageService, IHomeRuntimeService,
+  agentScopeOf, getLiveSessionById, IAgentRuntimeBindingService, IAgentExecutionService, IAgentLifecycleService, IAgentTaskService,
+  IAppendLogStore, IAtomicDocumentStore, IEventDispatcher, IFileService, IFileSystemStorageService, IHomeRuntimeService,
   IMcpOAuthService, IPluginHostService, IRetainedUsageService, ISessionContext, ISessionIndex,
   ISessionIndexMirror, ISessionManager, ISessionMetadata, ITelemetryService, IThreadCommunicationService,
   IThreadMailboxStore, IUsageFactStore, IUsageReadModel, IWorktreeService, type ServiceIdentifier,
@@ -245,7 +247,6 @@ async function bootClientFlowHost(home: string): Promise<RunningServer> {
 function createProviderHarness(getWorkspace: () => string) {
   let hold = false;
   let readTool = false;
-  let readPath: string | undefined;
   const held = new Set<ServerResponse>();
   const requests: ModelRequest[] = [];
   const server: Server = createServer((request, response) => {
@@ -261,7 +262,7 @@ function createProviderHarness(getWorkspace: () => string) {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const tool = readTool && requests.length === 1;
       const delta = tool
-        ? { tool_calls: [{ index: 0, id: 'private-read', type: 'function', function: { name: 'Read', arguments: JSON.stringify({ path: readPath ?? join(getWorkspace(), 'example.txt') }) } }] }
+        ? { tool_calls: [{ index: 0, id: 'private-read', type: 'function', function: { name: 'Read', arguments: JSON.stringify({ path: join(getWorkspace(), 'example.txt') }) } }] }
         : { content: 'local model completed' };
       response.end(`data: ${JSON.stringify({ id: 'local-response', choices: [{ index: 0, delta, finish_reason: tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 3, total_tokens: 4 } })}\n\ndata: [DONE]\n\n`);
     })();
@@ -270,14 +271,12 @@ function createProviderHarness(getWorkspace: () => string) {
     server, held, requests,
     get hold() { return hold; }, set hold(v: boolean) { hold = v; },
     get readTool() { return readTool; }, set readTool(v: boolean) { readTool = v; },
-    set readPath(v: string | undefined) { readPath = v; },
     reset() {
       for (const r of held) r.destroy();
       held.clear();
       requests.length = 0;
       hold = false;
       readTool = false;
-      readPath = undefined;
     },
   };
 }
@@ -454,41 +453,6 @@ describe('GUI shared client against an isolated KAP host (shared server partitio
     await vi.waitFor(() => expect(prov.requests).toHaveLength(count), { timeout: 10_000 });
     await vi.waitFor(async () => expect(await client.klient.session(id).status()).toBe('idle'), { timeout: 10_000 });
   }
-
-  it('rebinds a cold session through HTTP and reads relative to its moved working directory', async () => {
-    const oldPath = await nextWorkspace();
-    const cwd = `${oldPath}-moved`;
-    await writeFile(join(oldPath, 'example.txt'), 'Rebound working-directory fixture');
-    const id = (await client.createSession({ metadata: { cwd: oldPath }, agent_config: { permission_mode: 'auto' } })).id;
-    const core = host.core.accessor;
-    const manager = core.get(ISessionManager);
-    const index = core.get(ISessionIndex);
-    const before = await index.get(id);
-    const api = client.klient.rest!.sessions;
-    const events = vi.fn();
-    const subscription = client.klient.events.on('session.metaUpdated', events);
-    try {
-      await subscription.ready;
-      await expect(api.rebindCwd(id, { cwd: oldPath })).rejects.toMatchObject({ code: 40901 });
-      expect(await index.get(id)).toMatchObject({ cwd: oldPath, updatedAt: before?.updatedAt });
-      await manager.close(id);
-      const coldBefore = await index.get(id);
-      await rename(oldPath, cwd);
-      await expect(api.rebindCwd(id, { cwd })).resolves.toEqual({ cwd, changed: true });
-      await vi.waitFor(() => expect(events).toHaveBeenCalledWith(expect.objectContaining({ sessionId: id })));
-      expect(manager.get(id)).toBeUndefined();
-      expect(await client.getSession(id)).toMatchObject({ id, metadata: { cwd } });
-      expect(await index.get(id)).toEqual({ ...coldBefore, cwd });
-      prov.readTool = true;
-      prov.readPath = 'example.txt';
-      await client.submitPrompt(id, { model: 'first', content: [{ type: 'text', text: 'Read the example' }] });
-      await settled(id, 2);
-      expect(JSON.stringify(prov.requests[1])).toContain('Rebound working-directory fixture');
-      expect(manager.get(id)?.accessor.get(ISessionContext).cwd).toBe(cwd);
-    } finally {
-      subscription.dispose();
-    }
-  }, 30_000);
 
   it.each(['auto-compact', 'context-strategy', 'ssh-hosts', 'model-switches', 'mcp-capabilities', 'goal', 'plan', 'context-rebuild'] as const)(
     'keeps main absent after empty session %s reads',
@@ -930,6 +894,132 @@ describe('GUI dedicated lifecycle, privacy, and restart proofs', () => {
       await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     }
   }
+
+  it.each(['checkpoint', 'metadata failure', 'cleanup failure'] as const)('moves a cold session to the registered target bucket and resumes it after restart (%s)', async (mode) => {
+    await withIsolatedHost(async (rig) => {
+      const oldPath = join(rig.home, 'workspace');
+      const cwd = join(rig.home, 'relocated');
+      await writeFile(join(oldPath, 'example.txt'), 'Moved working-directory fixture');
+      const original = await rig.client.createSession({ metadata: { cwd: oldPath }, agent_config: { permission_mode: 'auto' } });
+      const id = original.id;
+      const manager = rig.host.core.accessor.get(ISessionManager);
+      await rig.client.submitPrompt(id, { model: 'first', content: [{ type: 'text', text: 'Persist local binding' }] });
+      await vi.waitFor(() => expect(rig.prov.requests).toHaveLength(1), { timeout: 10_000 });
+      await vi.waitFor(async () => expect(await rig.client.klient.session(id).status()).toBe('idle'), { timeout: 10_000 });
+      const beforeCore = rig.host.core.accessor;
+      const dispatcher = manager.get(id)!.accessor.get(IAgentLifecycleService).get('main')!.accessor.get(IEventDispatcher);
+      expect(await dispatcher.saveReplayCheckpoint?.()).toBe(true);
+      await manager.close(id);
+      const sourceScope = `sessions/${original.workspace_id}/${id}`;
+      if (mode === 'metadata failure') {
+        const docs = beforeCore.get(IAtomicDocumentStore);
+        const source = await docs.get<Record<string, unknown>>(sourceScope, 'state.json');
+        await docs.set(`${sourceScope}/session-meta`, 'state.json', { ...source, title: 'Legacy move title', titleKind: 'custom' });
+        await docs.delete(sourceScope, 'state.json');
+      }
+      if (mode !== 'checkpoint') await beforeCore.get(IFileSystemStorageService).delete(`${sourceScope}/agents/main/replay-checkpoints`, 'engine-v1');
+      await rename(oldPath, cwd);
+      const rest = rig.client.klient.rest!;
+      const target = await rest.workspaces.create({ root: cwd });
+      const input = { target_workspace_id: target.id, dry_run: true };
+      if (mode === 'checkpoint') {
+        const child = spawn(process.execPath, [fileURLToPath(import.meta.resolve('tsx/cli')),
+          fileURLToPath(new URL('./sessionMoveLock.child.mts', import.meta.url)), rig.home, sourceScope],
+        { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        const exited = once(child, 'exit');
+        let stderr = '';
+        child.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+        try {
+          await Promise.race([
+            once(child.stdout, 'data').then(([data]) => expect(String(data)).toContain('ready')),
+            exited.then(() => { throw new Error(`Lock fixture exited before readiness: ${stderr}`); }),
+          ]);
+          await expect(rest.sessions.moveSession(id, { ...input, dry_run: false })).resolves.toMatchObject({ status: 'blocked', blockers: [{ code: 'locked' }] });
+        } finally {
+          child.stdin.end();
+          await exited;
+        }
+      }
+      if (mode === 'checkpoint') {
+        const docs = beforeCore.get(IAtomicDocumentStore);
+        const ingressScope = `${sourceScope}/prompt-ingress`;
+        await docs.set(ingressScope, 'index.json', { next: -1 });
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const set = docs.set.bind(docs);
+        const repair = vi.spyOn(docs, 'set').mockImplementation(async (scope, key, data, options) => {
+          if (scope === ingressScope && key === 'index.json') {
+            entered.resolve();
+            await release.promise;
+          }
+          return set(scope, key, data, options);
+        });
+        const listing = fetch(`${rig.endpoint}/api/sessions/${id}/prompts?admission=durable`, {
+          headers: { authorization: `Bearer ${rig.host.localOwnerToken}` },
+        }).then((response) => response.json());
+        try {
+          await Promise.race([entered.promise, listing.then(() => { throw new Error('Prompt index did not enter repair'); })]);
+          await expect(rest.sessions.moveSession(id, { ...input, dry_run: false })).resolves.toMatchObject({ status: 'blocked', blockers: [{ code: 'locked' }] });
+        } finally {
+          release.resolve();
+          try { expect(await listing).toMatchObject({ code: 0 }); }
+          finally { repair.mockRestore(); }
+        }
+        const fileStorage = beforeCore.get(IFileSystemStorageService);
+        const renameFailure = vi.spyOn(fileStorage, 'moveDirectory').mockRejectedValueOnce(new Error('Rename denied before commit'));
+        try {
+          await expect(rest.sessions.moveSession(id, { ...input, dry_run: false })).rejects.toThrow();
+          expect(await beforeCore.get(ISessionIndex).get(id)).toMatchObject({ workspaceId: original.workspace_id });
+          expect(await fileStorage.size(sourceScope, '.staging')).toBeUndefined();
+        } finally { renameFailure.mockRestore(); }
+      }
+      await expect(rest.sessions.moveSession(id, input)).resolves.toMatchObject({ status: 'ready', cwd, blockers: [] });
+      const docs = beforeCore.get(IAtomicDocumentStore);
+      const targetScope = `sessions/${target.id}/${id}`;
+      const set = docs.set.bind(docs);
+      const del = docs.delete.bind(docs);
+      const fault = mode === 'metadata failure'
+        ? vi.spyOn(docs, 'set').mockImplementation(async (scope, key, data, options) => {
+          if (scope === targetScope && key === 'state.json') throw new Error('Interrupted before metadata rewrite');
+          return set(scope, key, data, options);
+        })
+        : mode === 'cleanup failure' ? vi.spyOn(docs, 'delete').mockImplementation(async (scope, key) => {
+          if (scope === 'session-moves') throw new Error('Interrupted before intent cleanup');
+          return del(scope, key);
+        }) : undefined;
+      try {
+        await expect(rest.sessions.moveSession(id, { ...input, dry_run: false })).resolves.toMatchObject({ status: fault === undefined ? 'moved' : 'publication_pending', cwd });
+        if (fault !== undefined) {
+          const index = beforeCore.get(ISessionIndex);
+          expect(await index.get(id)).toBeUndefined();
+          expect(await index.count({ workspaceIds: [original.workspace_id, target.id] })).toBe(0);
+          expect((await index.listRecent({ workspaceIds: [original.workspace_id, target.id], limit: 10 })).items).toEqual([]);
+        }
+      } finally { fault?.mockRestore(); }
+      if (mode === 'cleanup failure') {
+        await expect(rest.sessions.moveSession(id, { ...input, dry_run: false, confirm_cwd: cwd })).resolves.toMatchObject({ status: 'moved', cwd });
+      }
+      const { host, client } = await rig.restart();
+      const core = host.core.accessor;
+      const storage = core.get(IFileSystemStorageService);
+      expect(await storage.list(`sessions/${original.workspace_id}`)).not.toContain(id);
+      expect(await storage.list(`sessions/${target.id}`)).toContain(id);
+      expect(await storage.list('session-moves')).not.toContain(`${id}.json`);
+      const index = core.get(ISessionIndex);
+      await index.prepare();
+      expect(await index.get(id)).toMatchObject({ workspaceId: target.id, cwd });
+      expect(await index.count({ workspaceIds: [original.workspace_id] })).toBe(0);
+      expect(await index.count({ workspaceIds: [target.id] })).toBe(1);
+      expect((await index.listRecent({ workspaceIds: [target.id], limit: 10 })).items.map((item) => item.id)).toEqual([id]);
+      expect(await client.getSession(id)).toMatchObject({ workspace_id: target.id, metadata: { cwd } });
+      await client.klient.rest!.workspaces.remove(original.workspace_id);
+      const resumed = await core.get(ISessionManager).resume(id);
+      expect(resumed?.accessor.get(ISessionContext)).toMatchObject({ workspaceId: target.id, cwd });
+      if (mode === 'metadata failure') expect((await resumed?.accessor.get(ISessionMetadata).read())?.title).toBe('Legacy move title');
+      const main = resumed?.accessor.get(IAgentLifecycleService).get('main');
+      expect(main?.accessor.get(IAgentRuntimeBindingService).current).toEqual({ workspaceId: target.id, runtimeId: 'local' });
+    });
+  }, 60_000);
 
   it('requires an explicit title model and keeps empty triggers manual-only with actionable REST failures', async () => {
     await withIsolatedHost(async ({ home, prov, host, client, endpoint }) => {

@@ -1,6 +1,6 @@
+import { appendSessionLocation } from '#/persistence/sessionLocationLog';
 
-import { dirname, isAbsolute, join } from 'node:path';
-import { workspaceRootKey } from '#/_base/utils/workdir-slug';
+import { dirname, join } from 'node:path';
 
 import type { ServicesAccessor } from '#/_base/di/instantiation';
 import { IBootstrapService } from '#/app/bootstrap/bootstrap';
@@ -14,16 +14,13 @@ import { detachSessionSharedCasAliases } from '#/app/storageGovernance/storageGo
 import { IUsageFactStore } from '#/app/usageFacts/usageFactStore';
 import { Error2, ErrorCodes, isError2 } from '#/errors';
 import { IHostFileSystem } from '#/os/interface/hostFileSystem';
-import { IAppendLogStore } from '#/persistence/interface/appendLogStore';
+import { SESSION_LOCK_SCOPE, sessionLockKey } from '#/persistence/backends/node-fs/fileLock';
 import { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
 import { IFileSystemStorageService } from '#/persistence/interface/storage';
 import { FORKED_FROM_KEY, PROMOTED_FROM_KEY, type SessionMeta } from '#/session/sessionMetadata/sessionMetadata';
 import { normalizeSessionMeta, encodeSessionMeta, withoutAgentStatistics } from '#/session/sessionMetadata/sessionMetadataService';
 
 import { sessionScopeOf, legacySessionMetaScopeOf, workspacePersistenceScope } from './internal/addressing';
-import { subagentWorkspaceRoots } from '#/session/agentLifecycle/subagentMetadata';
-import { readPersistedAgentRuntimeFacts } from '#/session/agentRuntimeFacts';
-import { SessionMetaUpdated } from '#/session/sessionMetadata/sessionMetaEvents';
 import { SessionArchived } from './sessionLifecycleEvents';
 
 export type ColdSessionArchiveOutcome = 'updated' | 'not_found';
@@ -40,6 +37,20 @@ function archiveServices(accessor: ServicesAccessor) {
 }
 
 type ArchiveServices = ReturnType<typeof archiveServices>;
+
+async function withColdWriter<T>(storage: IFileSystemStorageService, index: ISessionIndex, scope: string, summary: SessionSummary, work: () => Promise<T>): Promise<T> {
+  const lock = await storage.acquireLock(SESSION_LOCK_SCOPE, sessionLockKey(scope), {
+    waitForMs: 0, owner: { scope, sessionId: summary.id, workspaceId: summary.workspaceId },
+  });
+  try {
+    if ((await index.get(summary.id))?.workspaceId !== summary.workspaceId) {
+      throw new Error2(ErrorCodes.SESSION_BUSY, 'The session storage owner changed. Retry the operation.');
+    }
+    return await work();
+  } finally {
+    await lock.release();
+  }
+}
 
 function replaceCustomMetadata(
   existing: Record<string, unknown> | undefined,
@@ -71,7 +82,7 @@ export function restoreColdSession(
 }
 
 async function setColdArchived(
-  { index, docs, bootstrap, mirror, event }: ArchiveServices,
+  { index, docs, storage, bootstrap, mirror, event }: ArchiveServices,
   sessionId: string,
   archived: boolean,
   discovered?: SessionSummary,
@@ -85,32 +96,34 @@ async function setColdArchived(
     ),
     sessionId,
   );
-  let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
-  let legacyMetaScope: string | undefined;
-  if (raw === undefined) {
-    legacyMetaScope = legacySessionMetaScopeOf(metaScope);
-    raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
-  }
-  if (raw === undefined) return { kind: 'not_found' };
-  const persisted = normalizeSessionMeta(raw, sessionId);
-  const archivedAt = archived ? persisted.archived ? persisted.archivedAt : Date.now() : undefined;
-  const nextMeta: SessionMeta = { ...persisted, archived, archivedAt };
-  const cwd = nextMeta.cwd ?? summary.cwd;
-  const encoded = encodeSessionMeta(nextMeta);
-  await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
-  if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
-  mirror.record(
-    buildSessionSummary({
-      ...encoded,
-      id: sessionId,
-      workspaceId: summary.workspaceId,
-      cwd,
-    }),
-  );
-  if (archived && !persisted.archived) {
-    event.publish(new SessionArchived({ payload: { sessionId } }));
-  }
-  return { kind: 'updated', workspaceId: summary.workspaceId, cwd, meta: nextMeta };
+  return withColdWriter(storage, index, metaScope, summary, async () => {
+    let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
+    let legacyMetaScope: string | undefined;
+    if (raw === undefined) {
+      legacyMetaScope = legacySessionMetaScopeOf(metaScope);
+      raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
+    }
+    if (raw === undefined) return { kind: 'not_found' };
+    const persisted = normalizeSessionMeta(raw, sessionId);
+    const archivedAt = archived ? persisted.archived ? persisted.archivedAt : Date.now() : undefined;
+    const nextMeta: SessionMeta = { ...persisted, archived, archivedAt };
+    const cwd = nextMeta.cwd ?? summary.cwd;
+    const encoded = encodeSessionMeta(nextMeta);
+    await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
+    if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
+    mirror.record(
+      buildSessionSummary({
+        ...encoded,
+        id: sessionId,
+        workspaceId: summary.workspaceId,
+        cwd,
+      }),
+    );
+    if (archived && !persisted.archived) {
+      event.publish(new SessionArchived({ payload: { sessionId } }));
+    }
+    return { kind: 'updated', workspaceId: summary.workspaceId, cwd, meta: nextMeta };
+  });
 }
 
 export async function tryDeleteColdSession(
@@ -120,14 +133,14 @@ export async function tryDeleteColdSession(
   let bootstrap: IBootstrapService;
   let hostFs: IHostFileSystem;
   let retainedUsage: IRetainedUsageService;
-  let appendLogStore: IAppendLogStore;
   let index: ISessionIndex;
+  let storage: IFileSystemStorageService;
   try {
     bootstrap = accessor.get(IBootstrapService);
     hostFs = accessor.get(IHostFileSystem);
     retainedUsage = accessor.get(IRetainedUsageService);
-    appendLogStore = accessor.get(IAppendLogStore);
     index = accessor.get(ISessionIndex);
+    storage = accessor.get(IFileSystemStorageService);
   } catch {
     return false;
   }
@@ -135,12 +148,13 @@ export async function tryDeleteColdSession(
     workspacePersistenceScope(bootstrap.scope('sessions'), summary.workspaceId),
     summary.id,
   );
-  await retainedUsage.retainDeletedSession(summary);
-  await hostFs.remove(join(bootstrap.homeDir, sessionScope));
-  await index.remove(summary.id);
-  appendLogStore.append('', 'session_index.jsonl', { sessionId: summary.id, deleted: true });
-  await appendLogStore.flush('', 'session_index.jsonl');
-  return true;
+  return withColdWriter(storage, index, sessionScope, summary, async () => {
+    await retainedUsage.retainDeletedSession(summary);
+    await hostFs.remove(join(bootstrap.homeDir, sessionScope));
+    await index.remove(summary.id);
+    await appendSessionLocation(storage, { sessionId: summary.id, deleted: true });
+    return true;
+  });
 }
 
 export interface ColdSessionProfilePatch {
@@ -178,106 +192,51 @@ async function applyColdProfilePatch(
     ),
     sessionId,
   );
-  let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
-  let legacyMetaScope: string | undefined;
-  if (raw === undefined) {
-    legacyMetaScope = legacySessionMetaScopeOf(metaScope);
-    raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
-  }
-  if (raw === undefined) return { kind: 'not_found' };
-  const persisted = normalizeSessionMeta(raw, sessionId);
-  const hasTitle = typeof patch.title === 'string';
-  const hasPrivate = patch.private !== undefined;
-  const hasCustom = patch.metadata !== undefined && Object.keys(patch.metadata).length > 0;
-  if (!hasTitle && !hasPrivate && !hasCustom && legacyMetaScope === undefined) {
-    return { kind: 'updated', workspaceId: summary.workspaceId, cwd: persisted.cwd ?? summary.cwd, meta: persisted };
-  }
-  const isPrivate = patch.private ?? persisted.private;
-  const nextMeta: SessionMeta = {
-    ...persisted,
-    title: hasTitle ? patch.title : persisted.title,
-    titleKind: hasTitle ? 'custom' : persisted.titleKind,
-    private: isPrivate,
-    agents: isPrivate === true && persisted.private !== true ? withoutAgentStatistics(persisted.agents) : persisted.agents,
-    usage: isPrivate === true ? undefined : persisted.usage,
-    custom: hasCustom ? replaceCustomMetadata(persisted.custom, patch.metadata) : persisted.custom,
-    updatedAt: hasPrivate || hasCustom ? Date.now() : persisted.updatedAt,
-  };
-  const cwd = nextMeta.cwd ?? summary.cwd;
-  if (patch.private === true && usageFacts !== undefined) {
-    await usageFacts.setSessionPrivacy(buildSessionSummary({ ...nextMeta, id: sessionId, workspaceId: summary.workspaceId, cwd }));
-  }
-  const encoded = encodeSessionMeta(nextMeta);
-  await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
-  if (patch.private === true) {
-    const statePath = storage.pathFor(metaScope, 'state.json');
-    if (statePath !== undefined) {
-      await detachSessionSharedCasAliases(dirname(statePath));
+  return withColdWriter(storage, index, metaScope, summary, async () => {
+    let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
+    let legacyMetaScope: string | undefined;
+    if (raw === undefined) {
+      legacyMetaScope = legacySessionMetaScopeOf(metaScope);
+      raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
     }
-  }
-  if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
-  const updatedSummary = buildSessionSummary({ ...encoded, id: sessionId, workspaceId: summary.workspaceId, cwd });
-  if (patch.private === false && usageFacts !== undefined) {
-    await usageFacts.setSessionPrivacy(updatedSummary);
-  }
-  mirror.record(updatedSummary);
-  return { kind: 'updated', workspaceId: summary.workspaceId, cwd, meta: nextMeta };
-}
-
-/** Updates only a cold session's cwd. Parent and child sessions retain their cwd. */
-export function rebindColdSessionCwd(
-  accessor: ServicesAccessor,
-  sessionId: string,
-  cwd: string,
-): Promise<{ readonly cwd: string; readonly changed: boolean }> {
-  const { index, docs, storage, bootstrap, mirror, event } = archiveServices(accessor);
-  const manager = accessor.get(ISessionManager);
-  const hostFs = accessor.get(IHostFileSystem);
-  const appendLog = accessor.get(IAppendLogStore);
-  return manager.withLifecycleSerialization(sessionId, async () => {
-    const busy = () => new Error2(ErrorCodes.SESSION_BUSY, 'The session must be unloaded and have no interrupted work before changing its working directory.');
-    if (manager.get(sessionId) !== undefined) throw busy();
-    const summary = await index.get(sessionId);
-    const notFound = () => new Error2(ErrorCodes.SESSION_NOT_FOUND, `Session ${sessionId} does not exist or has no saved state.`);
-    if (summary === undefined) throw notFound();
-    if (summary.interruptedWork !== undefined || summary.activeRunBootId !== undefined ||
-      summary.executionPhase === 'pausing' || summary.executionPhase === 'resuming') throw busy();
-    if (summary.worktree !== undefined) {
-      throw new Error2(ErrorCodes.REQUEST_INVALID, 'A worktree session cannot change its working directory.');
+    if (raw === undefined) return { kind: 'not_found' };
+    const persisted = normalizeSessionMeta(raw, sessionId);
+    const hasTitle = typeof patch.title === 'string';
+    const hasPrivate = patch.private !== undefined;
+    const hasCustom = patch.metadata !== undefined && Object.keys(patch.metadata).length > 0;
+    if (!hasTitle && !hasPrivate && !hasCustom && legacyMetaScope === undefined) {
+      return { kind: 'updated', workspaceId: summary.workspaceId, cwd: persisted.cwd ?? summary.cwd, meta: persisted };
     }
-    const scope = sessionScopeOf(workspacePersistenceScope(bootstrap.scope('sessions'), summary.workspaceId), sessionId);
-    const legacyScope = legacySessionMetaScopeOf(scope);
-    const direct = await docs.get<SessionMeta>(scope, 'state.json');
-    const raw = direct ?? await docs.get<SessionMeta>(legacyScope, 'state.json');
-    if (raw === undefined) throw notFound();
-    const main = raw.agents?.['main'];
-    const runtime = await readPersistedAgentRuntimeFacts(
-      { docs, storage, appendLog }, summary.workspaceId, sessionId, 'main', main, undefined, { includeControls: true },
-    );
-    const runtimeId = runtime.controls?.runtimeBinding?.runtimeId;
-    if ((runtimeId !== undefined && runtimeId !== 'local') || subagentWorkspaceRoots(main, 'main') !== undefined || raw.custom?.['local_session'] !== undefined) {
-      throw new Error2(ErrorCodes.REQUEST_INVALID, 'A session with a remote runtime or separately configured agent working directory cannot change its working directory.');
+    const isPrivate = patch.private ?? persisted.private;
+    const nextMeta: SessionMeta = {
+      ...persisted,
+      title: hasTitle ? patch.title : persisted.title,
+      titleKind: hasTitle ? 'custom' : persisted.titleKind,
+      private: isPrivate,
+      agents: isPrivate === true && persisted.private !== true ? withoutAgentStatistics(persisted.agents) : persisted.agents,
+      usage: isPrivate === true ? undefined : persisted.usage,
+      custom: hasCustom ? replaceCustomMetadata(persisted.custom, patch.metadata) : persisted.custom,
+      updatedAt: hasPrivate || hasCustom ? Date.now() : persisted.updatedAt,
+    };
+    const cwd = nextMeta.cwd ?? summary.cwd;
+    if (patch.private === true && usageFacts !== undefined) {
+      await usageFacts.setSessionPrivacy(buildSessionSummary({ ...nextMeta, id: sessionId, workspaceId: summary.workspaceId, cwd }));
     }
-    if (!isAbsolute(cwd)) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Choose an absolute working directory path.');
-    try {
-      if (!(await hostFs.stat(cwd)).isDirectory) {
-        throw new Error2(ErrorCodes.FS_PATH_NOT_FOUND, 'The working directory must be a directory.');
+    const encoded = encodeSessionMeta(nextMeta);
+    await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
+    if (patch.private === true) {
+      const statePath = storage.pathFor(metaScope, 'state.json');
+      if (statePath !== undefined) {
+        await detachSessionSharedCasAliases(dirname(statePath));
       }
-      await hostFs.readdir(cwd);
-    } catch (cause) {
-      if (isError2(cause) && cause.code === ErrorCodes.FS_PATH_NOT_FOUND) throw cause;
-      throw new Error2(ErrorCodes.FS_PATH_NOT_FOUND, 'The working directory does not exist or cannot be read.', { cause });
     }
-    const currentCwd = raw.cwd ?? summary.cwd;
-    const sameCwd = currentCwd !== undefined && workspaceRootKey(currentCwd) === workspaceRootKey(cwd);
-    const nextCwd = sameCwd ? currentCwd : cwd;
-    const changed = !sameCwd;
-    if (!changed && summary.cwd === nextCwd) return { cwd: nextCwd, changed: false };
-    if (changed) await docs.set(direct === undefined ? legacyScope : scope, 'state.json', { ...raw, cwd: nextCwd }, { cooperative: true });
-    const encoded = encodeSessionMeta(normalizeSessionMeta({ ...raw, cwd: nextCwd }, sessionId));
-    mirror.record(buildSessionSummary({ ...encoded, id: sessionId, workspaceId: summary.workspaceId, cwd: nextCwd }));
-    event.publish(new SessionMetaUpdated({ payload: { sessionId, agentId: 'main', patch: {} } }));
-    return { cwd: nextCwd, changed };
+    if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
+    const updatedSummary = buildSessionSummary({ ...encoded, id: sessionId, workspaceId: summary.workspaceId, cwd });
+    if (patch.private === false && usageFacts !== undefined) {
+      await usageFacts.setSessionPrivacy(updatedSummary);
+    }
+    mirror.record(updatedSummary);
+    return { kind: 'updated', workspaceId: summary.workspaceId, cwd, meta: nextMeta };
   });
 }
 

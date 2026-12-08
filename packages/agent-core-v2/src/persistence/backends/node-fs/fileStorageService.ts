@@ -1,5 +1,5 @@
 import '#/_base/utils/fsWatchGuard';
-import { createReadStream, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile as nodeWriteFile, type FileHandle } from 'node:fs/promises';
 import { posix } from 'node:path';
 import { FSWatcher } from 'chokidar';
@@ -458,6 +458,33 @@ export class FileStorageService implements IFileSystemStorageService {
     } catch (error) {
       if (isEnoent(error)) return;
       throw toStorageIoError(error, { path: filePath, op: 'delete' });
+    }
+  }
+
+  sessionMoveSnapshot(): { revision?: string; keys: readonly string[] } {
+    let revision: string | undefined;
+    let keys: string[] = [];
+    try { revision = readFileSync(this.pathFor('session-moves', 'revision'), 'utf8'); }
+    catch (error) { if (!isEnoent(error)) throw error; }
+    try { keys = readdirSync(this.scopePath('session-moves')).filter((key) => key.endsWith('.json')).sort(); }
+    catch (error) { if (!isEnoent(error)) throw error; }
+    return { revision, keys };
+  }
+
+  async listSessionMoveIntents(): Promise<readonly string[]> {
+    try { return (await readdir(this.scopePath('session-moves'))).filter((key) => key.endsWith('.json')); }
+    catch (error) {
+      if (isEnoent(error)) return [];
+      throw toStorageIoError(error, { path: this.scopePath('session-moves'), op: 'list' });
+    }
+  }
+
+  async hasSessionMoveIntent(key: string): Promise<boolean> {
+    const path = this.pathFor('session-moves', key);
+    try { await stat(path); return true; }
+    catch (error) {
+      if (isEnoent(error)) return false;
+      throw toStorageIoError(error, { path, op: 'stat' });
     }
   }
 

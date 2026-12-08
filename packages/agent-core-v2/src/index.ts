@@ -682,6 +682,7 @@ export * from '#/workspace/sessionLifecycle/sessionLifecycle';
 export * from '#/workspace/sessionLifecycle/sessionLifecycleEvents';
 export * from '#/workspace/sessionLifecycle/sessionLifecycleService';
 export * from '#/workspace/sessionLifecycle/coldSessionArchive';
+export * from '#/workspace/sessionLifecycle/sessionMove';
 export * from '#/workspace/sessionLifecycle/sessionGroupAuthority';
 export * from '#/workspace/sessionLifecycle/internal/addressing';
 import '#/app/sessionExport/errors';

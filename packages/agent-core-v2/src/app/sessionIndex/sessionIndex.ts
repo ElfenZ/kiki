@@ -151,6 +151,7 @@ export interface SessionIndexStatus {
 }
 
 export interface ISessionIndex {
+  hasMoveIntent?(id: string): Promise<boolean>;
   readonly _serviceBrand: undefined;
 
   /**
@@ -195,6 +196,7 @@ export interface SessionIndexMutation {
 }
 
 export interface ISessionIndexMirror {
+  publishMove?(summary: SessionSummary, finish: () => Promise<void>): Promise<void>;
   readonly _serviceBrand: undefined;
   readonly onDidChange: Event<SessionIndexMutation>;
 
@@ -203,7 +205,7 @@ export interface ISessionIndexMirror {
    * read-model mirroring. Synchronous and coalescing (only the newest summary
    * per session is kept); never throws.
    */
-  record(summary: SessionSummary): void;
+  record(summary: SessionSummary, stillCurrent?: () => boolean): void;
   epoch(): number;
   dirtyEpoch(): number | undefined;
   settleDirty(epoch: number): void;

@@ -1,3 +1,5 @@
+import { appendSessionLocation } from '#/persistence/sessionLocationLog';
+import type { SessionMoveMetadata } from './sessionMoveIntent';
 import { randomUUID } from 'node:crypto';
 
 import { join } from 'pathe';
@@ -140,7 +142,7 @@ import { IPluginService } from '#/app/plugin/plugin';
 import { IPersonaStore, type PersonaSnapshot } from '#/app/persona/personaStore';
 import { SESSION_STAGING_MARKER_KEY } from '#/app/sessionIndex/sessionIndexSource';
 
-import { agentScopeOf, sessionDirOf, sessionScopeOf } from './internal/addressing';
+import { agentScopeOf, legacySessionMetaScopeOf, sessionDirOf, sessionScopeOf } from './internal/addressing';
 
 const REPLAY_CHECKPOINT_CONCURRENCY = 8;
 const EXIT_REPLAY_CHECKPOINT_TIMEOUT_MS = 500;
@@ -246,6 +248,7 @@ import {
 } from './sessionLifecycle';
 
 type MaterializeSessionOptions = Omit<CreateSessionOptions, 'sessionId'> & {
+  readonly workspaceMoveOrigins?: readonly string[];
   readonly sessionId: string;
   readonly rollbackOnMaterializationFailure?: boolean;
   readonly skipIndexLookup?: boolean;
@@ -624,6 +627,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       ownsFreshSessionLock: opts.isCreating === undefined ? undefined : () =>
         opts.isCreating?.() === true && freshLock !== undefined && this.sessionLocks.get(opts.sessionId) === freshLock,
       metaScope,
+      workspaceMoveOrigins: opts.workspaceMoveOrigins,
       cwd: opts.workDir,
       scope: (subKey?: string): string =>
         subKey === undefined || subKey === '' ? sessionScope : `${sessionScope}/${subKey}`,
@@ -787,13 +791,12 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
 
   private async appendSessionIndexEntry(sessionId: string, workDir: string, sourceRoot?: string): Promise<void> {
     const sessionDir = sessionDirOf(this.bootstrap.homeDir, this.handlerScope, sessionId);
-    this.appendLogStore.append('', 'session_index.jsonl', {
+    await appendSessionLocation(this.storage, {
       sessionId,
       sessionDir,
       workDir,
       ...(sourceRoot === undefined ? {} : { sourceRoot }),
     });
-    await this.appendLogStore.flush('', 'session_index.jsonl');
   }
 
   private async announceCreated(event: SessionCreatedEvent): Promise<void> {
@@ -844,10 +847,23 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
 
     const summary = await this.index.get(sessionId);
     if (summary === undefined || summary.workspaceId !== this.workspaceId) return undefined;
-    const workDir = summary.cwd ?? this.workspaceContext.cwd;
+    let workDir: string;
 
     const phase = <T>(name: string, action: () => Promise<T>) => timeRestorePhase(this.log, { sessionId, workspaceId: this.workspaceId }, name, action);
-    const persistedMeta = await this.readOrRecoverSessionMeta(sessionId, workDir);
+    await this.acquireSessionLock(sessionId, opts?.waitForSessionMs);
+    let persistedMeta: SessionMeta | undefined;
+    try {
+      const lockedSummary = await this.index.get(sessionId);
+      if (lockedSummary?.workspaceId !== this.workspaceId) {
+        await this.releaseSessionLock(sessionId);
+        return undefined;
+      }
+      workDir = lockedSummary.cwd ?? this.workspaceContext.cwd;
+      persistedMeta = await this.readOrRecoverSessionMeta(sessionId, workDir);
+    } catch (error) {
+      await this.releaseSessionLock(sessionId);
+      throw error;
+    }
     const persistedDeclaredUserTools = persistedMeta?.declaredUserTools;
     const handle = await phase('session_materialize', () => this.materializeSession({
       sessionId,
@@ -856,7 +872,11 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       waitForSessionMs: opts?.waitForSessionMs,
       mcpServers: opts?.mcpServers,
       userTools: persistedDeclaredUserTools,
-    }));
+      workspaceMoveOrigins: (persistedMeta as (SessionMeta & SessionMoveMetadata) | undefined)?.workspaceMove?.origins,
+    })).catch(async (error) => {
+      await this.releaseSessionLock(sessionId);
+      throw error;
+    });
     try {
       const agents = handle.accessor.get(IAgentLifecycleService);
       if (agents.get(MAIN_AGENT_ID) === undefined) {
@@ -1317,8 +1337,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     try {
       if (!ephemeral) {
         await this.index.remove(sessionId);
-        this.appendLogStore.append('', 'session_index.jsonl', { sessionId, deleted: true });
-        await this.appendLogStore.flush('', 'session_index.jsonl');
+        await appendSessionLocation(this.storage, { sessionId, deleted: true });
       }
     } finally {
       try {
@@ -2813,6 +2832,10 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
         return current as SessionMeta;
       }
       corrupt = true;
+    }
+    if (!corrupt) {
+      const legacy = await this.docs.get<SessionMeta>(legacySessionMetaScopeOf(scope), 'state.json');
+      if (legacy !== undefined) return legacy;
     }
     const wireMtime = await this.storage.mtime(`${scope}/agents/main`, 'wire.jsonl').catch(() => undefined);
     if (!corrupt && wireMtime === undefined) return undefined;

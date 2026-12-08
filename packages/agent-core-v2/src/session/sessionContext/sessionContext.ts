@@ -17,6 +17,7 @@ export interface ISessionContext {
   readonly isPrivate?: () => boolean;
   readonly ownsFreshSessionLock?: () => boolean;
   readonly metaScope: string;
+  readonly workspaceMoveOrigins?: readonly string[];
   readonly cwd: string;
   scope(subKey?: string): string;
 }

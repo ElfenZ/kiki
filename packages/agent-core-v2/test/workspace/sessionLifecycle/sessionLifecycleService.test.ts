@@ -182,7 +182,7 @@ function fixture(terminalService?: ISessionTerminalService, agentAccessor?: Serv
       },
     },
     { get: async () => undefined },
-    { acquireLock: factory?.acquireLock ?? (async () => ({ release: async () => {} })) },
+    Object.assign(new InMemoryStorageService(), factory === undefined ? {} : { acquireLock: factory.acquireLock }),
     { error: () => {}, warn: () => {}, info: (message: string, payload: Fixture['cleanupStages'][number]) => {
       if (message === 'session cleanup waiting') cleanupStages.push(payload);
     }, debug: () => {} },
@@ -314,7 +314,7 @@ describe('SessionLifecycleService create persistence ownership', () => {
     const logs = ix.get(IAppendLogStore);
     logs.append('unrelated-agent', 'wire.jsonl', { value: 'unrelated' });
     const fx = fixture();
-    Object.assign(fx.service, { appendLogStore: logs });
+    Object.assign(fx.service, { appendLogStore: logs, storage });
     const handle = {
       id: 'new-session', dispose: vi.fn(async () => {}),
       accessor: accessor([
@@ -361,7 +361,7 @@ describe('SessionLifecycleService create persistence ownership', () => {
     ix.stub(IFileSystemStorageService, storage);
     ix.set(IAppendLogStore, new SyncDescriptor(AppendLogStore));
     const fx = fixture();
-    Object.assign(fx.service, { appendLogStore: ix.get(IAppendLogStore) });
+    Object.assign(fx.service, { appendLogStore: ix.get(IAppendLogStore), storage });
     const dispose = vi.fn(async () => {});
     const release = vi.fn(async () => {});
     const handle = {
@@ -1455,7 +1455,7 @@ describe('SessionLifecycleService fork cron ownership', () => {
     const task = { taskId: 'saved-task', ownerAgentId: 'main', kind: status === 'orphan' ? 'agent' : 'process', agentId: status === 'orphan' ? 'removed-child' : undefined, status: status === 'orphan' ? 'completed' : status, endedAt: status === 'running' ? null : 2 };
     const writes = new Map<string, Uint8Array>();
     Object.assign(fx.service, {
-      index: { get: async (id: string) => id === 'session-1' ? { workspaceId: 'workspace-1' } : undefined },
+      index: { get: async (id: string) => id === 'session-1' ? { workspaceId: 'workspace-1' } : undefined, remove: async () => {} },
       docs: { get: async (scope: string, key: string) => scope.endsWith('/session-1') && key === 'state.json' ? sourceMeta : undefined },
       appendLogStore: { append: () => {}, flush: async () => {}, read: async function* () { yield* records; }, rewrite: async () => {} },
       hostFs: {
@@ -2368,12 +2368,12 @@ describe('SessionLifecycleService subagent promotion', () => {
         readdir: async () => { throw missing(); },
         remove: async () => {},
       },
-      storage: {
+      storage: Object.assign(new InMemoryStorageService(), {
         acquireLock: async () => ({ release: async () => {} }),
         read: async () => new Uint8Array([1]),
         write: async (scope: string, key: string) => { writes.push({ scope, key }); },
         list: async () => [],
-      },
+      }),
       models: { ready: Promise.resolve(), resolveId: (id: string) => id },
     });
     return { fx, sourceRecords, snapshot, read, readScopes, rewrite, createAgent, registerAgent, update, writes, materialize, announce };
@@ -2867,7 +2867,7 @@ describe('SessionLifecycleService subagent promotion', () => {
     const stagingState = new Set<string>();
     Object.assign(p.fx.service, {
       models: { ready: Promise.resolve(), resolveId: () => undefined },
-      storage: {
+      storage: Object.assign(new InMemoryStorageService(), {
         acquireLock: async () => ({ release: async () => {} }),
         read: async () => new Uint8Array([1]),
         write: async (scope: string, key: string) => {
@@ -2885,7 +2885,7 @@ describe('SessionLifecycleService subagent promotion', () => {
         },
         size: async (scope: string, key: string) => (stagingState.has(`${scope}/${key}`) ? 1 : undefined),
         list: async () => [],
-      },
+      }),
     });
     const stagingTempDir = await mkdtemp(join(tmpdir(), 'kiki-staging-'));
     try {
@@ -3009,12 +3009,12 @@ describe('SessionLifecycleService subagent promotion', () => {
         },
         remove: removeDir,
       },
-      storage: {
+      storage: Object.assign(new InMemoryStorageService(), {
         acquireLock: async () => ({ release: lockReleased }),
         read: async () => new Uint8Array([1]),
         write: async () => {},
         list: async () => [],
-      },
+      }),
     });
     try {
       const source = await p.fx.service.readPromotionSource({ sourceSessionId: 'session-1', agentId: 'agent-3' });

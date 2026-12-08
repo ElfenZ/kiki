@@ -50,6 +50,7 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
 
   private readonly changeEmitter = this._register(new Emitter<SessionIndexMutation>());
   readonly onDidChange = this.changeEmitter.event;
+  private readonly readGuards = new WeakMap<SessionSummary, () => boolean>();
   private readonly pendingMap = new Map<string, SessionSummary>();
   private readonly timer = this._register(new IntervalTimer({ unref: true }));
   private exclusiveTail: Promise<void> = Promise.resolve();
@@ -80,7 +81,7 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
     );
   }
 
-  record(summary: SessionSummary): void {
+  record(summary: SessionSummary, stillCurrent?: () => boolean): void {
     if (this.disposed) return;
     const enabled = this.observeReadModelFlag();
     this.mutationEpochValue += 1;
@@ -94,6 +95,7 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
       this.changeEmitter.fire({ id: summary.id, workspaceId: summary.workspaceId, private: summary.private });
       return;
     }
+    if (stillCurrent !== undefined) this.readGuards.set(summary, stillCurrent);
     this.pendingMap.set(summary.id, summary);
     this.changeEmitter.fire({ id: summary.id, workspaceId: summary.workspaceId, private: summary.private });
     if (this.pendingMap.size >= FLUSH_BATCH_SIZE) {
@@ -149,7 +151,7 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
 
   pending(): readonly SessionSummary[] {
     if (!this.observeReadModelFlag() || this.isDirty()) return [];
-    return [...this.pendingMap.values()];
+    return [...this.pendingMap.values()].filter((summary) => this.readGuards.get(summary)?.() !== false);
   }
 
   acknowledge(summaries: readonly SessionSummary[]): void {
@@ -258,13 +260,28 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
     return true;
   }
 
-  private async flushChunk(): Promise<void> {
-    if (!this.observeReadModelFlag() || this.isDirty()) return;
-    const chunk = [...this.pendingMap.entries()].slice(0, FLUSH_BATCH_SIZE);
+  async publishMove(summary: SessionSummary, finish: () => Promise<void>): Promise<void> {
+    await this.runExclusive(async () => {
+      if (this.observeReadModelFlag()) await this.flushChunk([[summary.id, summary]]);
+      this.pendingMap.delete(summary.id);
+      await finish();
+      this.record(summary);
+    });
+  }
+
+  private async flushChunk(explicit?: readonly (readonly [string, SessionSummary])[]): Promise<void> {
+    if (explicit === undefined && (!this.observeReadModelFlag() || this.isDirty())) return;
+    if (explicit === undefined) {
+      for (const [id, summary] of this.pendingMap) {
+        if (this.readGuards.get(summary)?.() === false) this.pendingMap.delete(id);
+      }
+    }
+    const chunk = explicit ?? [...this.pendingMap.entries()].slice(0, FLUSH_BATCH_SIZE);
     if (chunk.length === 0) return;
     try {
       const manifest = await this.queryStore.getCheckpoint(SESSION_INDEX_MANIFEST);
       if (manifest === undefined) {
+        if (explicit !== undefined) return;
         const pending = this.pendingMap.size;
         if (this.registerFlushFailure()) {
           this.log.warn('session index mirror switching to authoritative catch-up', {
@@ -336,6 +353,7 @@ export class SessionIndexMirror extends Disposable implements ISessionIndexMirro
       this.acknowledge(chunk.map(([, summary]) => summary));
       this.consecutiveFailures = 0;
     } catch (error) {
+      if (explicit !== undefined) throw error;
       const pending = this.pendingMap.size;
       const dirty = this.registerFlushFailure(error);
       this.log.warn('failed to flush session index mirror chunk', {

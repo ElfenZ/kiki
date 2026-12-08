@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { sessionMoveIntentKey } from '#/workspace/sessionLifecycle/sessionMoveIntent';
 import { join, relative, sep } from 'node:path';
 
 import { Disposable } from '#/_base/di/lifecycle';
@@ -963,13 +965,44 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
     ]);
   }
 
+  async hasMoveIntent(id: string): Promise<boolean> {
+    return this.storage.hasSessionMoveIntent?.(sessionMoveIntentKey(id)) ?? false;
+  }
+
   async get(id: string, workspaceId?: string, signal?: AbortSignal): Promise<SessionSummary | undefined> {
     signal?.throwIfAborted();
-    return this.withPointReadModel(
-      (generation) => this.getFromReadModel(generation, id, undefined, workspaceId, signal, true),
-      () => abortable(this.getLegacy(id, workspaceId === undefined ? undefined : [workspaceId]), signal),
-      signal,
-    );
+    return this.readMoveBoundary(async (hidden) => {
+      if (hidden.includes(id)) return undefined;
+      return this.withPointReadModel(
+        (generation) => this.getFromReadModel(generation, id, undefined, workspaceId, signal, true),
+        () => abortable(this.getLegacy(id, workspaceId === undefined ? undefined : [workspaceId]), signal),
+        signal,
+      );
+    }, signal);
+  }
+
+  private readonly readMirrorWrites = new AsyncLocalStorage<SessionSummary[]>();
+
+  private async readMoveBoundary<T>(read: (hidden: readonly string[]) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      signal?.throwIfAborted();
+      const before = this.storage.sessionMoveSnapshot?.();
+      const keys = before?.keys ?? [];
+      const writes: SessionSummary[] = [];
+      const result = await this.readMirrorWrites.run(writes, () => read(keys.map((key) => key.slice(0, -5))));
+      const after = this.storage.sessionMoveSnapshot?.();
+      if (before?.revision === after?.revision && keys.length === (after?.keys.length ?? 0) && keys.every((key, i) => key === after?.keys[i])) {
+        for (const summary of writes) {
+          const intentKey = sessionMoveIntentKey(summary.id);
+          if (!keys.includes(intentKey)) this.mirror.record(summary, () => {
+            const current = this.storage.sessionMoveSnapshot?.();
+            return current?.revision === after?.revision && !current?.keys.includes(intentKey);
+          });
+        }
+        return result;
+      }
+    }
+    throw new SessionIndexBuildingError();
   }
 
   async archiveFamily(id: string, excludedIds: readonly string[]): Promise<SessionSummary[]> {
@@ -1070,51 +1103,51 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
   }
 
   async listRecent(query: SessionListQuery): Promise<Page<SessionSummary>> {
-    return this.withReadyReadModel(
-      (generation) => this.listRecentFromReadModel(generation, query),
+    return this.readMoveBoundary((hidden) => this.withReadyReadModel(
+      (generation) => this.listRecentFromReadModel(generation, query, hidden),
       () => this.listLegacy(query),
       false,
       query.signal,
-    );
+    ), query.signal);
   }
 
   async listSidebarUnits(query: SidebarUnitListQuery): Promise<SidebarUnitListResult> {
     query.signal?.throwIfAborted();
-    return this.withReadyReadModel(
-      (generation) => this.listSidebarUnitsFromReadModel(generation, query),
+    return this.readMoveBoundary((hidden) => this.withReadyReadModel(
+      (generation) => this.listSidebarUnitsFromReadModel(generation, query, hidden),
       () => this.listSidebarUnitsLegacy(query),
       false,
       query.signal,
-    );
+    ), query.signal);
   }
 
   async listSidebarGroupMembers(query: SidebarGroupMemberListQuery): Promise<SidebarGroupMemberListResult> {
     query.signal?.throwIfAborted();
-    return this.withReadyReadModel(
-      (generation) => this.listSidebarGroupMembersFromReadModel(generation, query),
+    return this.readMoveBoundary((hidden) => this.withReadyReadModel(
+      (generation) => this.listSidebarGroupMembersFromReadModel(generation, query, hidden),
       () => this.listSidebarGroupMembersLegacy(query),
       false,
       query.signal,
-    );
+    ), query.signal);
   }
 
   async resolveSidebarUnits(query: SidebarUnitResolveQuery): Promise<SidebarUnitResolveResult> {
     query.signal?.throwIfAborted();
-    return this.withReadyReadModel(
-      (generation) => this.resolveSidebarUnitsFromReadModel(generation, query),
+    return this.readMoveBoundary((hidden) => this.withReadyReadModel(
+      (generation) => this.resolveSidebarUnitsFromReadModel(generation, query, hidden),
       () => this.resolveSidebarUnitsLegacy(query),
       false,
       query.signal,
-    );
+    ), query.signal);
   }
 
   async count(query: SessionCountQuery): Promise<number> {
-    return this.withReadyReadModel(
-      (generation) => this.countFromReadModel(generation, query),
+    return this.readMoveBoundary((hidden) => this.withReadyReadModel(
+      (generation) => this.countFromReadModel(generation, query, hidden),
       () => this.countLegacy(query),
       false,
       query.signal,
-    );
+    ), query.signal);
   }
 
   async remove(id: string): Promise<void> {
@@ -1302,16 +1335,18 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
         if (isAbortError(error, signal)) throw error;
         throw new AuthoritativeReadFailure(error);
       });
-    if (summary !== undefined) this.mirror.record(summary);
+    if (summary !== undefined) this.readMirrorWrites.getStore()?.push(summary);
     return summary;
   }
 
   private async listRecentFromReadModel(
     generation: number,
     query: SessionListQuery,
+    hidden: readonly string[],
   ): Promise<Page<SessionSummary>> {
-    const pending = this.mirror.pending();
+    const pending = this.mirror.pending().filter(({ id }) => !hidden.includes(id));
     if (query.sessionId !== undefined) {
+      if (hidden.includes(query.sessionId)) return { items: [] };
       const workspaceId = query.workspaceIds?.length === 1 ? query.workspaceIds[0] : undefined;
       const summary = await this.getFromReadModel(generation, query.sessionId, pending, workspaceId);
       const items =
@@ -1328,8 +1363,8 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
     const filter: QueryFilter = {
       ...this.baseFilter(query),
       ...cursor.filter,
-      ...(pending.length > 0
-        ? { id: { $nin: pending.map((summary) => summary.id) } }
+      ...(pending.length > 0 || hidden.length > 0
+        ? { id: { $nin: [...pending.map((summary) => summary.id), ...hidden] } }
         : {}),
     };
     const column = recencyColumn(generation);
@@ -1372,16 +1407,18 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
     const original = current === undefined ? result.summary : {
       ...current, ownUpdatedAt: current.ownUpdatedAt ?? result.summary.ownUpdatedAt,
     };
-    this.mirror.record(original);
+    this.readMirrorWrites.getStore()?.push(original);
     return { ...summary, ownUpdatedAt: original.ownUpdatedAt };
   }
 
   private async countFromReadModel(
     generation: number,
     query: SessionCountQuery,
+    hidden: readonly string[],
   ): Promise<number> {
+    const revision = hidden.length > 0 ? await this.queryStore.getCheckpoint(SESSION_INDEX_REVISION, query.signal) : undefined;
     const restricted = query.workspaceIds;
-    const pending = this.mirror.pending();
+    const pending = this.mirror.pending().filter(({ id }) => !hidden.includes(id));
     const counters = sessionCountersCollection(generation);
     const workspaceIds = restricted ?? (await this.queryStore.listKeys(counters));
     const counts = await this.queryStore.getMany<SessionWorkspaceCounts>(counters, workspaceIds);
@@ -1389,10 +1426,10 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
     for (const entry of counts.values()) {
       total += query.includeArchived === true ? entry.active + entry.archived : entry.active;
     }
-    if (pending.length === 0) return total;
+    if (pending.length === 0 && hidden.length === 0) return total;
     const stored = await this.queryStore.getMany<unknown>(
       sessionCollection(generation),
-      pending.map((summary) => summary.id),
+      [...pending.map((summary) => summary.id), ...hidden],
     );
     const contribution = (summary: SessionSummary | undefined): number =>
       summary !== undefined &&
@@ -1404,6 +1441,13 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
       const oldValue = stored.get(summary.id);
       const old = isSessionSummaryShape(oldValue) ? oldValue : undefined;
       total += contribution(summary) - contribution(old);
+    }
+    if (hidden.length > 0 && revision?.seq !== (await this.queryStore.getCheckpoint(SESSION_INDEX_REVISION, query.signal))?.seq) {
+      throw new SessionIndexBuildingError();
+    }
+    for (const id of hidden) {
+      const old = stored.get(id);
+      if (isSessionSummaryShape(old)) total -= contribution(old);
     }
     return total;
   }
@@ -1420,6 +1464,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
   private async listSidebarUnitsFromReadModel(
     generation: number,
     query: SidebarUnitListQuery,
+    hidden: readonly string[],
   ): Promise<SidebarUnitListResult> {
     if (this.queryStore.sidebarPage === undefined) return this.listSidebarUnitsLegacy(query);
     const pending = this.mirror.pending();
@@ -1441,6 +1486,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
         memberLimit: query.memberLimit,
         maxRows: query.maxRows ?? Math.max(query.limit * 2, 150),
         cursor: query.cursor,
+        hidden,
         pending: pending.length > 0 ? pending : undefined,
         explain: query.explain,
         revisionCheckpointKey: SESSION_INDEX_REVISION,
@@ -1454,6 +1500,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
   private async listSidebarGroupMembersFromReadModel(
     generation: number,
     query: SidebarGroupMemberListQuery,
+    hidden: readonly string[],
   ): Promise<SidebarGroupMemberListResult> {
     if (this.queryStore.sidebarGroupMembers === undefined) return this.listSidebarGroupMembersLegacy(query);
     const pending = this.mirror.pending();
@@ -1466,6 +1513,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
         filter: query.filter,
         limit: query.limit,
         cursor: query.cursor,
+        hidden,
         pending: pending.length > 0 ? pending : undefined,
         revisionCheckpointKey: SESSION_INDEX_REVISION,
       },
@@ -1478,6 +1526,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
   private async resolveSidebarUnitsFromReadModel(
     generation: number,
     query: SidebarUnitResolveQuery,
+    hidden: readonly string[],
   ): Promise<SidebarUnitResolveResult> {
     if (this.queryStore.sidebarResolveUnits === undefined) return this.resolveSidebarUnitsLegacy(query);
     const pending = this.mirror.pending();
@@ -1490,6 +1539,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
         groupIds: query.groupIds,
         filter: query.filter,
         memberLimit: query.memberLimit,
+        hidden,
         pending: pending.length > 0 ? pending : undefined,
         revisionCheckpointKey: SESSION_INDEX_REVISION,
       },
@@ -1705,6 +1755,7 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
 
   private async listLegacy(query: SessionListQuery): Promise<Page<SessionSummary>> {
     if (query.sessionId !== undefined) {
+      if (await this.storage.hasSessionMoveIntent?.(sessionMoveIntentKey(query.sessionId)) === true) return { items: [] };
       const summary = await this.getLegacy(query.sessionId, query.workspaceIds);
       const items =
         summary !== undefined && (!summary.archived || query.includeArchived === true)
@@ -1832,6 +1883,9 @@ export class FileSessionIndex extends Disposable implements ISessionIndex {
       if (workspaceId === undefined || workspaceIds !== undefined && !workspaceIds.includes(workspaceId)) continue;
       const result = await readSessionSummaryResult(this.docs, this.sessionsScope, workspaceId, id, this.log, this.storage);
       if (result.kind === 'found') collected.set(id, result.summary);
+    }
+    for (const key of await this.storage.listSessionMoveIntents?.() ?? []) {
+      if (key.endsWith('.json')) collected.delete(key.slice(0, -5));
     }
     return [...collected.values()];
   }

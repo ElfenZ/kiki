@@ -402,6 +402,7 @@ Attachment does not copy the vendor transcript or send a prompt. The first promp
 | `GET /api/sessions/{session_id}` | Read one session |
 | `GET /api/sessions/{session_id}/profile` | Read the session profile |
 | `POST /api/sessions/{session_id}/profile` | Update title, privacy, metadata, or agent config |
+| `POST /api/sessions/{session_id}/move` | Preview or move an unloaded session to another workspace |
 | `POST /api/sessions/{session_id}:{action}` | Session actions: `fork` / `compact` / `undo` / `abort` (optional `agent_id` in body or query) / `btw` / `branch` / `archive` / `restore` |
 | `POST /api/sessions/{session_id}/agents/{agent_id}:promote` | Copy a subagent into a new top-level session |
 | `POST /api/sessions/{session_id}:delete-archived` | Permanently delete an archived conversation and its attached archived family |
@@ -416,6 +417,12 @@ Attachment does not copy the vendor transcript or send a prompt. The first promp
 | `GET /api/sessions/{session_id}/skills` | Read the session skill catalog |
 | `POST /api/sessions/{session_id}/export` | Export the session with diagnostics (zip stream, not enveloped) |
 | `GET /api/sessions/{session_id}/snapshot` | Full snapshot for client rebuilds (with `as_of_seq` and `epoch`) |
+
+#### Move an unloaded session
+
+`POST /api/sessions/{session_id}/move` moves a saved session to a registered local workspace. Send `target_workspace_id` and `dry_run: true` first. A `ready` response gives the target `cwd`; a `blocked` response lists blocker codes and, where relevant, attached session IDs.
+
+To execute, send `dry_run: false` and pass the previewed path in `confirm_cwd`. If the source root cannot be recovered, supply an exact absolute target path as `confirm_cwd` in the preview as well. `preview_changed` means you must check the destination again. If the result is `publication_pending`, repeat the execute request for the same destination to finish publication. Pending sessions may temporarily be absent from session lists.
 
 To create a persistent private session, send `"private": true` to `POST /api/sessions`. New sessions for a hidden persona default to private unless the request explicitly sets `private` to `false`. To change an existing session, send `{"private": true}` or `{"private": false}` to its profile endpoint.
 

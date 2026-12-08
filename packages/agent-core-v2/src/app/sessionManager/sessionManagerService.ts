@@ -1,3 +1,4 @@
+import { moveColdSession, recoverSessionMove } from '#/workspace/sessionLifecycle/sessionMove';
 
 import { DisposableStore, toDisposable, type IDisposable } from '#/_base/di/lifecycle';
 import { isPromiseLike } from '#/_base/lifecycle/disposer';
@@ -9,7 +10,7 @@ import { IBootstrapService } from '#/app/bootstrap/bootstrap';
 import { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
 import { IFileSystemStorageService } from '#/persistence/interface/storage';
 import { sessionScopeOf, workspacePersistenceScope } from '#/workspace/sessionLifecycle/internal/addressing';
-import { rebindColdSessionCwd, setColdSessionArchived, tryDeleteColdSession } from '#/workspace/sessionLifecycle/coldSessionArchive';
+import { setColdSessionArchived, tryDeleteColdSession } from '#/workspace/sessionLifecycle/coldSessionArchive';
 import {
   detachSessionGroupUnguarded,
   ensureSessionGroupUnguarded,
@@ -450,8 +451,8 @@ export class SessionManager implements ISessionManager {
     });
   }
 
-  rebindCwd(sessionId: string, cwd: string): Promise<{ readonly cwd: string; readonly changed: boolean }> {
-    return this.instantiation!.invokeFunction((accessor) => rebindColdSessionCwd(accessor, sessionId, cwd));
+  moveSession(sessionId: string, input: import('@kiki/protocol').MoveSessionRequest): Promise<import('@kiki/protocol').MoveSessionResponse> {
+    return this.instantiation!.invokeFunction((accessor) => moveColdSession(accessor, sessionId, input));
   }
 
   list(): readonly ISessionScopeHandle[] {
@@ -1248,6 +1249,10 @@ export class SessionManager implements ISessionManager {
       const workspaceId = this.controllerWorkspaces.get(live);
       if (workspaceId === undefined) return undefined;
       return { workspaceId, controller: live };
+    }
+    if (this.index.hasMoveIntent !== undefined && await this.index.hasMoveIntent(sessionId)) {
+      if (this.instantiation === undefined ||
+        !(await this.instantiation.invokeFunction((accessor) => recoverSessionMove(accessor, sessionId)))) return undefined;
     }
     const summary = await this.index.get(sessionId);
     if (summary === undefined) return undefined;

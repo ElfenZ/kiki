@@ -142,6 +142,7 @@ export interface SidebarCompoundPageQuery {
   readonly maxRows: number;
   readonly cursor?: { readonly sortAt: number; readonly sortText?: string; readonly typedUnitId: string };
   readonly pending?: readonly unknown[];
+  readonly hidden?: readonly string[];
   readonly explain?: boolean;
   readonly revisionCheckpointKey?: string;
 }
@@ -180,6 +181,7 @@ export interface SidebarGroupMembersQuery {
   readonly limit: number;
   readonly cursor?: { readonly ownUpdatedAt: number; readonly id: string };
   readonly pending?: readonly unknown[];
+  readonly hidden?: readonly string[];
   readonly revisionCheckpointKey?: string;
 }
 
@@ -198,6 +200,7 @@ export interface SidebarResolveUnitsQuery {
   readonly filter: SidebarQueryMemberFilter;
   readonly memberLimit: number;
   readonly pending?: readonly unknown[];
+  readonly hidden?: readonly string[];
   readonly revisionCheckpointKey?: string;
 }
 

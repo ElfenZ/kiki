@@ -1,3 +1,4 @@
+import { MoveSessionDialog } from './MoveSessionDialog';
 /**
  * Session sidebar — session-first and quiet.
  *
@@ -1440,6 +1441,7 @@ export function Sidebar({
     window.addEventListener('keydown', onKeyDown, true);
     return () => { window.removeEventListener('keydown', onKeyDown, true); };
   }, [selected.size]);
+  const [moving, setMoving] = useState<{ session: Session; rest: import('@kiki/klient').HttpRestFacade; homeId?: string } | null>(null);
   const [renaming, setRenaming] = useState<ConversationListItem | null>(null);
   const [renamedTitles, setRenamedTitles] = useState<ReadonlyMap<string, { readonly from: string; readonly to: string }>>(() => new Map());
   const renameSequences = useRef(new Map<string, number>());
@@ -5022,12 +5024,9 @@ export function Sidebar({
             setRenaming(menuItem);
             setMenu(null);
           }}
-          onRebindCwd={async (cwd) => {
-            const result = await clientForSpace(menuItem.spaceKey).klient.rest!.sessions.rebindCwd(menuItem.session.id, { cwd });
-            const localChildId = localChildIdOf(menuItem.spaceKey);
-            if (localChildId !== undefined) void onRefreshLocalHomeSpace?.(localChildId);
-            else refreshSessions();
-            return result;
+          onMove={() => {
+            const rest = clientForSpace(menuItem.spaceKey).klient.rest;
+            if (rest !== undefined) setMoving({ session: menuItem.session, rest, homeId: localChildIdOf(menuItem.spaceKey) });
           }}
           onTogglePin={() => { togglePin(menuItem.session, menuItem.spaceKey); }}
           onToggleMute={() => { toggleMute(menuItem.session, menuItem.spaceKey); }}
@@ -5046,6 +5045,12 @@ export function Sidebar({
             setMenu(null);
           }}
         />
+      ) : null}
+      {moving !== null ? (
+        <MoveSessionDialog session={moving.session} rest={moving.rest} onClose={() => { setMoving(null); }} onMoved={() => {
+          refreshSessions();
+          if (moving.homeId !== undefined) void onRefreshLocalHomeSpace?.(moving.homeId);
+        }} />
       ) : null}
       {menuItem !== null && menuItem.kind === 'room' ? (
         <RoomListMenu

@@ -333,22 +333,32 @@ function resolvePendingOverlay(
   getStmt: ReturnType<DatabaseSync['prepare']>,
   sessionCollection: string,
   pendingRaw: readonly unknown[] | undefined,
+  hidden: readonly string[] | undefined,
   check: () => void,
 ): {
   readonly byId: Map<string, StoredSessionDoc>;
+  readonly hiddenIds: Set<string>;
   readonly affectedUnitIds: Set<string>;
   readonly affectedGroupIds: Set<string>;
   readonly visited: number;
 } {
   const byId = new Map<string, StoredSessionDoc>();
+  const hiddenIds = new Set(hidden);
   const affectedUnitIds = new Set<string>();
   const affectedGroupIds = new Set<string>();
-  if (pendingRaw === undefined || pendingRaw.length === 0) {
-    return { byId, affectedUnitIds, affectedGroupIds, visited: 0 };
+  if (!pendingRaw?.length && hiddenIds.size === 0) {
+    return { byId, hiddenIds, affectedUnitIds, affectedGroupIds, visited: 0 };
   }
-  const incoming = pendingRaw as readonly StoredSessionDoc[];
-  const stored = fetchByKeys(getStmt, sessionCollection, incoming.map((doc) => doc.id), check);
+  const incoming = (pendingRaw ?? []) as readonly StoredSessionDoc[];
+  const stored = fetchByKeys(getStmt, sessionCollection, [...incoming.map((doc) => doc.id), ...hiddenIds], check);
+  for (const id of hiddenIds) {
+    const old = stored.docs.get(id);
+    if (old === undefined) continue;
+    affectedUnitIds.add(typedUnitIdOf(old));
+    if (old.groupId !== undefined) affectedGroupIds.add(old.groupId);
+  }
   for (const doc of incoming) {
+    if (hiddenIds.has(doc.id)) continue;
     const old = stored.docs.get(doc.id);
     const effective: StoredSessionDoc = doc;
     byId.set(effective.id, effective);
@@ -361,7 +371,7 @@ function resolvePendingOverlay(
       if (old.groupId !== undefined) affectedGroupIds.add(old.groupId);
     }
   }
-  return { byId, affectedUnitIds, affectedGroupIds, visited: stored.visited };
+  return { byId, hiddenIds, affectedUnitIds, affectedGroupIds, visited: stored.visited };
 }
 
 function canUseIndexedUnitWalk(query: SidebarCompoundPageQuery): boolean {
@@ -387,7 +397,7 @@ export async function executeSidebarPage(
   const needle = query.filter.query?.trim().toLocaleLowerCase() || undefined;
   const groupIndex = findValueIndexName(connection, query.sessionCollection, 'groupId');
   const workspaceIndex = findValueIndexName(connection, query.sessionCollection, 'workspaceId');
-  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, check);
+  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, query.hidden, check);
   const explainPlan: string[] | undefined = query.explain === true ? [] : undefined;
   let unitsVisited = 0;
   let rowsVisited = pending.visited;
@@ -407,6 +417,7 @@ export async function executeSidebarPage(
         );
         rowsVisited += fetched.visited;
         for (const doc of fetched.docs) {
+          if (pending.hiddenIds.has(doc.id)) continue;
           const overlay = pending.byId.get(doc.id);
           const effective = overlay ?? doc;
           const uid = typedUnitIdOf(effective);
@@ -490,7 +501,7 @@ export async function executeSidebarPage(
 
     const byGroup = new Map<string, StoredSessionDoc[]>();
     for (const doc of groupDocs.docs) {
-      if (pending.byId.has(doc.id)) continue;
+      if (pending.byId.has(doc.id) || pending.hiddenIds.has(doc.id)) continue;
       const gid = doc.groupId;
       if (gid === undefined) continue;
       let bucket = byGroup.get(gid);
@@ -513,7 +524,7 @@ export async function executeSidebarPage(
       } else {
         const sid = candidate.typedUnitId.slice(2);
         const doc = standaloneDocs.docs.get(sid);
-        if (doc === undefined || pending.byId.has(sid)) continue;
+        if (doc === undefined || pending.byId.has(sid) || pending.hiddenIds.has(sid)) continue;
         if (!memberMatchesFilter(doc, query.filter, workspaceSet, busySet, needle)) continue;
         if (!unitMatchesPinFilter([doc], query.filter.pinned)) continue;
         combined.push(buildUnit(candidate.typedUnitId, [doc], query.sort, query.memberLimit, query.recencyField));
@@ -556,7 +567,7 @@ export async function executeSidebarPage(
     );
     rowsVisited += fetched.visited;
     for (const doc of fetched.docs) {
-      if (pending.byId.has(doc.id)) continue;
+      if (pending.byId.has(doc.id) || pending.hiddenIds.has(doc.id)) continue;
       addMember(doc);
     }
   } else {
@@ -568,7 +579,7 @@ export async function executeSidebarPage(
         check();
         rowsVisited += 1;
         const doc = JSON.parse(String(row['json'])) as StoredSessionDoc;
-        if (!pending.byId.has(doc.id)) addMember(doc);
+        if (!pending.byId.has(doc.id) && !pending.hiddenIds.has(doc.id)) addMember(doc);
         if (rowsVisited % 256 === 0) await yieldToEventLoop();
       }
     } finally {
@@ -635,7 +646,7 @@ export async function executeSidebarGroupMembers(
   const busySet = query.filter.busyIds === undefined ? undefined : new Set(query.filter.busyIds);
   const needle = query.filter.query?.trim().toLocaleLowerCase() || undefined;
   const groupIndex = findValueIndexName(connection, query.sessionCollection, 'groupId');
-  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, check);
+  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, query.hidden, check);
   const fetched = fetchByIndexedValues(
     connection,
     query.sessionCollection,
@@ -646,7 +657,7 @@ export async function executeSidebarGroupMembers(
   );
   const byId = new Map<string, StoredSessionDoc>();
   for (const doc of fetched.docs) {
-    if (!pending.byId.has(doc.id)) byId.set(doc.id, doc);
+    if (!pending.byId.has(doc.id) && !pending.hiddenIds.has(doc.id)) byId.set(doc.id, doc);
   }
   for (const doc of pending.byId.values()) {
     if (doc.groupId === query.groupId) byId.set(doc.id, doc);
@@ -684,12 +695,13 @@ export async function executeSidebarResolveUnits(
   const busySet = query.filter.busyIds === undefined ? undefined : new Set(query.filter.busyIds);
   const needle = query.filter.query?.trim().toLocaleLowerCase() || undefined;
   const groupIndex = findValueIndexName(connection, query.sessionCollection, 'groupId');
-  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, check);
+  const pending = resolvePendingOverlay(getStmt, query.sessionCollection, query.pending, query.hidden, check);
 
   const requestedSessions = fetchByKeys(getStmt, query.sessionCollection, query.sessionIds, check);
   const resolvedSessionDocs = new Map<string, StoredSessionDoc>();
   const targetGroupIds = new Set<string>(query.groupIds);
   for (const sessionId of query.sessionIds) {
+    if (pending.hiddenIds.has(sessionId)) continue;
     const doc = pending.byId.get(sessionId) ?? requestedSessions.docs.get(sessionId);
     if (doc === undefined) continue;
     resolvedSessionDocs.set(sessionId, doc);
@@ -707,7 +719,7 @@ export async function executeSidebarResolveUnits(
       check,
     );
     for (const doc of fetched.docs) {
-      if (pending.byId.has(doc.id)) continue;
+      if (pending.byId.has(doc.id) || pending.hiddenIds.has(doc.id)) continue;
       if (doc.groupId === undefined) continue;
       let bucket = groupMembers.get(doc.groupId);
       if (bucket === undefined) {

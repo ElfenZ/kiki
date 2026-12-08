@@ -177,12 +177,32 @@ export const exportSessionRequestSchema = /* @__PURE__ */ z
   .strict();
 export type ExportSessionRequest = z.infer<typeof exportSessionRequestSchema>;
 
-export const rebindSessionCwdRequestSchema = /* @__PURE__ */ z.object({ cwd: z.string().min(1) });
-export type RebindSessionCwdRequest = z.infer<typeof rebindSessionCwdRequestSchema>;
+export const moveSessionRequestSchema = /* @__PURE__ */ z.object({
+  target_workspace_id: z.string().min(1),
+  dry_run: z.boolean(),
+  confirm_cwd: z.string().min(1).optional(),
+});
+export type MoveSessionRequest = z.infer<typeof moveSessionRequestSchema>;
 
-export const rebindSessionCwdResponseSchema = /* @__PURE__ */ z.object({ cwd: z.string(), changed: z.boolean() });
-/** Parent and child sessions retain their own working directories. */
-export type RebindSessionCwdResponse = z.infer<typeof rebindSessionCwdResponseSchema>;
+export const sessionMoveBlockerCodeSchema = /* @__PURE__ */ z.enum([
+  'live', 'locked', 'interrupted', 'worktree', 'external_runtime', 'pending_work', 'incomplete_state',
+  'attached_cron', 'attached_family', 'target_exists', 'target_invalid', 'source_missing',
+  'source_cwd_outside', 'confirm_cwd_required', 'move_pending', 'preview_changed',
+]);
+export const moveSessionResponseSchema = /* @__PURE__ */ z.object({
+  status: z.enum(['ready', 'blocked', 'moved', 'publication_pending']),
+  source_workspace_id: z.string().optional(),
+  target_workspace_id: z.string(),
+  cwd: z.string().optional(),
+  blockers: z.array(z.object({ code: sessionMoveBlockerCodeSchema, members: z.array(z.string()).optional() })),
+ }).refine((result) => {
+  if (result.status === 'blocked') return result.blockers.length > 0;
+  if (result.source_workspace_id === undefined || result.cwd === undefined) return false;
+  return result.status === 'publication_pending'
+    ? result.blockers.length > 0 && result.blockers.every(({ code }) => code === 'move_pending')
+    : result.blockers.length === 0;
+});
+export type MoveSessionResponse = z.infer<typeof moveSessionResponseSchema>;
 
 export const updateSessionProfileRequestSchema = sessionUpdateSchema;
 export type UpdateSessionProfileRequest = z.infer<typeof updateSessionProfileRequestSchema>;

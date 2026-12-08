@@ -1,3 +1,4 @@
+import { recoverSessionMoves } from '@kiki/agent-core-v2';
 import { installStdioEpipeGuard } from './lib/stdioGuard';
 import {
   bootstrap,
@@ -2148,6 +2149,7 @@ async function startServerRuntime(opts: ServerStartOptions, continuation?: { rea
   }
 
   try {
+    await recoverSessionMoves(core.accessor);
     if (continuation === undefined) {
       await listenWithPortRetry({ listen: (h, p) => app.listen({ host: h, port: p }), host, port, logger });
     } else {

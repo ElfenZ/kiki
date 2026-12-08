@@ -150,8 +150,8 @@ import {
   undoSessionRequestSchema,
   undoSessionResponseSchema,
   updateSessionProfileRequestSchema,
-  rebindSessionCwdRequestSchema,
-  rebindSessionCwdResponseSchema,
+  moveSessionRequestSchema,
+  moveSessionResponseSchema,
   emptySessionUsage,
   sessionSchema,
   workspaceIdSchema,
@@ -1197,12 +1197,12 @@ export function registerSessionsRoutes(
   );
   mountRoute(app, getProfileRoute);
 
-  const rebindCwdRoute = defineRoute({
+  const moveSessionRoute = defineRoute({
     method: 'POST',
-    path: '/sessions/{session_id}/cwd',
+    path: '/sessions/{session_id}/move',
     params: sessionIdParamSchema,
-    body: rebindSessionCwdRequestSchema,
-    success: { data: rebindSessionCwdResponseSchema },
+    body: moveSessionRequestSchema,
+    success: { data: moveSessionResponseSchema },
     errors: {
       [ErrorCode.VALIDATION_FAILED]: { detailsSchema },
       [ErrorCode.SESSION_NOT_FOUND]: {},
@@ -1210,17 +1210,17 @@ export function registerSessionsRoutes(
       [ErrorCode.SESSION_INDEX_BUILDING]: {},
       [ErrorCode.FS_PATH_NOT_FOUND]: {},
     },
-    description: 'Change the working directory of one unloaded session',
+    description: 'Move an unloaded session to a registered workspace',
     tags: ['sessions'],
   }, async (req, reply) => {
     try {
-      const result = await core.accessor.get(ISessionManager).rebindCwd(req.params.session_id, req.body.cwd);
+      const result = await core.accessor.get(ISessionManager).moveSession(req.params.session_id, req.body);
       reply.send(okEnvelope(result, req.id));
     } catch (error) {
       sendMappedError(reply, req, error);
     }
   });
-  mountRoute(app, rebindCwdRoute);
+  mountRoute(app, moveSessionRoute);
 
   const updateProfileRoute = defineRoute(
     {

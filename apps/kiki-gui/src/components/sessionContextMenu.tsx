@@ -47,6 +47,7 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { Dialog, DIALOG_DEFAULT_PANEL_CLASS } from './Dialog';
 import { useGuardedNavigate } from './dirtyGuard';
 import { Icon } from './icons';
+import { MoveSessionDialog } from './MoveSessionDialog';
 import type { MiniMenuEntry } from './MiniContextMenu';
 import { ActionSheet } from './overlays/ActionSheet';
 import { JoinRoomDialog, NewThreadRoomDialog } from './room/ThreadRoomDialogs';
@@ -82,7 +83,7 @@ export interface SessionMenuProps {
   readonly y: number;
   readonly onClose: () => void;
   readonly onRename: () => void;
-  readonly onRebindCwd?: (cwd: string) => Promise<import('@kiki/protocol').RebindSessionCwdResponse>;
+  readonly onMove?: () => void;
   readonly onTogglePin: () => void;
   readonly onToggleMute?: () => void;
   readonly onTogglePrivate: () => void;
@@ -210,7 +211,7 @@ function SessionMenuEntries({
   activeSessionId,
   onClose,
   onRename,
-  onRebindCwd,
+  onMove,
   onTogglePin,
   onToggleMute,
   onTogglePrivate,
@@ -236,7 +237,7 @@ function SessionMenuEntries({
   onOpenSeedSubmenu?: (kind: 'branch' | 'fork') => void;
 }) {
   const host = useHost();
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const connection = useOptionalConnection();
   const defaultLink = threadRefLink(
     session.id,
@@ -261,21 +262,9 @@ function SessionMenuEntries({
   return (
     <>
       {renderExtraEntries(extraTopEntries, onClose)}
-      {!isRemote && !scopeId.startsWith('ssh:') && session.ephemeral !== true && session.worktree === undefined && host.pickDirectory !== undefined && onRebindCwd !== undefined ? (
-        <button type="button" role="menuitem" data-menu-item="rebind-cwd" className={SESSION_ROW_MENU_ITEM} onClick={() => {
-          onClose();
-          void (async () => {
-            try {
-              const picked = await host.pickDirectory!();
-              if (picked === null) return;
-              const result = await onRebindCwd(picked);
-              pushToast({ tone: result.changed ? 'success' : 'info', text: t(result.changed ? 'menu.changeWorkingDirectoryDone' : 'menu.changeWorkingDirectoryUnchanged') });
-            } catch (error) {
-              pushToast({ tone: 'error', text: t('menu.changeWorkingDirectoryFailed', { detail: errorText(locale, error) }) });
-            }
-          })();
-        }}>
-          {t('menu.changeWorkingDirectory')}
+      {!isRemote && !scopeId.startsWith('ssh:') && session.ephemeral !== true && onMove !== undefined ? (
+        <button type="button" role="menuitem" data-menu-item="move-workspace" className={SESSION_ROW_MENU_ITEM} onClick={() => { onClose(); onMove(); }}>
+          {t('menu.moveWorkspace')}
         </button>
       ) : null}
       {onToggleThreadDisplay !== undefined && sessionRelationOf(session)?.kind === 'thread' ? (
@@ -863,6 +852,7 @@ export function useSessionContextMenu(options: {
   const threadCommsEnabled = useThreadCommsEnabled(client);
 
   const [menu, setMenu] = useState<ActiveSessionMenuState | null>(null);
+  const [moving, setMoving] = useState<Session | null>(null);
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [confirmUndo, setConfirmUndo] = useState<Session | null>(null);
   const [confirmArchiveWorktree, setConfirmArchiveWorktree] = useState<Session | null>(null);
@@ -1126,11 +1116,7 @@ export function useSessionContextMenu(options: {
             setRenaming(menu.session);
             setMenu(null);
           }}
-          onRebindCwd={client?.klient?.rest === undefined ? undefined : async (cwd) => {
-            const result = await client.klient.rest!.sessions.rebindCwd(menu.session.id, { cwd });
-            refreshAll();
-            return result;
-          }}
+          onMove={client?.klient.rest === undefined ? undefined : () => { setMoving(menu.session); }}
           onTogglePin={() => { handleTogglePin(menu.session); }}
           onToggleMute={() => { handleToggleMute(menu.session); }}
           onTogglePrivate={() => { handleTogglePrivate(menu.session); }}
@@ -1165,6 +1151,9 @@ export function useSessionContextMenu(options: {
               : undefined
           }
         />
+      ) : null}
+      {moving !== null && client?.klient.rest !== undefined ? (
+        <MoveSessionDialog session={moving} rest={client.klient.rest} onClose={() => { setMoving(null); }} onMoved={refreshAll} />
       ) : null}
       {renaming !== null ? (
         <SessionRenameDialog

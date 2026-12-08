@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { SESSION_MOVE_SCOPE, sessionMoveIntentKey } from '@kiki/agent-core-v2/workspace/sessionLifecycle/sessionMoveIntent';
+import { SESSION_LOCK_SCOPE, sessionLockKey } from '@kiki/agent-core-v2/persistence/backends/node-fs/fileLock';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import {
@@ -87,6 +90,7 @@ export class PromptIngress {
   private readonly pendingContent = new Map<string, { readonly key: string; readonly promptId: string }>();
   private readonly stateMetaCache = new Map<string, CachedSessionStateMeta>();
   private readonly stateMetaFlights = new Map<string, Promise<CachedSessionStateMeta | undefined>>();
+  private readonly moveBarrier = new AsyncLocalStorage<{ sessionId: string; active: boolean }>();
   private readonly mutexes = new Map<string, Promise<void>>();
   private readonly publishedPageKeys = new Set<string>();
   private readonly preemptReleases = new Map<string, () => void>();
@@ -239,7 +243,12 @@ export class PromptIngress {
       return { sessionId, scope };
     }
     const summary = await this.core.accessor.get(ISessionIndex).get(sessionId);
-    if (summary === undefined) throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
+    if (summary === undefined) {
+      if (await this.core.accessor.get(IFileSystemStorageService).size(SESSION_MOVE_SCOPE, sessionMoveIntentKey(sessionId)) !== undefined) {
+        throw new Error2(ErrorCodes.SESSION_BUSY, 'The session move is pending. Retry this request.');
+      }
+      throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
+    }
     const scope = sessionScopeOf(workspacePersistenceScope(this.core.accessor.get(IBootstrapService).scope('sessions'), summary.workspaceId), sessionId);
     if (agentId !== 'main') {
       const metadata = await this.readColdStateMeta(scope);
@@ -272,16 +281,16 @@ export class PromptIngress {
     }
   }
   private lockedIndex<T>(target: Target, operation: () => Promise<T>): Promise<T> {
-    return this.withMutex(`${target.scope}\0index`, async () => {
+    return this.withTargetBarrier(target, () => this.withMutex(`${target.scope}\0index`, async () => {
       const lock = await this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, 'mutation.lock', { waitForMs: 5000 });
       try { return await operation(); } finally { await lock.release(); }
-    });
+    }));
   }
   private lockedKey<T>(target: Target, key: string, operation: () => Promise<T>): Promise<T> {
-    return this.withMutex(`${target.scope}\0key:${key}`, async () => {
+    return this.withTargetBarrier(target, () => this.withMutex(`${target.scope}\0key:${key}`, async () => {
       const lock = await this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, `${key}.lock`, { waitForMs: 5000 });
       try { return await operation(); } finally { await lock.release(); }
-    });
+    }));
   }
   private async quarantineCorruptDoc(scope: string, key: string): Promise<void> {
     const storage = this.core.accessor.get(IFileSystemStorageService);
@@ -384,7 +393,7 @@ export class PromptIngress {
       if (!isStorageError(error, StorageErrors.codes.STORAGE_DECODE_FAILED)) throw error;
     }
     this.core.accessor.get(ILogService).warn('prompt ingress quarantining corrupt request document as held', { scope, key: fileKey });
-    return this.quarantineRequestAsHeld(target, key, fallbackOrdinal ?? 0);
+    return this.withTargetBarrier(target, () => this.quarantineRequestAsHeld(target, key, fallbackOrdinal ?? 0));
   }
   private async readIndexOrRebuild(target: Target): Promise<Index> {
     const scope = `${target.scope}/prompt-ingress`;
@@ -587,6 +596,32 @@ export class PromptIngress {
   }
 
   private async submitAdmitted(sessionId: string, body: PromptSubmission, fingerprint: string, steerTarget?: PromptIngressExecution['steerTarget'], waitingSwitch = false, onPreemptSettled?: () => void): Promise<PromptIngressItem> {
+    return this.withMoveBarrier(sessionId, () => this.submitWithMoveBarrier(sessionId, body, fingerprint, steerTarget, waitingSwitch, onPreemptSettled));
+  }
+
+  private async withMoveBarrier<T>(sessionId: string, operation: () => Promise<T>): Promise<T> {
+    const current = this.moveBarrier.getStore();
+    if (current?.active && current.sessionId === sessionId) return operation();
+    const lock = await this.core.accessor.get(IFileSystemStorageService).acquireLock(SESSION_LOCK_SCOPE, sessionLockKey(`prompt-ingress/${sessionId}`), { waitForMs: 5000 });
+    const barrier = { sessionId, active: true };
+    try {
+      return await this.moveBarrier.run(barrier, operation);
+    } finally {
+      barrier.active = false;
+      await lock.release();
+    }
+  }
+
+  private withTargetBarrier<T>(target: Target, operation: () => Promise<T>): Promise<T> {
+    return this.withMoveBarrier(target.sessionId, async () => {
+      if ((await this.target(target.sessionId, 'main')).scope !== target.scope) {
+        throw new Error2(ErrorCodes.SESSION_BUSY, 'The session moved. Retry this request.');
+      }
+      return operation();
+    });
+  }
+
+  private async submitWithMoveBarrier(sessionId: string, body: PromptSubmission, fingerprint: string, steerTarget?: PromptIngressExecution['steerTarget'], waitingSwitch = false, onPreemptSettled?: () => void): Promise<PromptIngressItem> {
     let preemptRegistered = false;
     try {
     if (this.closed) throw new Error2(ErrorCodes.REQUEST_INVALID, 'The server is stopping. Retry this request after reconnecting.');
@@ -679,13 +714,21 @@ export class PromptIngress {
     }
   }
 
-  async lookup(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
+  lookup(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
+    return this.withMoveBarrier(sessionId, () => this.lookupCurrent(sessionId, agentId, promptId));
+  }
+
+  private async lookupCurrent(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
     const target = await this.target(sessionId, agentId);
     const entry = await this.read(target, this.key(agentId, promptId));
     return entry === undefined ? undefined : this.item(target, await this.recover(target, entry));
   }
 
-  async list(sessionId: string, agentId?: string, cursor?: string): Promise<{ items: PromptIngressItem[]; nextCursor?: string }> {
+  list(sessionId: string, agentId?: string, cursor?: string): Promise<{ items: PromptIngressItem[]; nextCursor?: string }> {
+    return this.withMoveBarrier(sessionId, () => this.listCurrent(sessionId, agentId, cursor));
+  }
+
+  private async listCurrent(sessionId: string, agentId?: string, cursor?: string): Promise<{ items: PromptIngressItem[]; nextCursor?: string }> {
     const allAgents = agentId === undefined || agentId === '*';
     const target = await this.target(sessionId, allAgents ? 'main' : agentId);
     const pageNumber = cursor === undefined ? 0 : Number(cursor);
@@ -706,7 +749,7 @@ export class PromptIngress {
   }
 
   resume(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
-    return this.core.accessor.get(IWorkAdmissionService).run('durable-prompt-resume', () => this.resumeAdmitted(sessionId, agentId, promptId));
+    return this.core.accessor.get(IWorkAdmissionService).run('durable-prompt-resume', () => this.withMoveBarrier(sessionId, () => this.resumeAdmitted(sessionId, agentId, promptId)));
   }
 
   private async resumeAdmitted(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
@@ -732,11 +775,18 @@ export class PromptIngress {
     return this.item(target, resumed);
   }
 
-  async abort(sessionId: string, agentId: string, promptId: string, queuedOnly = false): Promise<boolean | undefined> {
+  abort(sessionId: string, agentId: string, promptId: string, queuedOnly = false): Promise<boolean | undefined> {
+    return this.withMoveBarrier(sessionId, () => this.abortCurrent(sessionId, agentId, promptId, queuedOnly));
+  }
+
+  private async abortCurrent(sessionId: string, agentId: string, promptId: string, queuedOnly: boolean): Promise<boolean | undefined> {
     const live = this.core.accessor.get(ISessionManager).get(sessionId);
     if (live !== undefined && live.accessor.get(ISessionContext).ephemeral) return undefined;
-    if (live === undefined && await this.core.accessor.get(ISessionIndex).get(sessionId) === undefined) return undefined;
-    const target = await this.target(sessionId, agentId);
+    const target = await this.target(sessionId, agentId).catch((error: unknown) => {
+      if (isError2(error) && error.code === ErrorCodes.SESSION_NOT_FOUND) return undefined;
+      throw error;
+    });
+    if (target === undefined) return undefined;
     const key = this.key(agentId, promptId);
     const entry = await this.lockedKey(target, key, async () => {
       const current = await this.read(target, key);
@@ -855,7 +905,7 @@ export class PromptIngress {
     const run = async (): Promise<void> => {
       retryLockDelayMs = await this.run(target, entry.key, controller, timeout, previous, workerEntry, lockAttempt);
     };
-    const promise = (admission === undefined ? run() : admission.run(run)).catch(error => {
+    const promise = this.moveBarrier.exit(() => admission === undefined ? run() : admission.run(run)).catch(error => {
       this.core.accessor.get(ILogService).warn('durable prompt admission stopped', { error: error instanceof Error ? error.message : String(error) });
     }).finally(() => {
       admission?.dispose();
@@ -1000,7 +1050,7 @@ export class PromptIngress {
     try {
       if (this.closed) return undefined;
       try {
-        lease = await this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, `${key}.worker.lock`, { waitForMs: 0 });
+        lease = await this.withTargetBarrier(target, () => this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, `${key}.worker.lock`, { waitForMs: 0 }));
       } catch (error) {
         if (isError2(error) && error.code === 'storage.locked') {
           const retryDelayMs = WORKER_LOCK_RETRY_DELAYS_MS[lockAttempt];
@@ -1085,7 +1135,7 @@ export class PromptIngress {
           } }));
         const trackedFlight = rawSubmitFlight.then(async (resolved) => {
           if (!this.closed) {
-            await this.documents().set(`${target.scope}/prompt-ingress/results`, `${key}.json`, resolved);
+            await this.withTargetBarrier(target, () => this.documents().set(`${target.scope}/prompt-ingress/results`, `${key}.json`, resolved));
           }
           return resolved;
         });
