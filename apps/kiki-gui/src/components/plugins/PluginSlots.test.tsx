@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginGuiSlotContribution } from '@kiki/protocol';
 import { LOCALE_STORAGE_KEY } from '@kiki/session-core/i18n';
+import { writeLastSessionId } from '@kiki/session-core/settings';
+import { registerSessionPluginPanelOpener } from '../../lib/pluginPanelPreview';
 import { subscribePluginPromptInserts, type PluginPromptInsertRequest } from '@kiki/session-core';
 
 import { I18nProvider } from '../../i18n';
@@ -25,7 +27,7 @@ function LocationEcho() {
   return <div data-location={`${location.pathname}${location.search}${location.hash}`} />;
 }
 
-function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en') {
+function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en', path = '/s/sess-1') {
   localStorage.setItem(LOCALE_STORAGE_KEY, locale);
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -34,7 +36,7 @@ function renderWithProviders(ui: React.ReactNode, locale: 'en' | 'zh' = 'en') {
     root.render(
       <QueryClientProvider client={queryClient}>
         <I18nProvider>
-          <MemoryRouter initialEntries={['/s/sess-1']}>
+          <MemoryRouter initialEntries={[path]}>
             {ui}
             <LocationEcho />
           </MemoryRouter>
@@ -164,6 +166,25 @@ describe('E12 declarative plugin GUI slot components', () => {
     );
 
     unsubscribe();
+  });
+
+  it('does not use a resident or remembered session for workspace actions on /new', () => {
+    const open = vi.fn();
+    const opener = registerSessionPluginPanelOpener({ sessionId: 'remembered-session', open });
+    writeLastSessionId('remembered-session');
+    try {
+      renderWithProviders(<PluginComposerSlots slots={SAMPLE_SLOTS} workspaceId="ws-b" />, 'en', '/new');
+      const action = container.querySelector<HTMLButtonElement>('[data-plugin-composer-slot="cordis-git:open-board"]')!;
+      act(() => { action.click(); });
+      expect(open).not.toHaveBeenCalled();
+      const route = new URL(container.querySelector('[data-location]')!.getAttribute('data-location')!, 'http://example.test');
+      expect(route.pathname).toBe('/capabilities');
+      expect(route.searchParams.get('workspace')).toBe('ws-b');
+      expect(route.searchParams.has('session')).toBe(false);
+    } finally {
+      opener.unregister();
+      writeLastSessionId(undefined);
+    }
   });
 
   it('renders Slot 2 status capsules with semantic dot tone and settings deep link', () => {
