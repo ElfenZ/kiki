@@ -203,9 +203,10 @@ export async function realPathOrMissingChild(fs: IHostFileSystem, path: string):
     } catch (lstatError) {
       if (!isMissingPath(lstatError)) throw lstatError;
     }
-    const parent = pathe.dirname(path);
-    if (parent === path) throw error;
-    return pathe.join(await realPathOrMissingChild(fs, parent), pathe.basename(path));
+    const normalized = pathe.normalize(path);
+    const parent = pathe.dirname(normalized);
+    if (parent === normalized || parent === '.') throw error;
+    return pathe.join(await realPathOrMissingChild(fs, parent), pathe.basename(normalized));
   }
 }
 

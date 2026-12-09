@@ -334,12 +334,36 @@ export function validateToolArgsWithCoercion(
     return { args, error: null };
   }
 
-  const coerced = coerceToolArgs(schema, args);
-  if (coerced !== args && validateToolArgs(validator, coerced as JsonType) === null) {
-    return { args: coerced, error: null };
-  }
+  const renamed = renameAliasedArguments(schema, args);
+  const coerced = coerceToolArgs(schema, renamed);
+  if (coerced === args) return { args, error: originalError };
+  const remainingError = validateToolArgs(validator, coerced as JsonType);
+  if (remainingError === null) return { args: coerced, error: null };
+  return { args, error: renamed === args ? originalError : remainingError };
+}
 
-  return { args, error: originalError };
+const ARGUMENT_ALIASES: ReadonlyMap<string, string> = new Map([
+  ['filepath', 'path'],
+  ['offset', 'line_offset'],
+  ['limit', 'n_lines'],
+  ['oldstr', 'old_string'],
+  ['newstr', 'new_string'],
+]);
+
+function renameAliasedArguments(schema: SchemaObject, value: unknown): unknown {
+  if (!isSchemaValueObject(value)) return value;
+  const declared = new Set(schemaNodesAt(schema, []).flatMap(declaredPropertyNames));
+  let renamed: Record<string, unknown> | undefined;
+  for (const [name, entry] of Object.entries(value)) {
+    if (declared.has(name)) continue;
+    const target = ARGUMENT_ALIASES.get(normalizedArgumentName(name));
+    if (target === undefined || !declared.has(target)) continue;
+    renamed ??= { ...value };
+    if (Object.hasOwn(renamed, target) && !Object.hasOwn(value, target)) continue;
+    Reflect.deleteProperty(renamed, name);
+    if (!Object.hasOwn(value, target)) renamed[target] = entry;
+  }
+  return renamed ?? value;
 }
 
 function pointerSegments(pointer: string): string[] {
