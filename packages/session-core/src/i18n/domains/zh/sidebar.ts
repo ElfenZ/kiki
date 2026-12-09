@@ -117,6 +117,8 @@ export const sidebarZh = {
   'sidebar.filterArchivedHeading': '归档',
   'sidebar.filterArchivedOnly': '仅已归档',
   'sidebar.filterMenu': '筛选会话',
+  'sidebar.filterTodo': '待办',
+  'sidebar.filterTodoCount': '待办：{count} 项',
   'sidebar.filterPrivate': '含私密对话',
   'sidebar.filterPrivateHeading': '私密对话',
   'sidebar.filterPrivateOnly': '仅私密对话',
