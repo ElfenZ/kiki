@@ -65,6 +65,7 @@ import { authenticatedForwardHeaders } from '../middleware/auth';
 import type { MintPluginPanelDocument } from './pluginPanelDocuments';
 import { parseActionSuffix } from './action-suffix';
 import { resolvePluginUsageWorkspace } from './pluginUsage';
+import { pluginPreviewPath, resolvePluginPreviewTarget } from './pluginPreviewPath';
 
 const pluginContextQuery = z.object({ workspace_id: z.string().min(1).optional(), session_id: z.string().min(1).optional() }).refine((query) => query.workspace_id === undefined || query.session_id === undefined);
 export async function pluginContextWorkspace(core: Scope, query: { workspace_id?: string; session_id?: string }): Promise<string | undefined> {
@@ -399,8 +400,8 @@ export function registerPluginsRoutes(
     {
       method: 'POST', path: '/plugins/{plugin_id}/panels/{panel_id}/bridge', params: panelParams,
       body: pluginPanelBridgeRequestSchema, success: { data: pluginPanelBridgeResponseSchema },
-      errors: { [ErrorCode.PLUGIN_NOT_FOUND]: {}, [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.VALIDATION_FAILED]: {} },
-      description: 'Relay only a current-session summary, plain-text message, or this plugin backend action', tags: ['plugins'],
+      errors: { [ErrorCode.PLUGIN_NOT_FOUND]: {}, [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.VALIDATION_FAILED]: {}, [ErrorCode.CAPABILITY_UNSUPPORTED]: {} },
+      description: 'Relay sandboxed panel requests, including workspace-scoped native file preview', tags: ['plugins'],
     },
     async (req, reply) => {
       try {
@@ -408,6 +409,35 @@ export function registerPluginsRoutes(
         const panel = info.manifest?.kiki?.panels?.find((item) => item.id === req.params.panel_id);
         if (!info.enabled || info.state !== 'ok' || panel === undefined) {
           reply.send(errEnvelope(ErrorCode.PLUGIN_NOT_FOUND, 'Panel is not enabled', req.id));
+          return;
+        }
+        if (req.body.method === 'plugin.openFile') {
+          if (panel.slot === 'settings' || info.manifest?.kiki?.permissions?.fs === undefined) {
+            reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, 'File preview requires a workspace panel with filesystem permission', req.id));
+            return;
+          }
+          const { session_id, workspace_id, path } = req.body;
+          const target = workspace_id !== undefined ? { workspace_id } : { session_id: session_id! };
+          const preview = await resolvePluginPreviewTarget(core, target);
+          if (preview === undefined) {
+            reply.send(errEnvelope(workspace_id === undefined ? ErrorCode.SESSION_NOT_FOUND : ErrorCode.VALIDATION_FAILED, 'Preview target was not found', req.id));
+            return;
+          }
+          const usage = core.accessor.get(IPluginUsageService);
+          if (usage.enabled() && !await usage.allows(preview.workspaceId, info.id, session_id)) {
+            reply.send(errEnvelope(ErrorCode.PLUGIN_NOT_FOUND, 'Panel is not enabled in this workspace', req.id));
+            return;
+          }
+          if (!preview.supportedRuntime) {
+            reply.send(errEnvelope(ErrorCode.CAPABILITY_UNSUPPORTED, 'File preview requires a supported local workspace runtime', req.id));
+            return;
+          }
+          try {
+            const resolved = await pluginPreviewPath(preview.root, path);
+            reply.send(okEnvelope({ result: { path: resolved } }, req.id));
+          } catch (error) {
+            reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, error instanceof Error ? error.message : 'Invalid preview path', req.id));
+          }
           return;
         }
         const sessionId = 'session_id' in req.body ? req.body.session_id : undefined;

@@ -59,6 +59,14 @@ export const pluginPanelBridgeRequestSchema = /* @__PURE__ */ z.discriminatedUni
   z.object({ method: z.literal('plugin.settings.get') }),
   z.object({ method: z.literal('plugin.settings.patch'), values: pluginSettingsPatchSchema.shape.values }),
   z.object({ method: z.literal('plugin.models.list') }),
+  z.object({
+    method: z.literal('plugin.openFile'),
+    path: z.string().min(1).max(4096),
+    session_id: z.string().min(1).optional(),
+    workspace_id: z.string().min(1).optional(),
+  }).refine(({ session_id, workspace_id }) => (session_id === undefined) !== (workspace_id === undefined), {
+    message: 'File preview requires exactly one session or workspace target',
+  }),
 ]);
 export const pluginPanelBridgeResponseSchema = /* @__PURE__ */ z.object({ result: z.unknown() });
 

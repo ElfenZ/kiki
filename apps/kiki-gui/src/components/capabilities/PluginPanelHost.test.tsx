@@ -5,11 +5,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MediaPreviewContext, type MediaPreviewApi } from '../mediaPreviewContext';
 import { PluginPanelHost } from './PluginPanelHost';
 import { isPluginPanelStreamName } from './pluginPanelBridge';
 
 const getPluginPanelDocument = vi.hoisted(() => vi.fn());
 const openPluginPanelStream = vi.hoisted(() => vi.fn());
+const callPluginPanelBridge = vi.hoisted(() => vi.fn());
 const connection = vi.hoisted(() => ({
   client: {
     baseUrl: 'https://server.example.test/root/',
@@ -17,7 +19,7 @@ const connection = vi.hoisted(() => ({
     openPluginPanelStream,
     getPlugin: vi.fn(),
     installPluginPrerequisite: vi.fn(),
-    callPluginPanelBridge: vi.fn(),
+    callPluginPanelBridge,
   },
 }));
 
@@ -56,6 +58,7 @@ beforeEach(() => {
   vi.stubGlobal('MessageChannel', TestMessageChannel);
   getPluginPanelDocument.mockReset();
   openPluginPanelStream.mockReset();
+  callPluginPanelBridge.mockReset();
   connection.client.baseUrl = 'https://server.example.test/root/';
 });
 
@@ -75,19 +78,22 @@ interface TestPanelProps {
   readonly workspaceId?: string;
   readonly variant?: 'card' | 'workspace';
   readonly visible?: boolean;
+  readonly preview?: Pick<MediaPreviewApi, 'openFile'>;
 }
 
 function panelElement(queryClient: QueryClient, props: TestPanelProps = {}) {
   return (
     <QueryClientProvider client={queryClient}>
-      <PluginPanelHost
-        pluginId={props.pluginId ?? 'plugin-id'}
-        panelId={props.panelId ?? 'panel-id'}
-        sessionId={props.sessionId}
-        workspaceId={props.workspaceId}
-        variant={props.variant}
-        visible={props.visible}
-      />
+      <MediaPreviewContext.Provider value={(props.preview as MediaPreviewApi | undefined) ?? null}>
+        <PluginPanelHost
+          pluginId={props.pluginId ?? 'plugin-id'}
+          panelId={props.panelId ?? 'panel-id'}
+          sessionId={props.sessionId}
+          workspaceId={props.workspaceId}
+          variant={props.variant}
+          visible={props.visible}
+        />
+      </MediaPreviewContext.Provider>
     </QueryClientProvider>
   );
 }
@@ -114,6 +120,54 @@ async function renderPanel(document: { readonly html: string; readonly url?: str
   }
   throw new Error('plugin panel did not mount');
 }
+
+describe('PluginPanelHost native file preview', () => {
+  function requestPreview(frame: HTMLIFrameElement, origin = 'null', source: MessageEventSource | null = frame.contentWindow) {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin, source,
+      data: { channel: 'kiki.panel.v1', kind: 'request', id: 1, method: 'plugin.openFile', path: 'note.md', session_id: 'untrusted', workspace_id: 'untrusted' },
+    }));
+  }
+
+  it('pins the workspace on the connected server and opens only its approved path', async () => {
+    const openFile = vi.fn();
+    const frame = await renderPanel({ html: '<p>Tree</p>' }, { sessionId: 'session', workspaceId: 'pinned', preview: { openFile } });
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    callPluginPanelBridge.mockResolvedValueOnce({ result: { path: '/server/workspace/note.md' } });
+    await act(async () => { requestPreview(frame, 'https://example.test'); requestPreview(frame, 'null', window); });
+    expect(callPluginPanelBridge).not.toHaveBeenCalled();
+    await act(async () => { requestPreview(frame); });
+    expect(callPluginPanelBridge).toHaveBeenCalledWith('plugin-id', 'panel-id', { method: 'plugin.openFile', path: 'note.md', workspace_id: 'pinned' });
+    expect(openFile).toHaveBeenCalledExactlyOnceWith('/server/workspace/note.md');
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'response', ok: true, result: { opened: true } }), '*');
+    callPluginPanelBridge.mockRejectedValueOnce(new Error('outside workspace'));
+    await act(async () => { requestPreview(frame); });
+    expect(openFile).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'response', ok: false }), '*');
+  });
+
+  it('ignores a late approval after the panel moves to another session', async () => {
+    const openFile = vi.fn();
+    const preview = { openFile };
+    const frame = await renderPanel({ html: '<p>Tree</p>' }, { sessionId: 'session-a', variant: 'workspace', preview });
+    let approve!: (result: { result: { path: string } }) => void;
+    callPluginPanelBridge.mockReturnValueOnce(new Promise((resolve) => { approve = resolve; }));
+    await act(async () => { requestPreview(frame); });
+    expect(callPluginPanelBridge).toHaveBeenCalledWith('plugin-id', 'panel-id', { method: 'plugin.openFile', path: 'note.md', session_id: 'session-a' });
+    const rendering = renderings.get(frame)!;
+    await act(async () => { rendering.root.render(panelElement(rendering.queryClient, { sessionId: 'session-b', variant: 'workspace', preview })); });
+    await act(async () => { approve({ result: { path: '/server/workspace/note.md' } }); });
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it('explicitly declines preview when the surface has no preview workspace', async () => {
+    const frame = await renderPanel({ html: '<p>Tree</p>' }, { sessionId: 'session' });
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await act(async () => { requestPreview(frame); });
+    expect(callPluginPanelBridge).not.toHaveBeenCalled();
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'response', ok: false, error: 'cap.panel.filePreviewUnavailable' }), '*');
+  });
+});
 
 describe('PluginPanelHost document source', () => {
   it('resolves a server document URL against the connected client base URL', async () => {

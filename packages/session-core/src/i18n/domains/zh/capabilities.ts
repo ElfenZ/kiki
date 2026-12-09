@@ -444,6 +444,8 @@ export const capabilitiesZh = {
   'cap.page.tabs': '能力类型',
   'cap.page.title': '能力',
   'cap.page.toolsLead': '此服务器上智能体可以调用的所有内容，按来源分类。',
+  'cap.panel.filePreviewInvalidResult': '服务端未能解析预览文件。',
+  'cap.panel.filePreviewUnavailable': '当前界面不支持文件预览。',
   'cap.panel.loading': '正在加载面板…',
   'cap.panel.noSession': '打开会话后才能使用此面板',
   'cap.panel.open': '打开面板',
