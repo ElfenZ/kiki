@@ -990,11 +990,11 @@ export function SidebarPersonaSection({
                       </button>
 
                       <div className="flex shrink-0 items-center gap-0.5">
-                        <span className={`flex items-center gap-0.5 transition-opacity duration-[var(--kiki-motion-quick)] [@media(hover:hover)_and_(pointer:fine)]:absolute [@media(hover:hover)_and_(pointer:fine)]:top-1/2 [@media(hover:hover)_and_(pointer:fine)]:-translate-y-1/2 [@media(hover:hover)_and_(pointer:fine)]:rounded-md [@media(hover:hover)_and_(pointer:fine)]:bg-sidebar/95 [@media(hover:hover)_and_(pointer:fine)]:pl-1 ${
+                        <span className={`flex items-center gap-0.5 transition-opacity duration-[var(--kiki-motion-quick)] mouse-input:absolute mouse-input:top-1/2 mouse-input:-translate-y-1/2 mouse-input:rounded-md mouse-input:bg-sidebar/95 mouse-input:pl-1 ${
                           menuOpenForRow
                             ? 'pointer-events-auto opacity-100'
-                            : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/persona-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/persona-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/persona-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/persona-row:opacity-100'
-                        } ${hasMultiThreads ? '[@media(hover:hover)_and_(pointer:fine)]:right-8' : '[@media(hover:hover)_and_(pointer:fine)]:right-1'}`}>
+                            : 'opacity-100 mouse-input:pointer-events-none mouse-input:opacity-0 mouse-input:group-hover/persona-row:pointer-events-auto mouse-input:group-hover/persona-row:opacity-100 mouse-input:group-focus-within/persona-row:pointer-events-auto mouse-input:group-focus-within/persona-row:opacity-100'
+                        } ${hasMultiThreads ? 'mouse-input:right-8' : 'mouse-input:right-1'}`}>
                           <button
                             type="button"
                             data-persona-new-thread={persona.id}
@@ -1108,7 +1108,7 @@ export function SidebarPersonaSection({
                                     className={`flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-faint transition-opacity duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.07] hover:text-ink focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:h-11 pointer-coarse:w-11 ${
                                       subMenuOpen
                                         ? 'opacity-100'
-                                        : 'opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/sub:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/sub:opacity-100'
+                                        : 'opacity-100 mouse-input:opacity-0 mouse-input:group-hover/sub:opacity-100 mouse-input:group-focus-within/sub:opacity-100'
                                     }`}
                                   >
                                     <Icon name="more" size={12} />

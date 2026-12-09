@@ -13,6 +13,7 @@ import { installWindowChrome } from './host/windowChrome';
 import { resolveHostAdapter } from './host/resolveHost';
 import { installAppShellCredentialListener } from './lib/appShell';
 import { installDocumentVisibilityMotionGuard } from './lib/motion';
+import { installInputModality } from './lib/inputModality';
 import { initializeSpaceStorage, activeSpace, readHomeStorageItem } from './lib/spaceStorage';
 import { placeHrefForSpaceKey } from './lib/placeRoutes';
 import { restoreSpaceViewAtBoot } from './lib/spaceViewState';
@@ -72,6 +73,7 @@ async function redeemWebAccessLink(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  installInputModality();
   prefetchBootMeta(readSettings().requestTimeoutSeconds * 1_000);
   // On plain browser hosts (no Tauri multi-space WebView switch and no pending
   // `#access=` exchange), kick off the shell, connection, and locale chunks

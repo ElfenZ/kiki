@@ -655,44 +655,40 @@
   background: color-mix(in srgb, var(--color-selected-ink) 10%, transparent);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .kiki-md .kiki-md-table-actions {
-    opacity: 0;
-    transition: opacity 140ms ease-out;
-  }
-
-  .kiki-md .kiki-md-table-wrap:hover .kiki-md-table-actions,
-  .kiki-md .kiki-md-table-wrap:focus-within .kiki-md-table-actions,
-  .kiki-md .kiki-md-table-wrap[data-menu-open='true'] .kiki-md-table-actions {
-    opacity: 1;
-  }
+:where(:root:not([data-input='touch'])) .kiki-md .kiki-md-table-actions {
+  opacity: 0;
+  transition: opacity 140ms ease-out;
 }
 
-@media (hover: none), (pointer: coarse), (max-width: 639px) {
-  .kiki-md .kiki-md-table-wrap[data-compact-table='true'] .kiki-md-table-actions {
-    display: none;
-  }
+:where(:root:not([data-input='touch'])) .kiki-md .kiki-md-table-wrap:hover .kiki-md-table-actions,
+:where(:root:not([data-input='touch'])) .kiki-md .kiki-md-table-wrap:focus-within .kiki-md-table-actions,
+:where(:root:not([data-input='touch'])) .kiki-md .kiki-md-table-wrap[data-menu-open='true'] .kiki-md-table-actions {
+  opacity: 1;
+}
 
-  .kiki-md .kiki-md-table-actions {
-    opacity: 1;
-    gap: 6px;
-    margin-top: 6px;
-  }
+:where(html[data-input='touch']) .kiki-md .kiki-md-table-wrap[data-compact-table='true'] .kiki-md-table-actions {
+  display: none;
+}
 
-  .kiki-md .kiki-md-table-btn {
-    min-height: 36px;
-    padding: 4px 10px;
-    font-size: 12.5px;
-    border: 1px solid var(--kiki-md-rule-row, color-mix(in srgb, var(--color-ink) 16%, transparent));
-    background: var(--color-panel);
-    color: var(--color-ink-soft);
-  }
+:where(html[data-input='touch']) .kiki-md .kiki-md-table-actions {
+  opacity: 1;
+  gap: 6px;
+  margin-top: 6px;
+}
 
-  .kiki-md .kiki-md-table-btn--icon {
-    min-width: 36px;
-    padding-inline: 8px;
-    justify-content: center;
-  }
+:where(html[data-input='touch']) .kiki-md .kiki-md-table-btn {
+  min-height: 36px;
+  padding: 4px 10px;
+  font-size: 12.5px;
+  border: 1px solid var(--kiki-md-rule-row, color-mix(in srgb, var(--color-ink) 16%, transparent));
+  background: var(--color-panel);
+  color: var(--color-ink-soft);
+}
+
+:where(html[data-input='touch']) .kiki-md .kiki-md-table-btn--icon {
+  min-width: 36px;
+  padding-inline: 8px;
+  justify-content: center;
 }
 
 /* ---- Context-driven Cards View (`Table ↔ Cards`) ----
@@ -1009,7 +1005,7 @@
 
 /* On touch or narrow phone widths, lift language + wrap + copy into a quiet header
  * strip so it never covers line 1 of code, and give controls thumb height. */
-@media (hover: none), (pointer: coarse), (max-width: 639px) {
+@media (pointer: coarse) and (not (any-pointer: fine)), (max-width: 639px) {
   .kiki-cb-tools {
     position: static;
     opacity: 1;
@@ -1176,19 +1172,17 @@
 }
 
 /* ---- coarse-pointer menu & retry targets ---- */
-@media (pointer: coarse) {
-  .kiki-md-img-retry {
-    min-height: 38px;
-    padding-inline: 12px;
-  }
+:where(html[data-input='touch']) .kiki-md-img-retry {
+  min-height: 38px;
+  padding-inline: 12px;
+}
 
-  [data-link-menu] [data-menu-item],
-  [data-file-link-menu] [data-menu-item],
-  [data-message-image-menu] [data-menu-item] {
-    min-height: 40px;
-    padding-block: 8px;
-    font-size: 13px;
-  }
+:where(html[data-input='touch']) [data-link-menu] [data-menu-item],
+:where(html[data-input='touch']) [data-file-link-menu] [data-menu-item],
+:where(html[data-input='touch']) [data-message-image-menu] [data-menu-item] {
+  min-height: 40px;
+  padding-block: 8px;
+  font-size: 13px;
 }
 
 @media (prefers-reduced-motion: reduce) {

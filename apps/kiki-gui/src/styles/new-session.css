@@ -41,10 +41,8 @@
 [data-hero-target] > div > p {
   padding-left: 0;
 }
-@media (pointer: fine) {
-  [data-hero-target] > div > label {
-    min-height: 2rem;
-  }
+:where(:root:not([data-input='touch'])) [data-hero-target] > div > label {
+  min-height: 2rem;
 }
 
 /* Starters hang off the composer card (8px under it), so on /new they take
