@@ -86,6 +86,8 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
 }>(function NeedsYouTray({ items, agentNames, onResolveApproval, onAnswerQuestion, onDismissQuestion, onRequestBatchResolve, placement = 'dock', footer, permissionMode, onChangePermissionMode }, ref) {
   const { t, tp } = useI18n();
   const rootRef = useRef<HTMLElement>(null);
+  const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
+  const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
   // Questions the user put off: they drop to the collapsed rows until
   // picked again. Approvals always stay first — they block the turn.
   const [later, setLater] = useState<ReadonlySet<string>>(new Set());
@@ -196,6 +198,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   const headAction =
     'inline-flex min-h-6 shrink-0 items-center rounded-md px-1.5 py-0.5 text-[12px] pointer-coarse:min-h-11 font-normal text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none';
   const askEveryStep = onChangePermissionMode === undefined ? undefined : () => { onChangePermissionMode('manual'); };
+  const questionUsesFooter = placement === 'card' && footer !== undefined;
   const currentCard = current.kind === 'approval' ? (
     <ApprovalCard
       key={currentId}
@@ -214,6 +217,9 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
       key={currentId}
       block={current}
       originAgentName={originName(current)}
+      stickyActions
+      headSlot={headSlot}
+      actionsSlot={questionUsesFooter ? actionsSlot : undefined}
       onAnswer={(answers) => onAnswerQuestion(currentId, answers)}
       onDismiss={() => onDismissQuestion(currentId)}
     />
@@ -240,7 +246,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
     const stepButton = 'flex h-7 w-7 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none pointer-coarse:h-11 pointer-coarse:w-11';
     return (
       <section ref={rootRef} data-needs-you-tray data-needs-you-card aria-label={t('tray.aria')} className="anim-enter">
-        <header className="flex min-h-10 flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline/60 px-3 py-1.5">
+        <header className="flex min-h-10 items-center gap-2 px-3 pt-1.5">
           <LifeMark markId="composer-needs-you" life="waiting" tone="bg-attention" />
           <h2 className="shrink-0 text-[13px] font-bold text-attention">{t('composer.needsYou.title')}</h2>
           {ordered.length > 1 ? (
@@ -254,18 +260,17 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
               </button>
             </span>
           ) : null}
-          <span className="min-w-0 flex-1 truncate text-[12px] text-ink-faint max-sm:hidden">
-            {originName(current) === undefined ? '' : t('tray.from', { name: originName(current)! })}
+          {current.kind === 'question' && !questionUsesFooter ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
+          <span className="min-w-0 flex-1 truncate text-[12px] text-ink-faint max-sm:hidden empty:hidden">
+            {current.kind === 'question' || originName(current) === undefined ? '' : t('tray.from', { name: originName(current)! })}
           </span>
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {batch}
-            {current.kind === 'question' && rest.length > 0 ? (
-              <button type="button" data-tray-later title={t('tray.laterTitle')} className={headAction}
-                onClick={() => { setPinned(null); setLater((set) => new Set(set).add(currentId)); }}>
-                {t('tray.later')}
-              </button>
-            ) : null}
-          </span>
+          {batch}
+          {current.kind === 'question' && rest.length > 0 ? (
+            <button type="button" data-tray-later title={t('tray.laterTitle')} className={headAction}
+              onClick={() => { setPinned(null); setLater((set) => new Set(set).add(currentId)); }}>
+              {t('tray.later')}
+            </button>
+          ) : null}
         </header>
         {/* Bounded by the visible height, not the layout height: with a phone
             keyboard up (a reject note, an answer) `vh` still counts the
@@ -274,7 +279,17 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
         <div data-tray-current={currentId} className={`max-h-[min(400px,calc(var(--kiki-visual-height,100vh)*0.44))] overflow-y-auto px-3 pt-2 ${current.kind === 'approval' ? 'pb-0' : 'pb-2'}`}>
           {currentCard}
         </div>
-        {footer}
+        {footer === undefined ? null : (
+          <div data-needs-you-back-row className={`flex items-center border-t border-hairline ${current.kind === 'question' ? 'gap-1 [&>[data-needs-you-back]]:w-auto [&>[data-needs-you-back]]:max-w-[45%] [&>[data-needs-you-back]]:shrink-0 [&>[data-needs-you-back]]:border-t-0 [&>[data-needs-you-back]]:px-2' : ''}`}>
+            {footer}
+            {current.kind === 'question' ? (
+              <>
+                <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center px-1" />
+                <div ref={setActionsSlot} className="flex shrink-0 items-center pr-2" />
+              </>
+            ) : null}
+          </div>
+        )}
       </section>
     );
   }
@@ -287,11 +302,11 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
         aria-label={t('tray.aria')}
         className={`anim-enter mx-auto max-w-[var(--kiki-chat-content-width,760px)] rounded-[14px] border border-hairline bg-panel shadow-[0_1px_2px_rgb(var(--kiki-shadow-ink)/0.06),0_8px_24px_-12px_rgb(var(--kiki-shadow-ink)/0.18)]`}
       >
-        <header className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline/60 px-3 py-2">
+        <header className="flex items-center gap-2 px-3 pt-2">
           {/* The one moving accent mark on the screen: the tray is where the
               session waits, so it alone beckons. */}
           <span aria-hidden className="status-dot-busy h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
-          <h2 className="min-w-0 flex-1 truncate text-[13px] font-bold text-ink">
+          <h2 className={`${current.kind === 'question' ? 'shrink-0' : 'min-w-0 flex-1 truncate'} text-[13px] font-bold text-ink`}>
             <span className="whitespace-nowrap">{t('tray.title')}</span>
             <span className="ml-1.5 hidden font-normal text-ink-faint sm:inline">
               {[
@@ -300,6 +315,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
               ].filter((part) => part !== null).join(' · ')}
             </span>
           </h2>
+          {current.kind === 'question' ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
           {approvals >= 2 && onRequestBatchResolve !== undefined ? (
             <span data-approval-batch className="flex shrink-0 items-center gap-0.5">
               <button
@@ -349,7 +365,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
         </header>
         {/* The current item: the real card, bounded so a long question never
             pushes the composer off screen. */}
-        <div data-tray-current={currentId} className={`max-h-[min(46vh,420px)] overflow-y-auto px-3 pt-2.5 ${current.kind === 'approval' ? 'pb-0' : 'pb-3'}`}>
+        <div data-tray-current={currentId} className={`overflow-y-auto px-3 ${current.kind === 'approval' ? 'max-h-[min(46vh,420px)] pt-2 pb-0' : 'max-h-[min(280px,calc(var(--kiki-visual-height,100vh)*0.32))] pt-1 pb-0'}`}>
           {currentCard}
         </div>
         {rest.length > 0 ? (
