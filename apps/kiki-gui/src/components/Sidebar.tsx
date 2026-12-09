@@ -108,6 +108,7 @@ import { copyTextToClipboard } from '../lib/clipboard';
 import { beginExplicitConversationOpen, useConversationSeen } from '../lib/conversationOpen';
 import { useLayoutPreferences, useMediaQuery, usePaneResize, usePhoneMode } from '../lib/layoutHooks';
 import { requestScopeNavigation } from '../lib/navScope';
+import { spaceStorage } from '../lib/spaceStorage';
 import {
   MAIN_SPACE_ID,
   currentSpace,
@@ -1522,7 +1523,7 @@ export function Sidebar({
     [currentSpaceKey, effectiveOriginFilterKey],
   );
 
-  const sessionGroups = useMemo(() => {
+  const originSessionGroups = useMemo(() => {
     const baseGroups =
       renamedTitles.size === 0
         ? rawSessionGroups
@@ -1549,7 +1550,7 @@ export function Sidebar({
       }))
       .filter((group) => group.items.length > 0);
   }, [effectiveOriginFilterKey, matchesOriginFilter, rawSessionGroups, renamedTitles]);
-  const sidebarUnitBuckets = useMemo(() => {
+  const originSidebarUnitBuckets = useMemo(() => {
     if (rawSidebarUnitBuckets === undefined) return undefined;
     const applyRename = <T extends ConversationListItem>(item: T): T => {
       const override = renamedTitles.get(item.key);
@@ -1586,19 +1587,6 @@ export function Sidebar({
       }))
       .filter((bucket) => bucket.items.length > 0);
   }, [effectiveOriginFilterKey, matchesOriginFilter, rawSidebarUnitBuckets, renamedTitles]);
-  const useUnitMode = sidebarGroupsEnabled && sidebarUnitBuckets !== undefined;
-  const groupedSessionKeyToGroupId = useMemo(() => {
-    const map = new Map<string, string>();
-    if (sidebarUnitBuckets === undefined) return map;
-    for (const bucket of sidebarUnitBuckets) {
-      for (const item of bucket.items) {
-        if (item.kind === 'session-group') {
-          for (const member of item.members) map.set(member.key, item.groupId);
-        }
-      }
-    }
-    return map;
-  }, [sidebarUnitBuckets]);
   const closeRenameEditor = useCallback(() => { setRenaming(null); }, []);
   const [confirmUndo, setConfirmUndo] = useState<Session | null>(null);
   const [confirmArchiveWorktree, setConfirmArchiveWorktree] = useState<Session | null>(null);
@@ -1741,6 +1729,22 @@ export function Sidebar({
   ), [multiSpaceSources, currentSpaceKey, sessions, rooms, workspaceOptions]);
 
   const activeSidebarMode: SidebarMode = sidebarModeOverride ?? layoutPrefs.sidebarMode ?? 'sessions';
+  const [todoOnly, setTodoOnly] = useState(() => {
+    try { return spaceStorage.getItem('kiki.sidebar.todoOnly') === 'true'; }
+    catch { return false; }
+  });
+  const filterByTodo = todoOnly && activeSidebarMode === 'sessions';
+  const changeTodoOnly = (next: boolean) => {
+    setTodoOnly(next);
+    try {
+      if (next) spaceStorage.setItem('kiki.sidebar.todoOnly', 'true');
+      else spaceStorage.removeItem('kiki.sidebar.todoOnly');
+    } catch { /* Browser storage is optional. */ }
+  };
+  const clearAllFilters = () => {
+    changeTodoOnly(false);
+    onFiltersChange({ status: [], workspaces: [], archived: 'hide' });
+  };
   const localInboxTriage = useInboxTriageState({
     sources: externalInboxTriage === undefined ? fallbackSources : [],
     currentSpaceKey,
@@ -1774,6 +1778,43 @@ export function Sidebar({
       total: needsYouCount + unreadCount,
     };
   }, [effectiveOriginFilterKey, matchesOriginFilter, unifiedInbox]);
+  const todoKeys = useMemo(() => filterByTodo ? new Set(filteredInbox.active
+    .filter((item) => item.triageClass === 'active')
+    .map((item) => item.encodedKey)) : undefined, [filterByTodo, filteredInbox.active]);
+  const matchesTodo = useCallback((item: ConversationListItem) => todoKeys?.has(encodeConversationRef({
+    spaceKey: item.spaceKey ?? currentSpaceKey, kind: item.kind, id: item.id,
+  })) ?? true, [currentSpaceKey, todoKeys]);
+  const sessionGroups = useMemo(() => {
+    if (!filterByTodo) return originSessionGroups;
+    return originSessionGroups.map((group) => ({
+      ...group,
+      items: group.items.filter(matchesTodo),
+    })).filter((group) => group.items.length > 0);
+  }, [filterByTodo, matchesTodo, originSessionGroups]);
+  const sidebarUnitBuckets = useMemo(() => {
+    if (!filterByTodo || originSidebarUnitBuckets === undefined) return originSidebarUnitBuckets;
+    return originSidebarUnitBuckets.map((bucket) => ({
+      ...bucket,
+      items: bucket.items.flatMap((item): SidebarDisplayItem[] => {
+        if (item.kind !== 'session-group') return matchesTodo(item) ? [item] : [];
+        const members = item.members.filter(matchesTodo);
+        return members.length > 0 ? [{ ...item, members }] : [];
+      }),
+    })).filter((bucket) => bucket.items.length > 0);
+  }, [filterByTodo, matchesTodo, originSidebarUnitBuckets]);
+  const useUnitMode = sidebarGroupsEnabled && sidebarUnitBuckets !== undefined;
+  const groupedSessionKeyToGroupId = useMemo(() => {
+    const map = new Map<string, string>();
+    if (sidebarUnitBuckets === undefined) return map;
+    for (const bucket of sidebarUnitBuckets) {
+      for (const item of bucket.items) {
+        if (item.kind === 'session-group') {
+          for (const member of item.members) map.set(member.key, item.groupId);
+        }
+      }
+    }
+    return map;
+  }, [sidebarUnitBuckets]);
   const unreadMarkableInboxItems = useMemo(
     () => filteredInbox.active.filter((item) => !item.needsYou && !item.busy && item.unread),
     [filteredInbox.active],
@@ -2188,7 +2229,7 @@ export function Sidebar({
     return sessionGroups.flatMap((group) => group.items).flatMap((item) => (item.kind === 'session' ? [item.session] : []));
   }, [useUnitMode, sidebarUnitBuckets, sessionGroups]);
   const privateFilter = filters.private ?? 'hide';
-  const narrowsBeyondWorkspace = filters.status.length > 0 || filters.archived !== 'hide' || privateFilter !== 'hide';
+  const narrowsBeyondWorkspace = filterByTodo || filters.status.length > 0 || filters.archived !== 'hide' || privateFilter !== 'hide';
   // When more pages exist on the server (`hasNextPage === true`), never intersect
   // server search hits with only the currently loaded page-1 `visibleSessions`
   // (which would silently discard hits from sessions #51+). Exclude only loaded
@@ -2199,8 +2240,8 @@ export function Sidebar({
     [visibleSessions],
   );
   const allowedSessionIds = useMemo(
-    () => (narrowsBeyondWorkspace && !hasMoreUnloadedSessions ? visibleSessionIdSet : undefined),
-    [narrowsBeyondWorkspace, hasMoreUnloadedSessions, visibleSessionIdSet],
+    () => (filterByTodo || (narrowsBeyondWorkspace && !hasMoreUnloadedSessions) ? visibleSessionIdSet : undefined),
+    [filterByTodo, narrowsBeyondWorkspace, hasMoreUnloadedSessions, visibleSessionIdSet],
   );
   const excludedSessionIds = useMemo(() => {
     if (!narrowsBeyondWorkspace || !hasMoreUnloadedSessions) return undefined;
@@ -2242,6 +2283,7 @@ export function Sidebar({
         if (!src.isRemote || !matchesSpaceScope(spaceScope, src.spaceKey)) continue;
         for (const remoteSession of src.sessions) {
           if (remoteSession.archived === true || remoteSession.private === true) continue;
+          if (todoKeys !== undefined && !todoKeys.has(encodeConversationRef({ spaceKey: src.spaceKey, kind: 'session', id: remoteSession.id }))) continue;
           if (!seenIds.has(remoteSession.id)) {
             seenIds.add(remoteSession.id);
             merged.push(remoteSession);
@@ -2250,7 +2292,7 @@ export function Sidebar({
       }
     }
     return merged;
-  }, [searchMounted, narrowsBeyondWorkspace, visibleSessions, sessions, spaceScope, currentSpaceKey, multiSpaceSources]);
+  }, [searchMounted, narrowsBeyondWorkspace, visibleSessions, sessions, spaceScope, currentSpaceKey, multiSpaceSources, todoKeys]);
   const search = useSessionSearch({
     text: deferredSearchInput,
     sessions: searchableSessions,
@@ -2979,6 +3021,7 @@ export function Sidebar({
   };
 
   const filterChips: { key: string; label: string; clear: () => void }[] = [
+    ...(filterByTodo ? [{ key: 'status:todo', label: t('sidebar.filterTodo'), clear: () => { changeTodoOnly(false); } }] : []),
     ...filters.status.map((status) => ({
       key: `status:${status}`,
       label: t(status === 'running' ? 'sidebar.statusRunning' : status === 'needs-me' ? 'sidebar.statusNeedsMe' : status === 'cleanup-pending' ? 'sidebar.rowState.cleanupPending' : 'sidebar.statusIdle'),
@@ -3004,7 +3047,7 @@ export function Sidebar({
           clear: () => { setFilters({ private: 'hide' }); },
         }]),
   ];
-  const filtersActive = hasActiveSessionFilters(filters);
+  const filtersActive = filterByTodo || hasActiveSessionFilters(filters);
   const visibleRunningCount = useMemo(() => {
     if (multiSpaceSources === undefined || multiSpaceSources.length === 0) {
       return activity.model.running.length;
@@ -3153,10 +3196,10 @@ export function Sidebar({
     enabled: inert !== true,
   });
   const ephemeralSessions = useMemo(
-    () => (Array.isArray(ephemeralQuery.data?.pages)
+    () => (!filterByTodo && Array.isArray(ephemeralQuery.data?.pages)
       ? ephemeralQuery.data.pages.flatMap((page) => (Array.isArray(page?.items) ? page.items : []))
       : EMPTY_SESSIONS),
-    [ephemeralQuery.data],
+    [ephemeralQuery.data, filterByTodo],
   );
   // While a filter narrows the list, a workspace group shows what matched
   // even if it is folded (the fold is kept for later), and its header counts
@@ -4185,6 +4228,27 @@ export function Sidebar({
                 {t('sidebar.mode.sessions')}
               </span>
               <div className="flex shrink-0 items-center gap-0.5 pointer-coarse:gap-1" data-sidebar-mode-actions>
+                <button
+                  type="button"
+                  data-status-shortcut="todo"
+                  aria-pressed={todoOnly}
+                  aria-label={filteredInbox.total > 0 ? t('sidebar.filterTodoCount', { count: filteredInbox.total }) : t('sidebar.filterTodo')}
+                  onClick={() => { changeTodoOnly(!todoOnly); }}
+                  className="flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[11.5px] text-ink-soft transition-colors hover:bg-ink/[0.05] hover:text-ink aria-pressed:bg-ink/[0.06] aria-pressed:text-selected-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink touch-input:h-11"
+                >
+                  {t('sidebar.filterTodo')}
+                  {filteredInbox.total > 0 ? (
+                    <span
+                      aria-hidden
+                      data-activity-badge={filteredInbox.total}
+                      data-activity-badge-tone={filteredInbox.needsYouCount > 0 ? 'needs-you' : 'unread'}
+                      className={`inline-flex items-center gap-0.5 tabular-nums ${filteredInbox.needsYouCount > 0 ? 'text-attention' : 'text-ink-faint'}`}
+                    >
+                      <span className={`h-1.5 w-1.5 rounded-full ${filteredInbox.needsYouCount > 0 ? 'bg-attention' : 'bg-ink-faint'}`} />
+                      {filteredInbox.total > 99 ? '99+' : filteredInbox.total}
+                    </span>
+                  ) : null}
+                </button>
                 {counts.running > 0 ? (
                   <button
                     type="button"
@@ -4400,7 +4464,7 @@ export function Sidebar({
                 <button
                   type="button"
                   data-sidebar-filters-clear-all
-                  onClick={() => { onFiltersChange({ status: [], workspaces: [], archived: 'hide' }); }}
+                  onClick={clearAllFilters}
                   className="h-6 rounded px-1 text-[11.5px] text-ink-faint underline-offset-2 transition-colors hover:text-ink hover:underline"
                 >
                   {t('sidebar.clearAllFilters')}
@@ -4574,7 +4638,7 @@ export function Sidebar({
               <button
                 type="button"
                 data-sidebar-filters-clear-all
-                onClick={() => { onFiltersChange({ status: [], workspaces: [], archived: 'hide' }); }}
+                onClick={clearAllFilters}
                 className="h-6 rounded px-1 text-[11.5px] text-ink-faint underline-offset-2 transition-colors hover:text-ink hover:underline"
               >
                 {t('sidebar.clearAllFilters')}
@@ -4623,7 +4687,7 @@ export function Sidebar({
             {filtersActive ? (
               <button
                 type="button"
-                onClick={() => { onFiltersChange({ status: [], workspaces: [], archived: 'hide' }); }}
+                onClick={clearAllFilters}
                 className="mt-1 text-[12px] font-normal text-ink underline underline-offset-2"
               >
                 {t('sidebar.clearAllFilters')}
@@ -5108,6 +5172,8 @@ export function Sidebar({
           anchor={filterMenuButtonRef}
           onClose={() => { setOpenMenu(null); }}
           filters={filters}
+          todoOnly={todoOnly}
+          onToggleTodo={() => { changeTodoOnly(!todoOnly); }}
           presentStatuses={presentStatuses}
           onToggleStatus={toggleStatus}
           onToggleWorkspace={toggleWorkspace}
@@ -7039,6 +7105,8 @@ function SidebarFilterMenu({
   anchor,
   onClose,
   filters,
+  todoOnly,
+  onToggleTodo,
   presentStatuses,
   onToggleStatus,
   onToggleWorkspace,
@@ -7052,6 +7120,8 @@ function SidebarFilterMenu({
   anchor: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   filters: SessionListFilters;
+  todoOnly: boolean;
+  onToggleTodo: () => void;
   /** The states some listed session is in now; a chosen one stays offered
    * even when it empties, so it can still be turned off here. */
   presentStatuses: ReadonlySet<SessionStatusFilter>;
@@ -7088,28 +7158,28 @@ function SidebarFilterMenu({
   ];
   const body = (
     <>
-      {statuses.length > 0 ? (
-        <>
-          <p className={MENU_HEADING}>{t('sidebar.filterStatusHeading')}</p>
-          {statuses.map((option) => (
-            <button
-              key={option.value}
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={filters.status.includes(option.value)}
-              data-status-filter={option.value}
-              className={`${MENU_ITEM} w-full`}
-              onClick={() => { onToggleStatus(option.value); }}
-            >
-              <MenuMark on={filters.status.includes(option.value)} />
-              <span className="truncate">{option.label}</span>
-            </button>
-          ))}
-        </>
-      ) : null}
+      <p className={MENU_HEADING}>{t('sidebar.filterStatusHeading')}</p>
+      {statuses.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={filters.status.includes(option.value)}
+          data-status-filter={option.value}
+          className={`${MENU_ITEM} w-full`}
+          onClick={() => { onToggleStatus(option.value); }}
+        >
+          <MenuMark on={filters.status.includes(option.value)} />
+          <span className="truncate">{option.label}</span>
+        </button>
+      ))}
+      <button type="button" role="menuitemcheckbox" aria-checked={todoOnly} data-status-filter="todo" className={`${MENU_ITEM} w-full`} onClick={onToggleTodo}>
+        <MenuMark on={todoOnly} />
+        <span className="truncate">{t('sidebar.filterTodo')}</span>
+      </button>
       {workspaceOptions.length > 0 ? (
         <>
-          {statuses.length > 0 ? <div className="mx-1 my-1 border-t border-hairline" /> : null}
+          <div className="mx-1 my-1 border-t border-hairline" />
           <p className={MENU_HEADING}>{t('sidebar.viewWorkspaceHeading')}</p>
           {[...head, ...extra].map((workspace) => (
             <div key={workspace.id} className="group flex items-center">

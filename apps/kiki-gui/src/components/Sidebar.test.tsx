@@ -306,6 +306,7 @@ beforeEach(() => {
   // Workspace folds and the list scroll persist across mounts.
   localStorage.removeItem('kiki.sidebar.workspaceGroups');
   localStorage.removeItem('kiki.sidebar.topLevelThreads');
+  localStorage.removeItem('kiki.sidebar.todoOnly');
   // Layout preferences (collapse, secondary-nav fold) are per-test state;
   // without this a test that expands a section leaks it into the next one's
   // "preference unset" premise.
@@ -1687,7 +1688,7 @@ describe('Sidebar filters', () => {
     const menu = await openFilterMenu(container);
     // Only the states some session is in are offered: the one listed session is idle.
     expect([...menu.querySelectorAll<HTMLElement>('[data-status-filter]')].map((node) => node.dataset['statusFilter']))
-      .toEqual(['idle']);
+      .toEqual(['idle', 'todo']);
     await act(async () => {
       menu.querySelector<HTMLButtonElement>('[data-status-filter="idle"]')?.click();
     });
@@ -1701,6 +1702,34 @@ describe('Sidebar filters', () => {
     });
     expect(onFiltersChange).toHaveBeenLastCalledWith({ status: [], workspaces: [], archived: 'only' });
     expect(menu.querySelector('[data-manage-workspaces]')).not.toBeNull();
+  });
+
+  it('uses inbox attention for the To-do shortcut, keeps the list in place, and restores the filter on remount', async () => {
+    const unread = Array.from({ length: 99 }, (_, index) => ({
+      ...session(`todo-unread-${index}`), last_turn_reason: 'completed' as const, last_seq: 3,
+    }));
+    const blocked = { ...session('todo-blocked'), pending_interaction: 'approval' as const, last_seq: 2 };
+    const quiet = { ...session('todo-quiet'), last_seq: 0 };
+    const sessions = [blocked, unread[0]!, quiet, ...unread.slice(1)];
+    const props = { sessions, sessionGroups: [{ key: 'today', label: 'Today', items: sessions }] };
+    const { container } = await mount(props);
+    const shortcut = container.querySelector<HTMLButtonElement>('[data-status-shortcut="todo"]')!;
+    const badge = shortcut.querySelector('[data-activity-badge]');
+    expect(badge?.textContent).toBe('99+');
+    expect(badge?.getAttribute('data-activity-badge-tone')).toBe('needs-you');
+    expect(container.querySelector('[data-session-row="todo-quiet"]')).not.toBeNull();
+    await act(async () => { shortcut.click(); });
+    expect(container.querySelector('[data-sidebar-inbox]')).toBeNull();
+    expect(container.querySelector('[data-session-row="todo-blocked"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-row="todo-unread-0"]')).not.toBeNull();
+    expect(container.querySelector('[data-session-row="todo-quiet"]')).toBeNull();
+
+    const restored = await mount(props);
+    const menu = await openFilterMenu(restored.container);
+    const toggle = menu.querySelector<HTMLButtonElement>('[data-status-filter="todo"]')!;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { toggle.click(); });
+    expect(restored.container.querySelector('[data-session-row="todo-quiet"]')).not.toBeNull();
   });
 
   it('adds a second workspace instead of replacing the first', async () => {
@@ -4453,8 +4482,8 @@ describe('Sidebar Vibe42 Inbox-Zero, zero-jank pin, triage, 72h cold fold & opti
     expect(container.querySelector('[data-sidebar-mode-switch]')).toBeNull();
     expect(container.querySelector('[data-sidebar-sessions-bar]')).not.toBeNull();
     expect(container.querySelector('[data-session-row="s-done"]')).not.toBeNull();
-    // Single badge lives inside PrimaryNav Inbox (`[data-nav-activity]`), never duplicated in header.
-    expect(container.querySelectorAll('[data-activity-badge]')).toHaveLength(1);
+    // The existing Inbox navigation badge remains; the Sessions bar now has its own filter shortcut.
+    expect(container.querySelectorAll('[data-primary-nav] [data-activity-badge]')).toHaveLength(1);
     expect(container.querySelector<HTMLElement>('[data-primary-nav] [data-nav-activity] [data-activity-badge]')!.dataset['activityBadgeTone']).toBe('unread');
     expect(container.querySelector('[data-sidebar-header] [data-nav-activity]')).toBeNull();
 
