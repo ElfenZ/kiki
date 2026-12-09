@@ -5539,13 +5539,12 @@ const SessionRow = memo(function SessionRow({
   const hasSignal = rowState === 'running' || rowState === 'needs-me' || rowState === 'unread';
   const archiveState = archiveError !== undefined ? 'failed' : archiving ? 'archiving' : undefined;
   const hasFacts = location !== undefined || fact !== undefined || archived || session.worktree !== undefined || externalSource !== undefined || spaceStamp !== undefined;
-  // Root rows with a ⋯ only: a temporary row keeps its time on the first line
-  // (it has no actions), and a nested row stays one line.
-  const touchTime = !nested && !temporary;
   return (
     <div
       className="group relative"
       data-session-row={session.id}
+      data-sidebar-compact-row={temporary ? undefined : archived ? 'single' : 'pair'}
+      data-sidebar-actions-open={menuOpen || undefined}
       data-session-row-state={rowState}
       data-session-selected={selected || undefined}
       data-session-archive={archiveState}
@@ -5575,14 +5574,14 @@ const SessionRow = memo(function SessionRow({
         aria-label={nestedName}
         title={nestedName}
         className={`row-interactive flex min-h-8 w-full gap-2 py-1.5 pr-2 text-left pointer-coarse:min-h-11 ${selected ? 'bg-ink/[0.05] shadow-[inset_0_0_0_1px_var(--color-hairline-strong)]' : ''} ${
-          nested ? 'items-center pl-6' : 'items-start pl-2'
+          nested ? 'items-center pl-6' : `${hasFacts ? 'items-start' : 'items-center'} pl-2`
         }`}
       >
         <StatusMark session={session} state={rowState} />
-        <span className="min-w-0 flex-1">
+        <span className="sidebar-row-copy min-w-0 flex-1">
           <span
             data-session-title
-            className={`flex items-center gap-1 text-[13px] leading-5 font-normal ${
+            className={`sidebar-row-title flex items-center gap-1 text-[13px] leading-5 font-normal ${
               hasSignal
                 ? 'text-ink'
                 : archived
@@ -5642,16 +5641,14 @@ const SessionRow = memo(function SessionRow({
               * slides under them. */}
             <span
               data-session-time
-              className={`min-w-13 shrink-0 text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums ${
-                temporary ? '' : menuOpen ? 'invisible' : 'group-focus-within:invisible group-hover:invisible touch-input:invisible'
-              }`}
+              className="sidebar-row-time shrink-0 whitespace-nowrap text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums"
             >
               {/* The row's own activity — not the family aggregate that ordered it. */}
               <RelativeTime at={session.own_updated_at ?? session.updated_at} />
             </span>
           </span>
-          {hasFacts || touchTime ? (
-            <span className={`mt-px min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint ${hasFacts ? 'flex' : 'hidden touch-input:flex'}`}>
+          {hasFacts ? (
+            <span className="mt-px flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint">
               {spaceStamp !== undefined ? (
                 <span data-session-space-label className="inline-flex shrink-0 items-center">
                   <SpaceStamp
@@ -5713,14 +5710,6 @@ const SessionRow = memo(function SessionRow({
               ) : null}
               <WorktreeMark worktree={session.worktree} className={fact === undefined && location === undefined ? 'max-w-full' : 'max-w-[40%] shrink-0'} />
               {archived ? <span className="shrink-0">{fact === undefined && location === undefined ? '' : '· '}{t('sidebar.archived')}</span> : null}
-              {touchTime ? (
-                // Without hover the ⋯ covers the first line's time slot for
-                // good (it is the only way into the row menu on iOS), so on
-                // touch the time ends this line instead.
-                <span data-session-time-touch className="ml-auto hidden shrink-0 pl-1 tabular-nums touch-input:inline">
-                  <RelativeTime at={session.own_updated_at ?? session.updated_at} />
-                </span>
-              ) : null}
             </span>
           ) : null}
         </span>
@@ -5731,9 +5720,8 @@ const SessionRow = memo(function SessionRow({
         * from the keyboard via focus-within. */}
       {temporary ? null : (
       <div
-        className={`absolute top-0.5 right-1 flex items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
-          menuOpen ? 'opacity-100' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 touch-input:opacity-100'
-        }`}
+        data-sidebar-row-actions
+        className="absolute top-0 right-2 flex min-h-8 items-center transition-opacity duration-[var(--kiki-motion-quick)] touch-input:min-h-11"
       >
         {archived ? null : (
           <button
@@ -5859,6 +5847,8 @@ const RoomConversationRow = memo(function RoomConversationRow({
     <div
       className="group relative"
       data-room-row={item.id}
+      data-sidebar-compact-row={archived ? 'single' : 'pair'}
+      data-sidebar-actions-open={menuOpen || undefined}
       data-room-row-state={state}
       data-room-archive={archiveState}
       aria-busy={archiving || undefined}
@@ -5871,7 +5861,7 @@ const RoomConversationRow = memo(function RoomConversationRow({
         type="button"
         onClick={onOpen}
         aria-current={active ? 'page' : undefined}
-        className="row-interactive flex min-h-8 w-full items-start gap-2 py-1.5 pr-2 pl-2 text-left pointer-coarse:min-h-11"
+        className={`row-interactive flex min-h-8 w-full gap-2 py-1.5 pr-2 pl-2 text-left pointer-coarse:min-h-11 ${hasFacts ? 'items-start' : 'items-center'}`}
       >
         <SidebarRowDot
           signal={hasSignal}
@@ -5879,10 +5869,10 @@ const RoomConversationRow = memo(function RoomConversationRow({
           label={markTitle}
           dataAttr={{ 'data-room-status': state === 'read' ? 'idle' : state }}
         />
-        <span className="min-w-0 flex-1">
+        <span className="sidebar-row-copy min-w-0 flex-1">
           <span
             data-room-title
-            className={`flex items-center gap-1 text-[13px] leading-5 font-normal ${
+            className={`sidebar-row-title flex items-center gap-1 text-[13px] leading-5 font-normal ${
               hasSignal
                 ? 'text-ink'
                 : archived
@@ -5909,15 +5899,13 @@ const RoomConversationRow = memo(function RoomConversationRow({
             ) : null}
             <span
               data-room-time
-              className={`min-w-13 shrink-0 text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums ${
-                menuOpen ? 'invisible' : 'group-focus-within:invisible group-hover:invisible touch-input:invisible'
-              }`}
+              className="sidebar-row-time shrink-0 whitespace-nowrap text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums"
             >
               <RelativeTime at={item.updated_at} />
             </span>
           </span>
-          {/* Always there on touch: it carries the time the ⋯ covers above. */}
-          <span className={`mt-px min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint ${hasFacts ? 'flex' : 'hidden touch-input:flex'}`}>
+          {hasFacts ? (
+          <span className="mt-px flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-ink-faint">
             {spaceStamp !== undefined ? (
               <span data-room-space-label className="inline-flex shrink-0 items-center">
                 <SpaceStamp
@@ -5949,19 +5937,16 @@ const RoomConversationRow = memo(function RoomConversationRow({
               <span data-room-archive-error className="min-w-0 truncate" title={fact.text}>{fact.text}</span>
             )}
             {archived ? <span className="shrink-0">{visibleLocation === undefined && fact === undefined ? '' : '· '}{t('sidebar.archived')}</span> : null}
-            <span data-room-time-touch className="ml-auto hidden shrink-0 pl-1 tabular-nums touch-input:inline">
-              <RelativeTime at={item.updated_at} />
-            </span>
           </span>
+          ) : null}
         </span>
       </button>
 
       {/* Hover/focus affordances, same contract as the thread row: quick pin
         * toggle, then the full action menu, over the trailing time slot. */}
       <div
-        className={`absolute top-0.5 right-1 flex items-center transition-opacity duration-[var(--kiki-motion-quick)] ${
-          menuOpen ? 'opacity-100' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 touch-input:opacity-100'
-        }`}
+        data-sidebar-row-actions
+        className="absolute top-0 right-2 flex min-h-8 items-center transition-opacity duration-[var(--kiki-motion-quick)] touch-input:min-h-11"
       >
         {archived ? null : (
           <button
