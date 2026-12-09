@@ -1,18 +1,23 @@
 import { request as httpRequest } from 'node:http';
-import { cp, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import {
+  ensureMainAgent,
+  IAgentRuntimeBindingService,
   IPluginHostService,
   IPluginService,
+  ISessionIndex,
+  ISessionManager,
   IWorkspaceInstanceManager,
   IWorkspaceService,
 } from '@kiki/agent-core-v2';
+import { ErrorCode } from '@kiki/protocol';
 import { readDefaultPluginCatalog, OFFICIAL_PLUGIN_CATALOG_SOURCE } from '@kiki/agent-core-v2/app/plugin/defaultCatalog';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fixedArchive, fixedPublishedArchive, officialPluginFixture, officialPluginFixtureSource, prepareOfficialPluginFixtures } from '../../agent-core-v2/test/fixtures/officialPlugins';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fixedPublishedArchive, officialPluginFixture, officialPluginFixtureSource } from '../../agent-core-v2/test/fixtures/officialPlugins';
 
 import { WebSocket } from 'ws';
 
@@ -132,13 +137,6 @@ describe('server-v2 /api plugins', () => {
     source: 'https://github.com/X-T-E-R/kiki-plugins/releases/download/plugins-20261005.5/kiki-office-0.1.1.zip',
     sha256: '12189919fe7b52a6ea9f785126be72bdd6c53cdbc666e2961c9a7dfacf29c7be',
   };
-  let officeArchive: Buffer;
-
-  beforeAll(async () => {
-    await prepareOfficialPluginFixtures('kiki-writing', 'kiki-office');
-    officeArchive = await fixedPublishedArchive(pinnedOffice.source, pinnedOffice.sha256);
-  }, 60_000);
-
   async function seedOfflinePricing(homeDir: string): Promise<void> {
     await mkdir(join(homeDir, 'model-pricing'), { recursive: true });
     const cached = join(homeDir, 'model-pricing/model_prices_and_context_window.json');
@@ -155,6 +153,9 @@ describe('server-v2 /api plugins', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (url === pinnedOffice.source || url === officialPluginFixtureSource('kiki-writing').source || url === officialPluginFixtureSource('kiki-office').source) {
+          return realFetch(url as never, init);
+        }
         if (url === CATALOG_URL) {
           return new Response(JSON.stringify(CATALOG), { status: 200 });
         }
@@ -213,7 +214,7 @@ describe('server-v2 /api plugins', () => {
 
   async function install<T>(source: string, sha256?: string): Promise<{ status: number; body: Envelope<T> }> {
     const preview = await call<{ fingerprint: string; consentRequired: boolean }>('POST', '/api/plugins:preview', { source, sha256 });
-    expect(preview.body.code).toBe(0);
+    expect(preview.body.code, preview.body.msg).toBe(0);
     return call<T>('POST', '/api/plugins', { source, sha256, fingerprint: preview.body.data.fingerprint, consent: true });
   }
 
@@ -226,6 +227,62 @@ describe('server-v2 /api plugins', () => {
     );
     return dir;
   }
+
+  it('brokers plugin file preview only for an enabled filesystem panel and exactly one workspace target', async () => {
+    const openApi = await fetch(`${base}/openapi.json`, { headers: authHeaders(server!) });
+    expect(openApi.status).toBe(200);
+    const doc = await openApi.json() as { paths: Record<string, unknown> };
+    expect(JSON.stringify(doc.paths['/api/plugins/{plugin_id}/panels/{panel_id}/bridge'])).toContain('plugin.openFile');
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'kiki-plugin-preview-workspace-'));
+    createdDirs.push(workspaceRoot);
+    await writeFile(join(workspaceRoot, 'note.md'), '# Note');
+    for (const [id, fs] of [['preview-tree', 'workspace'], ['preview-no-fs', undefined]] as const) {
+      const source = await makePluginDir(id, '0.1.0');
+      await writeFile(join(source, 'panel.html'), '<main>Tree</main>');
+      await writeFile(join(source, 'kimi.plugin.json'), JSON.stringify({ name: id, version: '0.1.0', 'x-kiki': {
+        engines: { kiki: '^0.4.1' }, permissions: { uiPanel: true, fs },
+        panels: [
+          { schemaVersion: 1, id: 'tree', label: 'Tree', slot: 'workspace', path: './panel.html' },
+          { schemaVersion: 1, id: 'settings', label: 'Settings', slot: 'settings', path: './panel.html' },
+        ],
+      } }));
+      expect((await install(source)).body.code).toBe(0);
+      expect((await call('POST', `/api/plugins/${id}:enable`)).body.code).toBe(0);
+    }
+    const session = await call<{ id: string }>('POST', '/api/sessions', { metadata: { cwd: workspaceRoot } });
+    expect(session.body.code, session.body.msg).toBe(0);
+    const session_id = session.body.data.id;
+    const workspace_id = (await server!.core.accessor.get(ISessionIndex).get(session_id))!.workspaceId;
+    const endpoint = '/api/plugins/preview-tree/panels/tree/bridge';
+    const request = { method: 'plugin.openFile', path: 'note.md' };
+    for (const target of [{ session_id }, { workspace_id }]) {
+      const preview = await call<{ result: { path: string } }>('POST', endpoint, { ...request, ...target });
+      expect(preview.body.code, preview.body.msg).toBe(0);
+      expect(preview.body.data.result.path).toBe(await realpath(join(workspaceRoot, 'note.md')));
+    }
+    for (const invalid of [{}, { session_id, workspace_id }, { workspace_id: 'missing' }, { session_id, path: '../outside.md' }]) {
+      expect((await call('POST', endpoint, { ...request, ...invalid })).body.code).toBe(40001);
+    }
+    expect((await call('POST', '/api/plugins/preview-tree/panels/settings/bridge', { ...request, workspace_id })).body.code).toBe(40001);
+    expect((await call('POST', '/api/plugins/preview-no-fs/panels/tree/bridge', { ...request, session_id })).body.code).toBe(ErrorCode.VALIDATION_FAILED);
+    const sessions = server!.core.accessor.get(ISessionManager);
+    const live = sessions.get(session_id)!;
+    const main = await ensureMainAgent(live);
+    const binding = main.accessor.get(IAgentRuntimeBindingService);
+    const remoteBinding = vi.spyOn(binding, 'get').mockReturnValue({ runtimeId: 'ssh:other', workspaceId: workspace_id });
+    try {
+      expect((await call('POST', endpoint, { ...request, session_id })).body.code).toBe(ErrorCode.CAPABILITY_UNSUPPORTED);
+    } finally {
+      remoteBinding.mockRestore();
+    }
+    await sessions.close(session_id);
+    const cold = await call<{ result: { path: string } }>('POST', endpoint, { ...request, session_id });
+    expect(cold.body.code, cold.body.msg).toBe(0);
+    expect(cold.body.data.result.path).toBe(await realpath(join(workspaceRoot, 'note.md')));
+    expect(sessions.get(session_id)).toBeUndefined();
+    await call('POST', '/api/plugins/preview-tree:disable');
+    expect((await call('POST', endpoint, { ...request, workspace_id })).body.code).not.toBe(0);
+  });
 
   it('aborts preview IO when its HTTP client disconnects while committed plugin reads remain responsive', async () => {
     const source = await makePluginDir('preview-stable', '1.0.0');
@@ -962,6 +1019,7 @@ describe('server-v2 /api plugins', () => {
   });
 
   it('serves bundled official metadata when the catalog is unavailable, matches recommendations and installs a fixed archive with zero configuration', async () => {
+    const officeArchive = await fixedPublishedArchive(pinnedOffice.source, pinnedOffice.sha256);
     await server?.close();
     const realFetch = globalThis.fetch;
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
