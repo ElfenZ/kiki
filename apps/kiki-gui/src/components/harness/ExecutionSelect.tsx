@@ -505,6 +505,7 @@ export function ExecutionSelect({
       : busy
         ? t('composer.execution.busyTitle')
         : externalDiagnosticTitle ?? t('composer.execution.title', { engine: engineLabel }),
+    isNative && modelSource === 'profile' ? t('composer.modelProvenance.profile') : undefined,
     domainNote,
   ].filter(Boolean).join('\n');
 
@@ -694,7 +695,11 @@ export function ExecutionSelect({
         ) : undefined}
         buttonClassName={`${STATUS_SEGMENT_CLASS} max-w-[min(16rem,100%)] overflow-hidden ${pending ? 'pr-5 font-normal text-accent-ink hover:text-accent-ink' : choice.executor !== 'native' || isExternalClient ? STATUS_SEGMENT_SET : ''} disabled:cursor-not-allowed disabled:opacity-60`}
         panelClassName={`composer-floating-panel max-h-[min(var(--available-height,28rem),28rem,calc(100dvh-120px))] ${isNative ? 'w-[min(448px,calc(100dvw-16px))]' : 'w-[min(340px,calc(100vw-2rem))]'} [&>*]:shrink-0 [&>[role=listbox]]:min-h-0 [&>[role=listbox]]:flex-1 [&>[role=listbox]]:shrink [&>[data-select-body]]:min-h-0 [&>[data-select-body]]:shrink`}
-        panelHeader={panelHeader}
+        panelHeader={isNative && modelSource === 'profile' ? (
+          <p data-model-provenance="profile" className="truncate border-b border-hairline px-3 py-1.5 text-[12px] text-ink-soft">
+            {t('composer.modelProvenance.profile')}
+          </p>
+        ) : panelHeader}
         columnFooter={isNative ? effortControls : undefined}
         panelFooter={isNative ? panelFooter : <>{panelFooter}{effortControls}</>}
         onCommit={isNative ? commitNativeModel : undefined}

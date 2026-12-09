@@ -80,6 +80,8 @@ import { useGuardedNavigate } from './dirtyGuard';
 import { runNewSessionHandoff } from '../lib/newSessionHandoff';
 import { readFirstSessionMessage, writeFirstSessionMessage, type FirstSessionMessage } from '../lib/newSessionCreation';
 import { spaceStorage, type SpaceStorage } from '../lib/spaceStorage';
+import { defaultReference, defaultStorageKey, initialDefaultExecution, matchesDefault, readNewSessionDefault, writeNewSessionDefault } from '../lib/newSessionDefault';
+import { useExecutorCatalogQuery } from './settings/profileEditor/engines';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 import { useI18n } from '../i18n';
 import { errorText } from '@kiki/session-core/i18n';
@@ -471,7 +473,7 @@ export function useNewSessionDraft({
   const host = useHost();
   const queryClient = useQueryClient();
   const router = useContext(UNSAFE_DataRouterContext)?.router;
-  const { client, scopeId, spaceKey, connectionId, sshLabel } = useConnection();
+  const { client, scopeId, spaceKey, connectionId, sshLabel, config: connectionConfig } = useConnection();
   const draftScopeId = scopeId;
   /**
    * A daily draft is the persona's, not the shared `/new` scratch pad: its own
@@ -552,17 +554,23 @@ export function useNewSessionDraft({
   const [modelOverride, setModelOverrideState] = useState(() =>
     resolveSessionModelOverride(initialRestoredDraft.modelOverride),
   );
-  const [agentProfile, setAgentProfileState] = useState(
-    (applyPrefill ? initialProfile : undefined) ?? initialRestoredDraft.profile ?? DEFAULT_AGENT_PROFILE,
-  );
+  const preferenceScope = scopeId.startsWith('direct:') && connectionConfig?.url
+    ? `direct:${connectionConfig.url.trim().replace(/\/+$/, '')}` : scopeId;
+  const preferenceKey = defaultStorageKey(preferenceScope, spaceKey);
+  const [defaultAgent, setDefaultAgent] = useState(() => readNewSessionDefault(preferenceKey));
+  const [appliedDefault] = useState(defaultAgent);
+  const [initialExecution] = useState(() => initialDefaultExecution(
+    applyPrefill ? initialProfile : undefined, initialRestoredDraft, initialPersona === undefined ? defaultAgent : undefined,
+  ));
+  const [validateDefault, setValidateDefault] = useState(() => defaultAgent !== undefined
+    && initialPersona === undefined && !(applyPrefill && initialProfile !== undefined)
+    && initialRestoredDraft.execution === undefined && initialRestoredDraft.profile === undefined);
+  const [agentProfile, setAgentProfileState] = useState(initialExecution.profile ?? DEFAULT_AGENT_PROFILE);
   // Which engine the new session runs. Native with the picked profile until
   // the user names an engine of their own; a bare engine sends no profile at
   // all, so the harness runs with its own configuration.
-  const [execution, setExecutionState] = useState<ExecutionChoice>(() =>
-    !(applyPrefill && initialProfile !== undefined) && initialRestoredDraft.execution !== undefined
-      ? initialRestoredDraft.execution
-      : { executor: NATIVE_EXECUTOR, profile: (applyPrefill ? initialProfile : undefined) ?? initialRestoredDraft.profile ?? DEFAULT_AGENT_PROFILE, overrides: undefined },
-  );
+  const [execution, setExecutionState] = useState<ExecutionChoice>(initialExecution);
+  const defaultExecutors = useExecutorCatalogQuery();
   // The visible effort follows the catalog for ordinary drafts. A persona's
   // inherited preview is not a user override, even when it has the same value.
   const [effortOverride, setEffortOverrideState] = useState<string | undefined>(
@@ -703,18 +711,18 @@ export function useNewSessionDraft({
   // Server default first — the local mirror only fills in when the server
   // has not reported one (matches the session page).
   const inheritedDefault = serverDefaultModel ?? liveSettings.defaultModel;
-  const effectiveModel = resolveEffectiveModel(modelOverride, undefined, inheritedDefault);
-  const modelSource = resolveModelSource(
-    modelOverride,
-    undefined,
-    liveSettings.defaultModel,
-    serverDefaultModel,
-  );
   const filePreviewQuery = useProfileFilePreview(execution.profile_file, agentProfileCatalogMode);
   const fileProfile = filePreviewQuery.data?.profile;
   const selectedProfile = execution.profile_file !== undefined
     ? fileProfile
     : agentProfilesQuery.data?.items.find((item) => item.name === agentProfile);
+  const profileModel = selectedProfile !== undefined && isNativeExecutor(execution.executor)
+    && isNativeExecutor(profileExecutor(selectedProfile)) ? resolveSessionModelOverride(selectedProfile.pinned_model_alias) : undefined;
+  const previewModel = modelOverrideFromProfile.current && !modelTouched.current && profileModel !== undefined
+    ? profileModel : modelOverride;
+  const effectiveModel = resolveEffectiveModel(previewModel, undefined, inheritedDefault);
+  const modelSource = profileModel !== undefined && modelOverrideFromProfile.current && previewModel === profileModel
+    ? 'profile' : resolveModelSource(previewModel, undefined, liveSettings.defaultModel, serverDefaultModel);
   const modelProjectionState = projectedProfileModelState(selectedProfile, modelsQuery.data?.items ?? [], effectiveModel, 'main');
   const catalogItem = effectiveModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data?.items ?? [], effectiveModel);
   const supportedEfforts = catalogItem?.support_efforts;
@@ -901,7 +909,13 @@ export function useNewSessionDraft({
     : namedProfile.main !== true || namedProfile.disabled);
   const invalidFile = fromFile && fileProfile !== undefined
     && (fileProfile.source_file === undefined || fileProfile.disabled);
-  const selectionBlocked = !targetReady || agentProfileCatalogMode.mode === 'disabled'
+  const defaultUnavailable = validateDefault && appliedDefault !== undefined && (
+    !agentProfilesQuery.isSuccess || agentProfilesQuery.data.complete === false
+    || namedProfile === undefined || !matchesDefault(appliedDefault, namedProfile)
+    || namedProfile.main !== true || namedProfile.disabled === true
+    || (!isNativeExecutor(appliedDefault.executor) && !defaultExecutors.data?.items.some(item => item.id === appliedDefault.executor && item.status !== 'unavailable'))
+  );
+  const selectionBlocked = defaultUnavailable || !targetReady || agentProfileCatalogMode.mode === 'disabled'
     || invalidFile || invalidProfile
     || (nativeExecution && !(fromFile && execution.executor !== NATIVE_EXECUTOR) && (
       modelProjectionState === 'blocked'
@@ -1459,6 +1473,7 @@ export function useNewSessionDraft({
     if (items === undefined) return;
     const profile = items.find((item) => item.name === name && item.main === true && !item.disabled);
     if (profile === undefined) return;
+    setValidateDefault(false);
     clearPersonaSelection();
     applyAgentProfile(items, profile.name);
   }, [agentProfilesQuery.data, applyAgentProfile, clearPersonaSelection]);
@@ -1470,6 +1485,7 @@ export function useNewSessionDraft({
    * profile brings that profile's own pins.
    */
   const setExecution = useCallback((next: ExecutionChoice) => {
+    if (next.profile !== execution.profile || next.profile_file !== execution.profile_file || next.executor !== execution.executor) setValidateDefault(false);
     clearPersonaSelection();
     setExecutionState(next);
     const profileChanged = next.profile !== agentProfile || selectedPersonaId !== undefined;
@@ -1502,7 +1518,7 @@ export function useNewSessionDraft({
     }
     setAgentProfileState(next.profile ?? DEFAULT_AGENT_PROFILE);
     setSelectionRevision((value) => value + 1);
-  }, [agentProfilesQuery.data, agentProfile, applyAgentProfile, clearPersonaSelection, execution.executor, selectedPersonaId]);
+  }, [agentProfilesQuery.data, agentProfile, applyAgentProfile, clearPersonaSelection, execution.executor, execution.profile, execution.profile_file, selectedPersonaId]);
 
   /**
    * Bind (or clear) a persona. Its profile becomes the draft's profile so the
@@ -1546,6 +1562,7 @@ export function useNewSessionDraft({
       return;
     }
     setDismissedPersonaSource(undefined);
+    setValidateDefault(false);
     setSelectedPersonaId(id);
     const token = personaSelectionRef.current + 1;
     personaSelectionRef.current = token;
@@ -1571,7 +1588,28 @@ export function useNewSessionDraft({
     selectPersona(id);
   }, [selectPersona]);
 
+  const newSessionDefault = useMemo(() => ({
+    value: defaultAgent,
+    onSet: (profile: NamedAgentProfile) => {
+      const reference = defaultReference(profile);
+      try {
+        writeNewSessionDefault(preferenceKey, reference);
+        setDefaultAgent(reference);
+      } catch (error) { setError(errorText(locale, error)); }
+    },
+    onReset: () => {
+      try {
+        writeNewSessionDefault(preferenceKey);
+        setDefaultAgent(undefined);
+        setValidateDefault(false);
+        setExecution({ executor: NATIVE_EXECUTOR, profile: DEFAULT_AGENT_PROFILE, overrides: undefined });
+      } catch (error) { setError(errorText(locale, error)); }
+    },
+  }), [defaultAgent, locale, preferenceKey, setExecution]);
+
   return {
+    newSessionDefault,
+    defaultAgentUnavailable: defaultUnavailable,
     persona,
     selectedPersonaId,
     personaPending,
@@ -1598,7 +1636,9 @@ export function useNewSessionDraft({
     cancelCreation,
     selectionReady,
     targetReady,
-    error,
+    error: defaultUnavailable
+      ? t('composer.newSessionDefault.unavailable')
+      : error,
     workspaceId,
     cwd,
     permissionMode: effectivePermissionMode,
@@ -1631,6 +1671,7 @@ export function useNewSessionDraft({
     browseForWorkspace,
     serverDefaultModel,
     inheritedDefault,
+    profileModel,
     modelSource,
     supportedEfforts,
     effectiveEffort,

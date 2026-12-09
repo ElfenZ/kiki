@@ -42,7 +42,7 @@ export function modelOptions(
 }
 
 /** One model alias. Custom values are allowed: external engines use their own ids. */
-export function ModelPicker({ id, value, onChange, models, allowInherit, disabled, missing, unsetLabel, unsetTrigger, ariaLabel }: {
+export function ModelPicker({ id, value, onChange, models, allowInherit, disabled, missing, unsetLabel, unsetTrigger, ariaLabel, panelHeader }: {
   id: string; value: string; onChange: (value: string) => void; models: readonly ModelCatalogItem[];
   allowInherit: boolean; disabled?: boolean; missing?: boolean;
   /** Label for the empty value (e.g. what a lease falls back to). */
@@ -50,12 +50,13 @@ export function ModelPicker({ id, value, onChange, models, allowInherit, disable
   /** Trigger content while unset (the inherited value, muted). */
   unsetTrigger?: ReactNode;
   ariaLabel?: string;
+  panelHeader?: ReactNode;
 }) {
   const { t } = useI18n();
   // The trigger shows the alias as written in the file, like the team table.
   return <SharedModelPicker id={id} value={value} disabled={disabled} models={models} allowInherit={allowInherit}
     missing={missing} rawAliasTrigger unsetLabel={unsetLabel ?? t('st.profiles.modelUnset')} unsetTrigger={unsetTrigger}
-    ariaLabel={ariaLabel ?? t('st.profiles.model')} searchPlaceholder="provider/model"
+    ariaLabel={ariaLabel ?? t('st.profiles.model')} searchPlaceholder="provider/model" panelHeader={panelHeader}
     buttonClassName={`${FORM_SELECT_TRIGGER} font-mono ${missing === true ? 'border-amber-ink/50' : ''}`}
     onChange={onChange} />;
 }
