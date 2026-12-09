@@ -84,6 +84,7 @@ export const sidebarZh = {
   'sidebar.activityCount.one': '{count} 项等你处理',
   'sidebar.activityCount.other': '{count} 项等你处理',
   'sidebar.archiveFailedAria': '归档 {title} 失败',
+  'sidebar.archiveUnconfirmed': '服务器未确认归档。',
   'sidebar.archived': '已归档',
   'sidebar.archivedHide': '隐藏已归档',
   'sidebar.archivedInclude': '包含已归档',

@@ -279,6 +279,8 @@ export const personaRoomZh = {
   'room.addThread': '添加 {name}',
   'room.adjustBudget': '调整上限',
   'room.allPersonasIn': '角色都已在房间里。',
+  'room.archiveSelected': '归档',
+  'room.archiveSelectedSkipped': '已跳过 {count} 个带工作树的会话。',
   'room.asking': '在问你',
   'room.attachmentCopied': '已复制 {name} 的路径',
   'room.attachmentCopyNameAction': '复制文件名',

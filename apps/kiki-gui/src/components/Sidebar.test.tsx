@@ -1918,6 +1918,30 @@ describe('Sidebar session menu location & link group', () => {
     expect(document.querySelector('[data-join-room-dialog]')).toBeNull();
   });
 
+  it('selects a range in either direction across the displayed groups and archives it without worktrees', async () => {
+    const first = session('range-first');
+    const middle = { ...session('range-middle'), worktree: { worktree_id: 'wt-range', source_root: 'C:/fixture/project' } } as Session;
+    const last = session('range-last');
+    const { container } = await mount({
+      sessions: [last, first, middle],
+      sessionGroups: [{ key: 'today', label: 'Today', items: [first, middle] }, { key: 'week', label: 'This week', items: [last] }],
+    });
+    const click = (id: string, shiftKey: boolean) => act(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-session-row="${id}"] > button`)!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    });
+    const picked = () => [...container.querySelectorAll<HTMLElement>('[data-session-selected]')].map((row) => row.dataset['sessionRow']);
+    await click(first.id, false);
+    await click(last.id, true);
+    expect(picked()).toEqual([first.id, middle.id, last.id]);
+    await click(last.id, false);
+    await click(first.id, true);
+    expect(picked()).toEqual([first.id, middle.id, last.id]);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-session-selection-archive]')!.click(); });
+    await settle();
+    expect(archiveSession.mock.calls.map(([id]) => id)).toEqual([first.id, last.id]);
+  });
+
   it('keeps multi-selected threads through the empty-room chooser into real room creation', async () => {
     roomRest.list.mockResolvedValue([]);
     roomRest.searchThreads.mockResolvedValue({ items: [], has_more: false });

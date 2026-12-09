@@ -84,6 +84,7 @@ export const sidebarEn = {
   'sidebar.activityCount.one': '{count} item needs you',
   'sidebar.activityCount.other': '{count} items need you',
   'sidebar.archiveFailedAria': 'Archive of {title} failed',
+  'sidebar.archiveUnconfirmed': 'The server did not confirm the archive.',
   'sidebar.archived': 'archived',
   'sidebar.archivedHide': 'Hide archived',
   'sidebar.archivedInclude': 'Include archived',
