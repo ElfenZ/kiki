@@ -7,7 +7,7 @@
  *   Line 2: quiet coordinate `<RelativeTime /> · <StateWord> [· <WorkspaceName>] [· <SpaceName>]`.
  */
 
-import { useRef, useState } from 'react';
+import { useRef, useState, type CSSProperties } from 'react';
 
 import type { InboxReason, UnifiedInboxItem } from '@kiki/session-core/sessions';
 import type { SnoozePreset } from '@kiki/session-core/settings';
@@ -94,7 +94,7 @@ function formatClock(ms: number, locale: string): string {
 }
 
 const ACTION_BTN =
-  'flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:h-8 pointer-coarse:w-8';
+  'flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink touch-input:h-10 touch-input:w-10';
 
 export function SidebarTriageRow({
   item,
@@ -140,7 +140,8 @@ export function SidebarTriageRow({
   const showArchive = (bucket === 'active' || bucket === 'working') && !item.needsYou && onArchive !== undefined;
   const showWake = bucket === 'snoozed' && onRestore !== undefined;
   const showRestore = bucket === 'archived' && onRestore !== undefined;
-  const hasActions = showSettle || showSnooze || showArchive || showWake || showRestore;
+  const actionCount = [showSettle, showSnooze, showArchive, showRestore].filter(Boolean).length;
+  const hasActions = actionCount > 0 || showWake;
 
   const isLocalMainSpace =
     !item.isRemote &&
@@ -155,6 +156,10 @@ export function SidebarTriageRow({
       data-inbox-bucket={bucket}
       data-inbox-space={item.spaceKey}
       data-inbox-unread={item.unread ? 'true' : 'false'}
+      data-sidebar-compact-row={hasActions ? 'inbox' : undefined}
+      data-sidebar-actions-open={snoozeOpen || undefined}
+      data-inbox-wake={showWake || undefined}
+      style={hasActions ? { '--sidebar-row-action-count': actionCount } as CSSProperties : undefined}
       data-inbox-focused={focused ? 'true' : undefined}
       onContextMenu={onContextMenu === undefined ? undefined : (event) => {
         event.preventDefault();
@@ -176,9 +181,7 @@ export function SidebarTriageRow({
         <span className="min-w-0 flex-1">
           <span
             data-inbox-title
-            className={`flex min-w-0 items-center gap-1 pr-1 text-[13px] leading-5 font-normal ${
-              hasActions ? 'group-hover:pr-[74px] group-focus-within:pr-[74px] pointer-coarse:pr-[74px]' : ''
-            } ${emphasis ? 'text-ink' : 'text-ink-soft'}`}
+            className={`sidebar-row-title flex min-w-0 items-center gap-1 text-[13px] leading-5 font-normal ${emphasis ? 'text-ink' : 'text-ink-soft'}`}
           >
             {isRoom ? <Icon name="room" size={12} className="shrink-0 text-ink-faint" /> : null}
             <span className="min-w-0 flex-1 truncate">
@@ -226,11 +229,8 @@ export function SidebarTriageRow({
       {hasActions ? (
         <div
           data-inbox-actions
-          className={`absolute top-1 right-1 flex items-center gap-0.5 rounded-md bg-canvas/95 pl-1 transition-opacity ${
-            snoozeOpen
-              ? 'opacity-100'
-              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100'
-          }`}
+          data-sidebar-row-actions
+          className="absolute top-1 right-2 flex items-center transition-opacity"
         >
           {showSettle ? (
             <button
@@ -290,7 +290,7 @@ export function SidebarTriageRow({
                 event.stopPropagation();
                 onRestore();
               }}
-              className="h-6 rounded-md px-1.5 text-[11.5px] font-normal text-ink-soft transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink"
+              className="h-7 w-20 truncate rounded-md px-1.5 text-[11.5px] touch-input:h-10 font-normal text-ink-soft transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink"
             >
               {t('sidebar.inbox.wakeNow')}
             </button>
