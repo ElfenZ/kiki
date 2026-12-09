@@ -102,11 +102,12 @@ export const ACCENT_INK_MIX = 'color-mix(in oklab, var(--color-accent) 72%, var(
 /**
  * What a skin that leaves the focal roles out gets. Each reads a token the
  * skin already set, so contrast follows the skin's own checked values:
- * headings are inkSoft, "needs you" is accentInk (both AA by the built-in
- * test), and the selected wash is a light tint of the accent over panel.
+ * headings mix inkSoft toward ink; where ink and inkSoft both contrast with
+ * the same light or dark surfaces this strengthens heading contrast. "Needs
+ * you" is accentInk, and the selected wash is a light tint over panel.
  */
 export const FOCAL_FALLBACKS: Readonly<Partial<Record<SkinColorToken, string>>> = {
-  sectionInk: 'var(--color-ink-soft)',
+  sectionInk: 'color-mix(in oklab, var(--color-ink) 28%, var(--color-ink-soft))',
   selected: 'color-mix(in oklab, var(--color-accent) 12%, var(--color-panel))',
   selectedInk: 'var(--color-accent-ink)',
   attention: 'var(--color-accent-ink)',
