@@ -11,7 +11,7 @@
  * sidebar's session list or the composer's agent picker.
  */
 
-import { act, useCallback, useState, type ReactElement } from 'react';
+import { act, isValidElement, useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -27,6 +27,7 @@ import {
   needsProviderSetup,
   type NewSessionDraftState,
 } from './NewSessionDraft';
+import { MediaPreviewContext } from './mediaPreviewContext';
 import { NewSessionPage } from './NewSessionPage';
 
 const firstRun = vi.hoisted(() => ({
@@ -74,6 +75,7 @@ const firstRun = vi.hoisted(() => ({
 
 vi.mock('../state/connection', () => ({
   useConnection: () => ({ client: firstRun.client, scopeId: 'first-run', meta: undefined }),
+  useOptionalConnection: () => ({ client: firstRun.client, scopeId: 'first-run', meta: undefined }),
 }));
 
 vi.mock('./discovery', async (importOriginal) => ({
@@ -99,6 +101,7 @@ vi.mock('./ConversationShell', () => {
   const slots = { header: null, dock: null, heroFooter, rail: null, footer: null, preview: null };
   return {
     useConversationShell: () => ({ slots }),
+    useOptionalConversationShell: () => null,
     useRegisterSeat: (seat: import('./ConversationShell').ConversationSeat) => { firstRun.seat = seat; },
   };
 });
@@ -179,8 +182,15 @@ type SeatComposerProps = {
   readonly onChangeExecution: (next: ExecutionChoice) => void;
 };
 
+function publishedSeatComposer(): ReactNode {
+  const node = firstRun.seat?.composer;
+  return isValidElement(node) && node.type === MediaPreviewContext.Provider
+    ? (node.props as { readonly children?: ReactNode }).children
+    : node;
+}
+
 function composerFromSeat(): ReactElement<SeatComposerProps> {
-  const seat = firstRun.seat?.composer as ReactElement<{ readonly children?: ReactElement<SeatComposerProps> }> | undefined;
+  const seat = publishedSeatComposer() as ReactElement<{ readonly children?: ReactElement<SeatComposerProps> }> | undefined;
   const composer = seat?.props.children;
   if (composer?.props.execution === undefined || composer.props.onChangeExecution === undefined) {
     throw new Error('The /new seat did not publish Composer');
@@ -460,7 +470,7 @@ describe('the /new page', () => {
     firstRun.selectionReady = selectionReady;
     firstRun.creationPending = creationPending;
     await mountNewSessionPage();
-    const provider = firstRun.seat?.composer as import('react').ReactElement<{ children: import('react').ReactElement<{ disabled: boolean; sendDisabled: boolean }> }>;
+    const provider = publishedSeatComposer() as import('react').ReactElement<{ children: import('react').ReactElement<{ disabled: boolean; sendDisabled: boolean }> }>;
     expect(provider.props.children.props.sendDisabled).toBe(true);
     expect(provider.props.children.props.disabled).toBe(false);
   });
@@ -545,7 +555,7 @@ describe('the /new page', () => {
     }] });
     const container = await mountNewSessionPage();
     await settle();
-    const seat = firstRun.seat?.composer as ReactElement<{ readonly fallback: null }>;
+    const seat = publishedSeatComposer() as ReactElement<{ readonly fallback: null }>;
     expect(seat.props.fallback).toBeNull();
     expect(container.querySelector('[data-hero-target]')).toBeNull();
     expect(document.querySelector('#first-run-hero-footer [data-hero-starter]')).toBeNull();
@@ -560,7 +570,7 @@ describe('the /new page', () => {
     roots.push(root);
     await act(async () => { root.render(firstRun.seat!.composer); });
     expect(container.querySelector('[data-seat-instance]')?.textContent).toBe('default');
-    const composer = firstRun.seat!.composer as import('react').ReactElement<{
+    const composer = publishedSeatComposer() as import('react').ReactElement<{
       children: import('react').ReactElement<{
         execution: import('@kiki/protocol').ExecutionSelection;
         onChangeExecution: (next: import('@kiki/protocol').ExecutionSelection) => void;
