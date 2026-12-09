@@ -822,7 +822,7 @@ describe('QuestionCard', () => {
     expect(otherInput(container)).not.toBeNull();
   });
 
-  it('multi-selects options on a single-choice item and submits kind multi', async () => {
+  it('keeps single-choice options mutually exclusive and submits kind single', async () => {
     const answered: Record<string, QuestionAnswer>[] = [];
     const container = await renderQuestion(
       questionBlock([{ id: 'q1', question: 'Pick one', options: TWO_OPTIONS }]),
@@ -834,12 +834,12 @@ describe('QuestionCard', () => {
     await act(async () => {
       flushSync(() => { click(optionButton(container, 'Option B')); });
     });
-    expect(optionButton(container, 'Option A').getAttribute('aria-pressed')).toBe('true');
+    expect(optionButton(container, 'Option A').getAttribute('aria-pressed')).toBe('false');
     expect(optionButton(container, 'Option B').getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
       flushSync(() => { click(submitButton(container)); });
     });
-    expect(answered).toEqual([{ q1: { kind: 'multi', option_ids: ['opt-a', 'opt-b'] } }]);
+    expect(answered).toEqual([{ q1: { kind: 'single', option_id: 'opt-b' } }]);
   });
 
   it('combines checked options with a note into multi_with_other', async () => {
