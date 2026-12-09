@@ -279,6 +279,7 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
         `/sessions/${encodeURIComponent(sessionId)}:undo`,
         { method: 'POST', body },
       ),
+      move: (sessionId, body) => transport.json(`/sessions/${encodeURIComponent(sessionId)}/move`, { method: 'POST', body }),
       updateProfile: (sessionId: string, body: UpdateSessionProfileRequest) => transport.json<Session>(
         `/sessions/${encodeURIComponent(sessionId)}/profile`,
         { method: 'POST', body },

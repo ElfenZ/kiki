@@ -82,6 +82,7 @@ export interface SessionMenuProps {
   readonly y: number;
   readonly onClose: () => void;
   readonly onRename: () => void;
+  readonly onMoveWorkspace?: () => void;
   readonly onTogglePin: () => void;
   readonly onToggleMute?: () => void;
   readonly onTogglePrivate: () => void;
@@ -209,6 +210,7 @@ function SessionMenuEntries({
   activeSessionId,
   onClose,
   onRename,
+  onMoveWorkspace,
   onTogglePin,
   onToggleMute,
   onTogglePrivate,
@@ -259,6 +261,11 @@ function SessionMenuEntries({
   return (
     <>
       {renderExtraEntries(extraTopEntries, onClose)}
+      {onMoveWorkspace !== undefined && session.loaded === false && session.ephemeral !== true ? (
+        <button type="button" role="menuitem" data-menu-item="move-workspace" className={SESSION_ROW_MENU_ITEM} onClick={onMoveWorkspace}>
+          {t('menu.moveWorkspace')}
+        </button>
+      ) : null}
       {onToggleThreadDisplay !== undefined && sessionRelationOf(session)?.kind === 'thread' ? (
         <>
           <button type="button" role="menuitem" data-menu-item="thread-display" className={SESSION_ROW_MENU_ITEM} onClick={onToggleThreadDisplay}>

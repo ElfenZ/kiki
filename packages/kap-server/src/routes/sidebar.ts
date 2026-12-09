@@ -415,6 +415,7 @@ async function projectSidebarRow(
     ...(summary.private === true ? { private: true } : {}),
     ...(summary.custom?.[SESSION_PIN_METADATA_KEY] === true ? { pinned: true } : {}),
     ...(notifications !== undefined ? { notifications } : {}),
+    loaded: facts.live,
     busy: facts.busy,
     ...(facts.executing !== undefined ? { executing: facts.executing } : {}),
     ...(facts.cleanupPending !== undefined ? { cleanup_pending: facts.cleanupPending } : {}),

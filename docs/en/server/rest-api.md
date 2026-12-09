@@ -548,6 +548,12 @@ Use `GET /api/sessions?archived_only=true` with the existing `page_size` and `be
 
 Both calls permanently remove saved conversation data and return `data: { deleted_ids, failed }`. Each failed item has `{ id, title?, message }`; an envelope code of `0` is not complete success when `failed` is nonempty. Refresh the archive list after success, partial failure or a request error, and use the fresh state before retrying. Discovery failure occurs before deletion. Clients must obtain confirmation before sending either request; cancelling that confirmation must not send a delete request.
 
+#### `POST /api/sessions/{session_id}/move`
+
+Moves an unloaded session to a registered workspace in the same Kiki home. Send `{ "target_workspace_id": "<workspace ID>", "dry_run": true }` to check eligibility without moving it. Omit `dry_run` to move. The server checks eligibility again before writing.
+
+The response contains `moved`, `blockers`, and `target_workspace_id`, plus `source_workspace_id` and `cwd` when known. Use `blockers` to distinguish an eligible dry run (`moved: false`, empty list) from a rejection, such as `target_not_registered`, `session_locked`, `pending_interaction`, or `pending_queue`. See the live OpenAPI schema linked at the top of this page for the full list. The move preserves the session ID and conversation data; it does not copy project files.
+
 #### `POST /api/sessions/{session_id}:compact`
 
 The body is optional. It accepts `instruction` (what to preserve) and `strategy`, which is `summarize` or `relay` — the two renewal strategies the server implements. A session that was idle when the request arrives starts compressing immediately; one with a model call or tool result still landing in its history is queued, and Kiki processes it at the next step boundary once that work has finished, without waiting for the whole turn.

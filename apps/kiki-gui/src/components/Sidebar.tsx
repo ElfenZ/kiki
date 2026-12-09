@@ -160,6 +160,7 @@ import {
 } from './activity/ActivityInlineDecisionStrip';
 import { useSessionActivity } from './ActivityPanel';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SessionMoveDialog } from './SessionMoveDialog';
 import { useGuardedNavigate } from './dirtyGuard';
 import {
   isMobileAppShellUserAgent,
@@ -1414,6 +1415,7 @@ export function Sidebar({
   // the room menu need the live path.
   const location = useLocation();
   const [menu, setMenu] = useState<{ item: ConversationListItem; x: number; y: number } | null>(null);
+  const [movingSession, setMovingSession] = useState<Extract<ConversationListItem, { kind: 'session' }> | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const selectionAnchor = useRef<string | null>(null);
   const [bulkArchiving, setBulkArchiving] = useState(false);
@@ -5142,6 +5144,10 @@ export function Sidebar({
             setRenaming(menuItem);
             setMenu(null);
           }}
+          onMoveWorkspace={clientForSpace(menuItem.spaceKey).klient?.rest === undefined ? undefined : () => {
+            setMovingSession(menuItem);
+            setMenu(null);
+          }}
           onTogglePin={() => { togglePin(menuItem.session, menuItem.spaceKey); }}
           onToggleMute={() => { toggleMute(menuItem.session, menuItem.spaceKey); }}
           onTogglePrivate={() => { togglePrivate(menuItem.session, menuItem.spaceKey); }}
@@ -5158,6 +5164,19 @@ export function Sidebar({
               ? pickedSessions
               : [menuItem.session]);
             setMenu(null);
+          }}
+        />
+      ) : null}
+      {movingSession !== null ? (
+        <SessionMoveDialog
+          session={movingSession.session}
+          scopeId={movingSession.spaceKey ?? scopeId}
+          listTargets={() => clientForSpace(movingSession.spaceKey).listWorkspaceCatalog()}
+          request={body => clientForSpace(movingSession.spaceKey).klient.rest!.sessions.move(movingSession.id, body)}
+          onClose={() => setMovingSession(null)}
+          onMoved={() => {
+            setMovingSession(null);
+            refreshSessions();
           }}
         />
       ) : null}

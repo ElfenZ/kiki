@@ -485,6 +485,7 @@ export interface HttpRestFacade {
     inspectHooks(sessionId: string, agentId: string): Promise<import('@kiki/protocol').AgentHooksInspect>;
     undo(sessionId: string, body?: { readonly count?: number; readonly page_size?: number }): Promise<import('@kiki/protocol').UndoSessionResponse>;
     updateProfile(sessionId: string, body: UpdateSessionProfileRequest): Promise<Session>;
+    move(sessionId: string, body: import('@kiki/protocol').MoveSessionRequest): Promise<import('@kiki/protocol').MoveSessionResponse>;
     getPersonaSettings(sessionId: string): Promise<import('@kiki/protocol').SessionPersonaSettings>;
     applyPersonaSettings(sessionId: string, input?: import('@kiki/protocol').ApplyPersonaSettingsRequest): Promise<import('@kiki/protocol').SessionPersonaSettings>;
     archive(sessionId: string, options?: import('@kiki/protocol').ArchiveSessionRequest): Promise<ArchiveSessionResponse>;

@@ -13,7 +13,7 @@ import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IRuntimeResolver } from '#/workspace/workspaceInstance/workspaceInstanceManager';
 
 import { IAgentRuntimeBindingSeed, IAgentRuntimeBindingService } from './runtimeBinding';
-import { RuntimeSetBinding, runtimeBindingKey } from './runtimeBindingOps';
+import { resolvePersistedRuntimeBinding, RuntimeSetBinding, runtimeBindingKey } from './runtimeBindingOps';
 
 export const agentRuntimeBindingKey = defineState<RuntimeBinding>('runtime.binding', () => ({ workspaceId: '', runtimeId: 'local' }));
 
@@ -32,7 +32,8 @@ export class AgentRuntimeBindingService implements IAgentRuntimeBindingService {
   ) {
     this.state.contributeState(agentRuntimeBindingKey);
     this.state.contributeState(runtimeBindingKey);
-    const initial = this.state.get(runtimeBindingKey) ?? seed.binding;
+    const recorded = this.state.get(runtimeBindingKey);
+    const initial = recorded === undefined ? seed.binding : resolvePersistedRuntimeBinding(recorded, this.session.workspaceId);
     this.assertSessionWorkspace(initial);
     this.state.set(agentRuntimeBindingKey, initial);
     this.restoreHook = dispatcher.hooks.onDidRestore.register('agent-runtime-binding', async (_ctx, next) => {
@@ -40,8 +41,9 @@ export class AgentRuntimeBindingService implements IAgentRuntimeBindingService {
       if (replayed === undefined) {
         void this.dispatcher.dispatch(new RuntimeSetBinding(this.current));
       } else {
-        this.assertSessionWorkspace(replayed);
-        this.state.set(agentRuntimeBindingKey, replayed);
+        const binding = resolvePersistedRuntimeBinding(replayed, this.session.workspaceId);
+        this.assertSessionWorkspace(binding);
+        this.state.set(agentRuntimeBindingKey, binding);
       }
       await next();
     });

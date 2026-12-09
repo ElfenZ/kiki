@@ -1,3 +1,4 @@
+import { recoverColdSessionMoves } from '@kiki/agent-core-v2/workspace/sessionLifecycle/coldSessionMove';
 import { installStdioEpipeGuard } from './lib/stdioGuard';
 import {
   bootstrap,
@@ -712,6 +713,7 @@ async function startServerRuntime(opts: ServerStartOptions, continuation?: { rea
   }
   await preparing(core.accessor.get(IConfigService).ready);
   await preparing(core.accessor.get(IModelPricingService).ready);
+  await preparing(recoverColdSessionMoves(core.accessor));
   const externalClients = new ExternalClientHost(core);
   const externalClientListener = new NativeExternalClientListenerManager(externalClients);
   if (core.accessor.get(IFlagService).enabled(EXTERNAL_CLIENT_FLAG_ID)) {

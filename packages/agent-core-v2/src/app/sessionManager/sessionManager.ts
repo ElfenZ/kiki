@@ -1,3 +1,4 @@
+import type { SessionMoveBlocker } from '@kiki/protocol';
 import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
 import type { ISessionScopeHandle } from '#/_base/di/scope';
 import type { IDisposable } from '#/_base/di/lifecycle';
@@ -52,6 +53,20 @@ export interface SessionResidencyReport {
   readonly pinsByReason?: Readonly<Record<string, number>>;
 }
 
+export interface MoveColdSessionOptions {
+  readonly targetWorkspaceId: string;
+  readonly dryRun?: boolean;
+  readonly hasPendingIngress?: (sourceScope: string) => Promise<boolean>;
+}
+
+export interface MoveColdSessionResult {
+  readonly moved: boolean;
+  readonly blockers: readonly SessionMoveBlocker[];
+  readonly sourceWorkspaceId?: string;
+  readonly targetWorkspaceId: string;
+  readonly cwd?: string;
+}
+
 export interface ISessionManager {
   readonly _serviceBrand: undefined;
   readonly onWillAccessSession?: Event<string>;
@@ -82,6 +97,7 @@ export interface ISessionManager {
   close(sessionId: string): Promise<void>;
   closeWorkspace?(workspaceId: string): Promise<void>;
   archive(sessionId: string): Promise<void>;
+  moveColdSession(sessionId: string, options: MoveColdSessionOptions): Promise<MoveColdSessionResult>;
   restore(sessionId: string, options?: ResumeSessionOptions): Promise<ISessionScopeHandle | undefined>;
   delete(sessionId: string): Promise<void>;
   fork(options: ForkSessionOptions): Promise<ISessionScopeHandle>;

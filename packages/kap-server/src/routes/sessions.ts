@@ -1,3 +1,4 @@
+import { hasPendingPromptIngress } from '../services/promptIngress';
 import { randomUUID } from 'node:crypto';
 import { materializeAdhocModel } from '@kiki/agent-core-v2/session/adhocEndpoint/adhocEndpointRuntime';
 import { readPersistedAgentRuntimeFacts } from '@kiki/agent-core-v2/session/agentRuntimeFacts';
@@ -131,6 +132,8 @@ import {
   ErrorCode,
   pageResponseSchema,
   archiveSessionResponseSchema,
+  moveSessionRequestSchema,
+  moveSessionResponseSchema,
   compactSessionRequestSchema,
   compactSessionResponseSchema,
   createSessionBranchRequestSchema,
@@ -1125,6 +1128,34 @@ export function registerSessionsRoutes(
     },
   );
   mountRoute(app, getProfileRoute);
+
+  mountRoute(app, defineRoute({
+    method: 'POST',
+    path: '/sessions/{session_id}/move',
+    params: sessionIdParamSchema,
+    body: moveSessionRequestSchema,
+    success: { data: moveSessionResponseSchema },
+    errors: { [ErrorCode.VALIDATION_FAILED]: { detailsSchema } },
+    description: 'Check or move an unloaded session to another registered workspace',
+    tags: ['sessions'],
+  }, async (req, reply) => {
+    try {
+      const result = await core.accessor.get(ISessionManager).moveColdSession(req.params.session_id, {
+        targetWorkspaceId: req.body.target_workspace_id,
+        dryRun: req.body.dry_run,
+        hasPendingIngress: scope => hasPendingPromptIngress(core, scope),
+      });
+      reply.send(okEnvelope({
+        moved: result.moved,
+        blockers: [...result.blockers],
+        source_workspace_id: result.sourceWorkspaceId,
+        target_workspace_id: result.targetWorkspaceId,
+        cwd: result.cwd,
+      }, req.id));
+    } catch (error) {
+      sendMappedError(reply, req, error);
+    }
+  }));
 
   const updateProfileRoute = defineRoute(
     {
@@ -2213,6 +2244,7 @@ export function toWireSession(
     own_updated_at: new Date(fields.ownUpdatedAt ?? fields.updatedAt).toISOString(),
     archived_at:
       fields.archivedAt === undefined ? undefined : new Date(fields.archivedAt).toISOString(),
+    loaded: facts.live,
     busy: facts.busy,
     executing: facts.executing,
     cleanup_pending: facts.cleanupPending,

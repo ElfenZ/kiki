@@ -1,3 +1,4 @@
+import { acquireColdSessionLock } from './internal/sessionMovePersistence';
 import type { ServicesAccessor } from '#/_base/di/instantiation';
 import { IBootstrapService } from '#/app/bootstrap/bootstrap';
 import { ISessionIndex, ISessionIndexMirror } from '#/app/sessionIndex/sessionIndex';
@@ -115,30 +116,35 @@ export async function ensureSessionGroupUnguarded(
     workspacePersistenceScope(bootstrap.scope('sessions'), indexedSummary.workspaceId),
     sessionId,
   );
-  let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
-  let legacyMetaScope: string | undefined;
-  if (raw === undefined) {
-    legacyMetaScope = legacySessionMetaScopeOf(metaScope);
-    raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
+  const lock = await acquireColdSessionLock(storage, metaScope);
+  try {
+    let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
+    let legacyMetaScope: string | undefined;
+    if (raw === undefined) {
+      legacyMetaScope = legacySessionMetaScopeOf(metaScope);
+      raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
+    }
+    if (raw === undefined) {
+      throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
+    }
+    const persisted = normalizeSessionMeta(raw, sessionId);
+    const decision = nextEnsuredCustom(persisted.custom ?? {}, sessionId, originKey, indexedSummary.groupId);
+    if (decision.changed || legacyMetaScope !== undefined) {
+      const nextMeta: SessionMeta = { ...persisted, custom: decision.custom };
+      const encoded = encodeSessionMeta(nextMeta);
+      await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
+      if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
+      mirror.record(buildSessionSummary({
+        ...encoded,
+        id: sessionId,
+        workspaceId: indexedSummary.workspaceId,
+        cwd: nextMeta.cwd ?? indexedSummary.cwd,
+      }));
+    }
+    return { groupId: decision.groupId, originKey };
+  } finally {
+    await lock.release();
   }
-  if (raw === undefined) {
-    throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
-  }
-  const persisted = normalizeSessionMeta(raw, sessionId);
-  const decision = nextEnsuredCustom(persisted.custom ?? {}, sessionId, originKey, indexedSummary.groupId);
-  if (decision.changed || legacyMetaScope !== undefined) {
-    const nextMeta: SessionMeta = { ...persisted, custom: decision.custom };
-    const encoded = encodeSessionMeta(nextMeta);
-    await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
-    if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
-    mirror.record(buildSessionSummary({
-      ...encoded,
-      id: sessionId,
-      workspaceId: indexedSummary.workspaceId,
-      cwd: nextMeta.cwd ?? indexedSummary.cwd,
-    }));
-  }
-  return { groupId: decision.groupId, originKey };
 }
 
 export async function detachSessionGroupUnguarded(
@@ -146,6 +152,7 @@ export async function detachSessionGroupUnguarded(
   sessionId: string,
 ): Promise<DetachedSessionGroup> {
   const bootstrap = accessor.get(IBootstrapService);
+  const storage = accessor.get(IFileSystemStorageService);
   const index = accessor.get(ISessionIndex);
   const manager = accessor.get(ISessionManager);
   const docs = accessor.get(IAtomicDocumentStore);
@@ -181,27 +188,32 @@ export async function detachSessionGroupUnguarded(
     workspacePersistenceScope(bootstrap.scope('sessions'), indexedSummary.workspaceId),
     sessionId,
   );
-  let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
-  let legacyMetaScope: string | undefined;
-  if (raw === undefined) {
-    legacyMetaScope = legacySessionMetaScopeOf(metaScope);
-    raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
+  const lock = await acquireColdSessionLock(storage, metaScope);
+  try {
+    let raw = await docs.get<SessionMeta>(metaScope, 'state.json');
+    let legacyMetaScope: string | undefined;
+    if (raw === undefined) {
+      legacyMetaScope = legacySessionMetaScopeOf(metaScope);
+      raw = await docs.get<SessionMeta>(legacyMetaScope, 'state.json');
+    }
+    if (raw === undefined) {
+      throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
+    }
+    const persisted = normalizeSessionMeta(raw, sessionId);
+    const current = persisted.custom ?? {};
+    const previousGroupId = explicitSessionGroupId(current) ?? indexedSummary.groupId;
+    const nextMeta: SessionMeta = { ...persisted, custom: nextDetachedCustom(current) };
+    const encoded = encodeSessionMeta(nextMeta);
+    await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
+    if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
+    mirror.record(buildSessionSummary({
+      ...encoded,
+      id: sessionId,
+      workspaceId: indexedSummary.workspaceId,
+      cwd: nextMeta.cwd ?? indexedSummary.cwd,
+    }));
+    return { detached: true, sessionId, previousGroupId };
+  } finally {
+    await lock.release();
   }
-  if (raw === undefined) {
-    throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
-  }
-  const persisted = normalizeSessionMeta(raw, sessionId);
-  const current = persisted.custom ?? {};
-  const previousGroupId = explicitSessionGroupId(current) ?? indexedSummary.groupId;
-  const nextMeta: SessionMeta = { ...persisted, custom: nextDetachedCustom(current) };
-  const encoded = encodeSessionMeta(nextMeta);
-  await docs.set(metaScope, 'state.json', encoded, { cooperative: true });
-  if (legacyMetaScope !== undefined) await docs.delete(legacyMetaScope, 'state.json');
-  mirror.record(buildSessionSummary({
-    ...encoded,
-    id: sessionId,
-    workspaceId: indexedSummary.workspaceId,
-    cwd: nextMeta.cwd ?? indexedSummary.cwd,
-  }));
-  return { detached: true, sessionId, previousGroupId };
 }

@@ -1,3 +1,4 @@
+import { acquireSessionMoveGuard, readSessionMoveIntent } from '@kiki/agent-core-v2/workspace/sessionLifecycle/internal/sessionMovePersistence';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import {
@@ -228,6 +229,18 @@ interface Consumer {
 }
 
 const WORKER_LOCK_RETRY_DELAYS_MS = [100, 250, 500, 1_000, 2_000] as const;
+
+export async function hasPendingPromptIngress(core: Scope, sessionScope: string): Promise<boolean> {
+  const storage = core.accessor.get(IFileSystemStorageService);
+  const docs = core.accessor.get(IAtomicDocumentStore);
+  const requests = `${sessionScope}/prompt-ingress/requests`;
+  for (const key of await storage.list(requests)) {
+    if (!key.endsWith('.json')) continue;
+    const entry = await docs.get<Entry>(requests, key);
+    if (entry !== undefined && entry.admission !== 'admitted' && entry.admission !== 'cancelled' && entry.admission !== 'failed') return true;
+  }
+  return false;
+}
 
 export class PromptIngress {
   private readonly owner = randomUUID();
@@ -742,6 +755,24 @@ export class PromptIngress {
     release();
   }
 
+  private async withSessionMoveGuard<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+    const storage = this.core.accessor.get(IFileSystemStorageService);
+    const lock = await acquireSessionMoveGuard(storage, sessionId, 5_000).catch((error: unknown) => {
+      if (isStorageError(error, StorageErrors.codes.STORAGE_LOCKED)) {
+        throw new Error2(ErrorCodes.SESSION_BUSY, 'A session operation is in progress. Try again.');
+      }
+      throw error;
+    });
+    try {
+      if (await readSessionMoveIntent(this.documents(), sessionId) !== undefined) {
+        throw new Error2(ErrorCodes.SESSION_BUSY, 'A workspace move is pending recovery. Reopen the session before retrying.');
+      }
+      return await run();
+    } finally {
+      await lock.release();
+    }
+  }
+
   submit(sessionId: string, body: PromptSubmission, fingerprint: string, steerTarget?: PromptIngressExecution['steerTarget'], onPreemptSettled?: () => void): Promise<PromptIngressItem> {
     return this.core.accessor.get(IWorkAdmissionService).run('durable-prompt', () => this.submitAdmitted(sessionId, body, fingerprint, steerTarget, false, onPreemptSettled));
   }
@@ -749,6 +780,7 @@ export class PromptIngress {
   private async submitAdmitted(sessionId: string, body: PromptSubmission, fingerprint: string, steerTarget?: PromptIngressExecution['steerTarget'], waitingSwitch = false, onPreemptSettled?: () => void): Promise<PromptIngressItem> {
     let preemptRegistered = false;
     try {
+    return await this.withSessionMoveGuard(sessionId, async () => {
     if (this.closed) throw new Error2(ErrorCodes.REQUEST_INVALID, 'The server is stopping. Retry this request after reconnecting.');
     if (body.prompt_id === undefined || body.prompt_id.length > 256) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Durable admission requires a prompt_id of 1–256 characters.');
     if (body.content.every(part => part.type === 'text' && part.text.trim() === '')) throw new Error2(ErrorCodes.REQUEST_INVALID, 'A prompt must contain text or an attachment.');
@@ -839,7 +871,8 @@ export class PromptIngress {
       this.schedule(target, entry);
     }
     if (entry.admission === 'waiting_switch' && this.core.accessor.get(IWorkAdmissionService).state().operationId === undefined) this.start();
-    return await this.item(target, entry, true, entry.owner === this.owner && entry.result === undefined ? savedPayload : undefined);
+    return this.item(target, entry, true, entry.owner === this.owner && entry.result === undefined ? savedPayload : undefined);
+    });
     } finally {
       if (!preemptRegistered) onPreemptSettled?.();
     }
@@ -872,7 +905,7 @@ export class PromptIngress {
   }
 
   resume(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
-    return this.core.accessor.get(IWorkAdmissionService).run('durable-prompt-resume', () => this.resumeAdmitted(sessionId, agentId, promptId));
+    return this.core.accessor.get(IWorkAdmissionService).run('durable-prompt-resume', () => this.withSessionMoveGuard(sessionId, () => this.resumeAdmitted(sessionId, agentId, promptId)));
   }
 
   private async resumeAdmitted(sessionId: string, agentId: string, promptId: string): Promise<PromptIngressItem | undefined> {
@@ -908,7 +941,11 @@ export class PromptIngress {
     return this.item(target, resumed);
   }
 
-  async abort(sessionId: string, agentId: string, promptId: string, queuedOnly = false): Promise<boolean | undefined> {
+  abort(sessionId: string, agentId: string, promptId: string, queuedOnly = false): Promise<boolean | undefined> {
+    return this.withSessionMoveGuard(sessionId, () => this.abortGuarded(sessionId, agentId, promptId, queuedOnly));
+  }
+
+  private async abortGuarded(sessionId: string, agentId: string, promptId: string, queuedOnly: boolean): Promise<boolean | undefined> {
     const live = this.core.accessor.get(ISessionManager).get(sessionId);
     if (live !== undefined && live.accessor.get(ISessionContext).ephemeral) return undefined;
     if (live === undefined && await this.core.accessor.get(ISessionIndex).get(sessionId) === undefined) return undefined;

@@ -1,3 +1,4 @@
+import type { ISessionIndexMirror } from './sessionIndex';
 import { basename, sep } from 'node:path';
 
 import { FORKED_FROM_KEY, parseSessionExecutionPhase, parseSessionInterruptedWork, type AgentMeta, type SessionInterruptedWork } from '#/session/sessionMetadata/sessionMetadata';
@@ -349,6 +350,22 @@ export async function readSessionSummaryResult(
     warnUnreadableMetadata(log, metadata.path, error);
     return { kind: 'error', error };
   }
+}
+
+export async function reanchorSessionMove(
+  docs: IAtomicDocumentStore,
+  storage: IFileSystemStorageService,
+  mirror: ISessionIndexMirror,
+  sessionsScope: string,
+  workspaceId: string,
+  id: string,
+): Promise<void> {
+  const result = await readSessionSummaryResult(docs, sessionsScope, workspaceId, id, undefined, storage);
+  if (result.kind === 'error') throw result.error;
+  if (result.kind !== 'found') throw new StorageError(StorageErrors.codes.STORAGE_CORRUPTED, 'Moved session metadata is missing');
+  mirror.invalidate(id);
+  mirror.record(result.summary);
+  await mirror.drain();
 }
 
 function parseSessionWorktree(value: unknown): SessionWorktree | undefined {

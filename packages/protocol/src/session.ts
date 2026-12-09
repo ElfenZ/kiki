@@ -245,6 +245,7 @@ export const sessionSchema = /* @__PURE__ */ z.object({
   last_turn_reason: z.enum(['completed', 'cancelled', 'failed']).optional(),
   interrupted_work: sessionInterruptedWorkSchema.optional(),
   execution_phase: z.enum(['running', 'pausing', 'paused', 'resuming', 'failed']).optional(),
+  loaded: z.boolean().optional(),
   archived: z.boolean().optional(),
   ephemeral: z.boolean().optional(),
   private: z.boolean().optional(),

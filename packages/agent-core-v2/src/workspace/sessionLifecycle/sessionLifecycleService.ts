@@ -1,3 +1,4 @@
+import { sessionMoveDirectoryExists } from './internal/sessionMovePersistence';
 import { randomUUID } from 'node:crypto';
 
 import { join } from 'pathe';
@@ -850,16 +851,28 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     const workDir = summary.cwd ?? this.workspaceContext.cwd;
 
     const phase = <T>(name: string, action: () => Promise<T>) => timeRestorePhase(this.log, { sessionId, workspaceId: this.workspaceId }, name, action);
-    const persistedMeta = await this.readOrRecoverSessionMeta(sessionId, workDir);
-    const persistedDeclaredUserTools = persistedMeta?.declaredUserTools;
-    const handle = await phase('session_materialize', () => this.materializeSession({
-      sessionId,
-      workDir,
-      additionalDirs: opts?.additionalDirs,
-      waitForSessionMs: opts?.waitForSessionMs,
-      mcpServers: opts?.mcpServers,
-      userTools: persistedDeclaredUserTools,
-    }));
+    const handle = await phase('session_materialize', async () => {
+      await this.acquireSessionLock(sessionId, opts?.waitForSessionMs);
+      try {
+        if (!await sessionMoveDirectoryExists(this.storage, this.bootstrap.scope('sessions'), this.workspaceId, sessionId)) {
+          await this.releaseSessionLock(sessionId);
+          return undefined;
+        }
+        const persistedMeta = await this.readOrRecoverSessionMeta(sessionId, workDir);
+        return await this.materializeSession({
+          sessionId,
+          workDir,
+          additionalDirs: opts?.additionalDirs,
+          waitForSessionMs: opts?.waitForSessionMs,
+          mcpServers: opts?.mcpServers,
+          userTools: persistedMeta?.declaredUserTools,
+        });
+      } catch (error) {
+        await this.releaseSessionLock(sessionId);
+        throw error;
+      }
+    });
+    if (handle === undefined) return undefined;
     try {
       const agents = handle.accessor.get(IAgentLifecycleService);
       if (agents.get(MAIN_AGENT_ID) === undefined) {

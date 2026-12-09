@@ -112,6 +112,7 @@ export const sidebarRowSchema = /* @__PURE__ */ z.object({
   private: z.boolean().optional(),
   pinned: z.boolean().optional(),
   notifications: z.enum(['all', 'urgent', 'off']).optional(),
+  loaded: z.boolean().optional(),
   busy: z.boolean(),
   executing: z.boolean().optional(),
   cleanup_pending: z.boolean().optional(),

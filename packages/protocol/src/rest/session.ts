@@ -37,6 +37,29 @@ import {
   sessionUpdateSchema,
 } from '../session';
 
+export const moveSessionRequestSchema = /* @__PURE__ */ z.object({
+  target_workspace_id: z.string().min(1),
+  dry_run: z.boolean().optional(),
+});
+export type MoveSessionRequest = z.infer<typeof moveSessionRequestSchema>;
+
+export const sessionMoveBlockerSchema = /* @__PURE__ */ z.enum([
+  'session_not_found', 'session_loaded', 'session_locked', 'target_not_registered',
+  'target_unavailable', 'same_workspace', 'target_exists', 'worktree', 'remote_runtime',
+  'custom_workspace_roots', 'external_session', 'interrupted_work', 'cron',
+  'pending_interaction', 'pending_queue', 'unverified_history',
+]);
+export type SessionMoveBlocker = z.infer<typeof sessionMoveBlockerSchema>;
+
+export const moveSessionResponseSchema = /* @__PURE__ */ z.object({
+  moved: z.boolean(),
+  blockers: z.array(sessionMoveBlockerSchema),
+  source_workspace_id: z.string().optional(),
+  target_workspace_id: z.string(),
+  cwd: z.string().optional(),
+});
+export type MoveSessionResponse = z.infer<typeof moveSessionResponseSchema>;
+
 export const createSessionRequestSchema = sessionCreateSchema;
 export type CreateSessionRequest = z.infer<typeof createSessionRequestSchema>;
 

@@ -200,6 +200,12 @@ Both renewal modes keep media in unanswered user input. Historical images, audio
 
 You stay in the original session; the fork is an independent copy you can switch to whenever you like with `/sessions`. A `/goal` you saved does not come along — set one in the fork if you want goal-driven work there. New forks do not inherit scheduled tasks, whether you copy the full session, fork at a turn boundary, or create a child session. Schedules in the original session and existing copies stay unchanged; create a new task explicitly in the new session if needed. The CLI prints a ready-to-run `kiki --resume` command, also on your clipboard, so you can open the fork from a fresh terminal.
 
+## Moving a session to another workspace
+
+In the sidebar, right-click an unloaded conversation and choose **Move to another workspace…**. Choose a workspace registered in the same space, then select **Move session**. The conversation keeps its ID and history, appears under the destination workspace, and uses that workspace when reopened. Files in the original project folder stay where they are.
+
+If the move is blocked, the dialog lists what needs attention, such as an approval, queued work, or a scheduled task. Close a loaded session and wait for it to unload before moving it. Git worktree sessions and sessions using a remote runtime cannot be moved.
+
 ## Exporting a session
 
 Use `kiki export` to package a session as a ZIP file — useful for sharing, archiving, or filing a bug report:

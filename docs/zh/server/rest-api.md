@@ -535,6 +535,12 @@ Agent 空闲时，`agent_config` 里的 `thinking: null` 只清除会话上的�
 
 两项操作都会永久移除已保存的对话数据，返回 `data: { deleted_ids, failed }`。每个失败项为 `{ id, title?, message }`；`failed` 非空时，信封 code 为 `0` 不代表全部成功。成功、部分失败或请求报错后都须刷新归档列表，按最新状态决定重试。发现目标失败会在删除前返回错误。客户端须在发送请求前取得确认，取消确认不得发送删除请求。
 
+#### `POST /api/sessions/{session_id}/move`
+
+将已卸载的会话移到同一 Kiki 数据目录内已注册的工作区。发送 `{ "target_workspace_id": "<工作区 ID>", "dry_run": true }` 只检查迁移条件，不搬迁会话。省略 `dry_run` 执行迁移，服务端会在写入前重新检查。
+
+响应包含 `moved`、`blockers` 和 `target_workspace_id`，可解析时还返回 `source_workspace_id` 和 `cwd`。预检查通过时，`moved` 为 `false`，`blockers` 为空。受阻时，`blockers` 列出原因，例如 `target_not_registered`、`session_locked`、`pending_interaction` 或 `pending_queue`。完整列表见页面开头的 OpenAPI 说明。迁移保留会话 ID 和对话数据，不复制项目文件。
+
 #### `POST /api/sessions/{session_id}:compact`
 
 请求体可以省略。它接受 `instruction`（要保留什么）和 `strategy`，取值为服务端实现的两种续上下文策略 `summarize` 或 `relay`。请求到达时会话空闲就直接开始压缩；仍有模型响应或工具结果正在落进历史时则先排队，等那部分工作结束后的下一个 step 边界处理，不用等整个轮次。

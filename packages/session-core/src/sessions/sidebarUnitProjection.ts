@@ -75,6 +75,7 @@ export function sidebarRowToSession(row: SidebarRow): Session {
     created_at: row.created_at,
     updated_at: row.updated_at,
     own_updated_at: row.own_updated_at,
+    loaded: row.loaded,
     busy: row.busy,
     ...(row.executing !== undefined ? { executing: row.executing } : {}),
     ...(row.cleanup_pending !== undefined ? { cleanup_pending: row.cleanup_pending } : {}),

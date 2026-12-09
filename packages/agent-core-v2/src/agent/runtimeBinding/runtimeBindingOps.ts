@@ -14,6 +14,12 @@ export class RuntimeSetBinding extends Event2<z.infer<typeof runtimeSetBindingSc
 }
 export interface RuntimeSetBinding extends z.infer<typeof runtimeSetBindingSchema> {}
 
+/** A persisted local runtime belongs to its session's current workspace, including after a directory move. */
+export function resolvePersistedRuntimeBinding(binding: RuntimeBinding, workspaceId: string): RuntimeBinding {
+  if (binding.runtimeId === 'local' && binding.workspaceId !== workspaceId) return { workspaceId, runtimeId: 'local' };
+  return binding;
+}
+
 export const runtimeBindingKey = defineState(
   'runtimeBinding',
   (): RuntimeBinding | undefined => undefined,

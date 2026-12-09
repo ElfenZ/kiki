@@ -922,6 +922,7 @@ function registerSessionExportServices(
     saveEphemeral: async () => {},
     close: async () => {},
     archive: async () => {},
+    moveColdSession: async () => { throw new Error('Session export must not move sessions'); },
     restore: async () => options.lifecycleHandle,
     delete: async () => {},
     fork: async () => {

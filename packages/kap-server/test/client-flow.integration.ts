@@ -1,5 +1,8 @@
+import { ICronTaskPersistence } from '@kiki/agent-core-v2/app/cron/cronTaskPersistence';
+import { InteractionRequestEvent, InteractionResolvedEvent } from '@kiki/agent-core-v2/session/interaction/interactionOps';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,8 +13,9 @@ import {
   IAppendLogStore, IEventDispatcher, IFileService, IFileSystemStorageService, IHomeRuntimeService,
   IMcpOAuthService, IPluginHostService, IRetainedUsageService, ISessionContext, ISessionIndex,
   ISessionIndexMirror, ISessionManager, ISessionMetadata, ITelemetryService, IThreadCommunicationService,
-  IThreadMailboxStore, IUsageFactStore, IUsageReadModel, IWorktreeService, type ServiceIdentifier,
+  IThreadMailboxStore, IUsageFactStore, IUsageReadModel, IWorkspaceInstanceManager, IWorkspaceService, IWorktreeService, type ServiceIdentifier,
 } from '@kiki/agent-core-v2';
+import { SESSION_LOCK_SCOPE, sessionLockKey } from '@kiki/agent-core-v2/persistence/backends/node-fs/fileLock';
 import { InstantiationService } from '@kiki/agent-core-v2/_base/di/instantiationService';
 import { CompactionCancelled, CompactionCompleted, CompactionStarted } from '@kiki/agent-core-v2/agent/fullCompaction/compactionOps';
 import { GoalCreate, GoalUpdate } from '@kiki/agent-core-v2/agent/goal/goalOps';
@@ -892,6 +896,103 @@ describe('GUI dedicated lifecycle, privacy, and restart proofs', () => {
       await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
     }
   }
+
+  it('moves one cold directory, replaces its indexed workspace, and resumes after source workspace eviction', async () => {
+    await withIsolatedHost(async ({ home, host, client }) => {
+      const workspaces = host.core.accessor.get(IWorkspaceService);
+      const source = await workspaces.createOrTouch(join(home, 'workspace'));
+      const targetRoot = join(home, 'destination');
+      await mkdir(targetRoot);
+      const target = await workspaces.createOrTouch(targetRoot);
+      const session = await client.createSession({ metadata: { cwd: source.root }, agent_config: { permission_mode: 'manual' } });
+      const id = session.id;
+      const move = (targetWorkspaceId = target.id, dryRun = false) => client.klient.rest!.sessions.move(id, { target_workspace_id: targetWorkspaceId, dry_run: dryRun });
+      expect(await move()).toMatchObject({ moved: false, blockers: ['session_loaded'] });
+      await client.klient.session(id).close();
+      const sourceScope = `sessions/${source.id}/${id}`;
+      const oldDir = join(home, sourceScope);
+      const newDir = join(home, 'sessions', target.id, id);
+      const original = await readFile(join(oldDir, 'state.json'));
+      const otherProcess = spawn(process.execPath, ['--input-type=module', '--eval', `
+        import { once } from 'node:events';
+        const { register } = await import(process.argv[1]);
+        register({ tsconfig: process.argv[2] });
+        const { acquireFileLock } = await import(process.argv[3]);
+        const lock = await acquireFileLock(process.argv[4], { waitForMs: 0 });
+        const finished = once(process.stdin, 'end');
+        process.stdin.resume();
+        console.log('locked');
+        await finished;
+        await lock.release();
+      `, import.meta.resolve('tsx/esm/api'), join(import.meta.dirname, '../../agent-core-v2/tsconfig.json'),
+        new URL('../../agent-core-v2/src/persistence/backends/node-fs/fileLock.ts', import.meta.url).href,
+        join(home, SESSION_LOCK_SCOPE, sessionLockKey(sourceScope))], { stdio: ['pipe', 'pipe', 'inherit'] });
+      const exited = once(otherProcess, 'exit');
+      try {
+        const ready = await Promise.race([once(otherProcess.stdout, 'data'), exited]);
+        expect(String(ready[0]).trim()).toBe('locked');
+        expect(await move()).toMatchObject({ moved: false, blockers: ['session_locked'] });
+      } finally {
+        otherProcess.stdin.end();
+        await exited;
+      }
+      expect(await move('missing')).toMatchObject({ moved: false, blockers: ['target_not_registered'] });
+      const cron = host.core.accessor.get(ICronTaskPersistence);
+      await cron.save(source.id, { id: 'aaceed12', cron: '0 0 1 1 *', prompt: 'fixture', createdAt: Date.now(), paused: true, tags: { sessionId: id } });
+      const append = host.core.accessor.get(IAppendLogStore);
+      const agentScope = agentScopeOf(sourceScope, 'main');
+      append.append(agentScope, 'wire.jsonl', new InteractionRequestEvent({ id: 'move-question', kind: 'question', request: {} }).serialize());
+      await append.flush(agentScope, 'wire.jsonl');
+      expect(await move()).toMatchObject({ moved: false, blockers: ['pending_interaction', 'cron'] });
+      await cron.delete(source.id, 'aaceed12');
+      append.append(agentScope, 'wire.jsonl', new InteractionResolvedEvent({ id: 'move-question', response: {} }).serialize());
+      await append.flush(agentScope, 'wire.jsonl');
+      expect(await move(target.id, true)).toMatchObject({ moved: false, blockers: [] });
+      expect(await readFile(join(oldDir, 'state.json'))).toEqual(original);
+      await expect(stat(newDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      await writeFile(join(oldDir, 'fixture.txt'), 'directory payload');
+      expect(await move()).toMatchObject({ moved: true, blockers: [], source_workspace_id: source.id, target_workspace_id: target.id, cwd: target.root });
+      await expect(stat(oldDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(join(newDir, 'fixture.txt'), 'utf8')).toBe('directory payload');
+      const index = host.core.accessor.get(ISessionIndex);
+      expect((await index.listRecent({ workspaceIds: [source.id], limit: 10 })).items).toEqual([]);
+      expect((await index.listRecent({ workspaceIds: [target.id], limit: 10 })).items.map(item => item.id)).toEqual([id]);
+      await host.core.accessor.get(IWorkspaceInstanceManager).close(source.id);
+      await workspaces.delete(source.id);
+      expect(await client.klient.session(id).resume()).toBe(true);
+      expect(host.core.accessor.get(ISessionManager).get(id)?.accessor.get(ISessionContext)).toMatchObject({ cwd: target.root, workspaceId: target.id });
+      await client.klient.session(id).close();
+    });
+  }, 45_000);
+
+  it.each(['before', 'after'] as const)('recovers a process interruption %s the directory rename', async (when) => {
+    await withIsolatedHost(async ({ home, host, client, restart }) => {
+      const workspaces = host.core.accessor.get(IWorkspaceService);
+      const storage = host.core.accessor.get(IFileSystemStorageService);
+      const source = await workspaces.createOrTouch(join(home, 'workspace'));
+      await mkdir(join(home, 'destination'));
+      const target = await workspaces.createOrTouch(join(home, 'destination'));
+      const { id } = await client.createSession({ metadata: { cwd: source.root }, agent_config: { permission_mode: 'manual' } });
+      await client.klient.session(id).close();
+      const rename = storage.moveDirectory.bind(storage);
+      const interrupted = vi.spyOn(storage, 'moveDirectory').mockImplementationOnce(async (from, to) => {
+        if (when === 'after') await rename(from, to);
+        throw new Error('interrupted move fixture');
+      });
+      try {
+        await expect(client.klient.rest!.sessions.move(id, { target_workspace_id: target.id })).rejects.toThrow();
+      } finally { interrupted.mockRestore(); }
+      const restarted = await restart();
+      const current = when === 'after' ? target : source;
+      const absent = when === 'after' ? source : target;
+      await expect(stat(join(home, 'sessions', absent.id, id))).rejects.toMatchObject({ code: 'ENOENT' });
+      const index = restarted.host.core.accessor.get(ISessionIndex);
+      expect(await index.get(id)).toMatchObject({ workspaceId: current.id, cwd: current.root });
+      expect(await restarted.client.klient.session(id).resume()).toBe(true);
+      expect(restarted.host.core.accessor.get(ISessionManager).get(id)?.accessor.get(ISessionContext)).toMatchObject({ cwd: current.root, workspaceId: current.id });
+      await restarted.client.klient.session(id).close();
+    });
+  }, 45_000);
 
   it('requires an explicit title model and keeps empty triggers manual-only with actionable REST failures', async () => {
     await withIsolatedHost(async ({ home, prov, host, client, endpoint }) => {

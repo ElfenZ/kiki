@@ -12,6 +12,7 @@ import { IBootstrapService } from '#/app/bootstrap/bootstrap';
 import { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
 import { IFileSystemStorageService } from '#/persistence/interface/storage';
 import { sessionScopeOf, workspacePersistenceScope } from '#/workspace/sessionLifecycle/internal/addressing';
+import { moveColdSession, readColdSessionMoveSummary } from '#/workspace/sessionLifecycle/coldSessionMove';
 import { setColdSessionArchived, tryDeleteColdSession } from '#/workspace/sessionLifecycle/coldSessionArchive';
 import {
   detachSessionGroupUnguarded,
@@ -58,6 +59,8 @@ import {
   ISessionManager,
   type AcquireLiveSessionOptions,
   type CreateManagedSessionOptions,
+  type MoveColdSessionOptions,
+  type MoveColdSessionResult,
   type SessionLease,
   type SessionResidencyReport,
   type UnguardedSessionLifecycle,
@@ -442,6 +445,12 @@ export class SessionManager implements ISessionManager {
 
   private lifecycleKeys(...ids: (string | undefined)[]): string[] {
     return [...new Set(ids.filter((id): id is string => id !== undefined))].toSorted();
+  }
+
+  moveColdSession(sessionId: string, options: MoveColdSessionOptions): Promise<MoveColdSessionResult> {
+    return this.withLifecycleSerialization(sessionId, () => this.instantiation!.invokeFunction(accessor =>
+      moveColdSession(accessor, sessionId, options, () => this.sessions.has(sessionId) || this.ephemeral.has(sessionId) || this.pendingResumes.has(sessionId)),
+    ));
   }
 
   withLifecycleSerialization<T>(
@@ -1272,7 +1281,9 @@ export class SessionManager implements ISessionManager {
       if (workspaceId === undefined) return undefined;
       return { workspaceId, controller: live };
     }
-    const summary = await this.index.get(sessionId);
+    const summary = await (this.instantiation === undefined
+      ? this.index.get(sessionId)
+      : this.instantiation.invokeFunction(accessor => readColdSessionMoveSummary(accessor, sessionId)));
     if (summary === undefined) return undefined;
     const lease = await this.workspaces.acquire({
       workspaceId: summary.workspaceId,

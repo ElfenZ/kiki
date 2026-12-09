@@ -19,7 +19,7 @@ import {
 } from './persistedAgentCheckpoint';
 import { permissionModeConfiguredKey, permissionModeKey } from '#/agent/permissionMode/permissionModeOps';
 import type { PermissionMode } from '#/agent/permissionPolicy/types';
-import { runtimeBindingKey } from '#/agent/runtimeBinding/runtimeBindingOps';
+import { resolvePersistedRuntimeBinding, runtimeBindingKey } from '#/agent/runtimeBinding/runtimeBindingOps';
 import type { RuntimeBinding } from '#/runtime/runtime';
 import type { PlanGate } from '#/features/plan/configSection';
 import { planKey, type PlanState } from '#/features/plan/planOps';
@@ -202,6 +202,7 @@ export async function readPersistedAgentRuntimeFacts(
     const tokenState = states.get(tokenCountingKey.name) as TokenCountingState;
     const planState = controlsComplete ? states.get(planKey.name) as PlanState : undefined;
     const permissionMode = controlsComplete ? states.get(permissionModeKey.name) as PermissionMode : undefined;
+    const binding = states.get(runtimeBindingKey.name) as RuntimeBinding | undefined;
     return {
       contextTokens: tokensSeen ? tokenState.tokens : metadata?.contextTokens,
       measuredTokens: tokensSeen ? tokenState.anchors.findLast(anchor => anchor.measured)?.tokens : undefined,
@@ -214,7 +215,7 @@ export async function readPersistedAgentRuntimeFacts(
         permissionConfigured,
         planActive: planState.active,
         planGate: planState.gate,
-        runtimeBinding: states.get(runtimeBindingKey.name) as RuntimeBinding | undefined,
+        runtimeBinding: binding === undefined ? undefined : resolvePersistedRuntimeBinding(binding, workspaceId),
       } : undefined,
       status: statusComplete && planState !== undefined && permissionMode !== undefined ? {
         permissionMode,

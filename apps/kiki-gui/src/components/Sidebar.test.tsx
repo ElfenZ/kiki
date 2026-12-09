@@ -60,6 +60,8 @@ import {
 
 const searchMessages = vi.fn();
 const getSession = vi.fn<(id: string) => Promise<Session>>();
+const moveSessionWorkspace = vi.fn();
+const listWorkspaceCatalog = vi.fn();
 const retrySearchIndexer = vi.fn(async () => ({ retried: true }));
 const setWorkspacePinnedCatalog = vi.fn(async () => {});
 const listEphemeralSessions = vi.fn(async (_query?: { before_id?: string; page_size?: number }): Promise<{ items: Session[]; has_more?: boolean; next_cursor?: string }> => ({ items: [] }));
@@ -133,7 +135,8 @@ vi.mock('../state/connection', () => {
       forkSession: forkSessionMock,
       createBranch: createBranchMock,
       updateSessionProfile,
-      klient: { rest: { rooms: roomRest } },
+      listWorkspaceCatalog,
+      klient: { rest: { rooms: roomRest, sessions: { move: moveSessionWorkspace } } },
     },
     scopeId: connectionScope.id,
     spaceKey: connectionScope.spaceKey,
@@ -3975,6 +3978,36 @@ describe('sidebar on a phone', () => {
 
     await act(async () => { resolveToggle({ id: 's-guard', private: true }); });
     await settle();
+  });
+});
+
+describe('Sidebar session workspace move', () => {
+  it('offers a cold session a registered destination and shows the preflight blocker without committing', async () => {
+    const cold = { ...session('cold-move'), workspace_id: 'wd_source', loaded: false };
+    const live = { ...session('live-move'), workspace_id: 'wd_source', loaded: true };
+    listWorkspaceCatalog.mockResolvedValueOnce({ items: [
+      { id: 'wd_source', name: 'Source', root: '/source' },
+      { id: 'wd_target', name: 'Destination', root: '/destination' },
+    ] });
+    moveSessionWorkspace.mockResolvedValueOnce({ moved: false, target_workspace_id: 'wd_target', blockers: ['pending_queue'] });
+    const { container } = await mount({ sessions: [cold, live], sessionGroups: [{ key: 'today', label: 'Today', items: [cold, live] }] });
+    const moveAction = () => document.body.querySelector<HTMLButtonElement>('[data-menu-item="move-workspace"]');
+    const openMenu = (id: string) => act(async () => {
+      container.querySelector(`[data-session-row="${id}"]`)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    });
+    await openMenu(live.id);
+    expect(moveAction()).toBeNull();
+    await openMenu(cold.id);
+    await act(async () => { moveAction()!.click(); });
+    await settle();
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Move to another workspace…"]')!;
+    const select = dialog.querySelector('select')!;
+    expect([...select.options].map(option => option.value)).toEqual(['', 'wd_target']);
+    await act(async () => { select.value = 'wd_target'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(); });
+    await settle();
+    expect(moveSessionWorkspace.mock.calls).toEqual([[cold.id, { target_workspace_id: 'wd_target', dry_run: true }]]);
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Send or cancel queued work');
   });
 });
 
