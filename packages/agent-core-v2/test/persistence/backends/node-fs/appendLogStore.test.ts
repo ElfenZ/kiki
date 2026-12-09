@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { createControlledPromise } from '@antfu/utils';
 import { join } from 'pathe';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SyncDescriptor } from '#/_base/di/descriptors';
 import { DisposableStore } from '#/_base/di/lifecycle';
@@ -69,6 +70,80 @@ describe('AppendLogStore', () => {
     }
     return out;
   }
+
+  it.each(['in-flight', 'completed'] as const)('retries a stat observation overlapping a %s owned append without invalidating its source', async (phase) => {
+    record.append(SCOPE, KEY, { n: 1 });
+    const before = await record.sourceRevision!(SCOPE, KEY);
+    const readStarted = createControlledPromise<void>();
+    const releaseRead = createControlledPromise<void>();
+    const appendStarted = createControlledPromise<void>();
+    const releaseAppend = createControlledPromise<void>();
+    const stat = storage.stat.bind(storage);
+    const append = storage.append.bind(storage);
+    const statSpy = vi.spyOn(storage, 'stat').mockImplementationOnce(async (scope, key) => {
+      const snapshot = await stat(scope, key);
+      readStarted.resolve();
+      await releaseRead;
+      return snapshot;
+    });
+    const appendSpy = vi.spyOn(storage, 'append').mockImplementationOnce(async (...args) => {
+      appendStarted.resolve();
+      if (phase === 'in-flight') await releaseAppend;
+      await append(...args);
+    });
+    try {
+      const reading = record.sourceRevision!(SCOPE, KEY);
+      await readStarted;
+      record.append(SCOPE, KEY, { n: 2 });
+      const writing = record.flush(SCOPE, KEY);
+      await appendStarted;
+      if (phase === 'completed') await writing;
+      releaseRead.resolve();
+      await Promise.resolve();
+      releaseAppend.resolve();
+      await writing;
+      const after = await reading;
+      expect(after).toMatchObject({ revision: before!.revision, unexplained: before!.unexplained, identity: before!.identity });
+      expect(after!.size).toBeGreaterThan(before!.size);
+      await storage.write(SCOPE, KEY, enc.encode('{"n":9}\n{"n":2}\n'));
+      const external = await record.sourceRevision!(SCOPE, KEY);
+      expect(external!.revision).toBeGreaterThan(after!.revision);
+      expect(external!.unexplained).toBeGreaterThan(after!.unexplained);
+    } finally {
+      releaseRead.resolve();
+      releaseAppend.resolve();
+      statSpy.mockRestore();
+      appendSpy.mockRestore();
+    }
+  });
+
+  it('returns no source revision under sustained append contention without poisoning the next stable read', async () => {
+    record.append(SCOPE, KEY, { n: 1 });
+    const before = await record.sourceRevision!(SCOPE, KEY);
+    const stat = storage.stat.bind(storage);
+    let observations = 0;
+    const statSpy = vi.spyOn(storage, 'stat').mockImplementation(async (scope, key) => {
+      const snapshot = await stat(scope, key);
+      if (observations % 3 === 0) {
+        observations += 1;
+        record.append(SCOPE, KEY, { n: observations + 1 });
+        await record.flush(SCOPE, KEY);
+      } else {
+        observations += 1;
+      }
+      return snapshot;
+    });
+    try {
+      expect(await record.sourceRevision!(SCOPE, KEY)).toBeUndefined();
+      expect(observations).toBe(9);
+    } finally {
+      statSpy.mockRestore();
+    }
+    const after = await record.sourceRevision!(SCOPE, KEY);
+    expect(after).toMatchObject({ revision: before!.revision, unexplained: before!.unexplained, identity: before!.identity });
+    expect(after!.size).toBeGreaterThan(before!.size);
+    expect(await record.sourceRevision!(SCOPE, KEY)).toEqual(after);
+  });
 
   it('reports exact source record bytes including whitespace, CRLF and unterminated Unicode', async () => {
     const first = ' {"text":"你好"} \r\n';

@@ -256,3 +256,48 @@ describe('args-validator unknown arguments', () => {
     expect(validateWithCoercion(open, input)).toEqual({ args: input, error: null });
   });
 });
+
+describe('args-validator legacy argument names', () => {
+  const read = {
+    type: 'object',
+    properties: { path: { type: 'string' }, line_offset: { type: 'integer' }, n_lines: { type: 'integer' } },
+    required: ['path'],
+    additionalProperties: false,
+  };
+
+  it.each(['file_path', 'filePath'])('recognizes %s and coerces paging values', name => {
+    expect(validateWithCoercion(read, { [name]: 'a.md', offset: '3', limit: '5' })).toEqual({
+      args: { path: 'a.md', line_offset: 3, n_lines: 5 }, error: null,
+    });
+  });
+
+  it('prefers canonical fields when both spellings are supplied', () => {
+    expect(validateWithCoercion(read, { path: 'a.md', line_offset: 2, file_path: 'b.md', offset: 3 })).toEqual({
+      args: { path: 'a.md', line_offset: 2 }, error: null,
+    });
+    expect(validateWithCoercion(read, { path: 'a.md', line_offset: 'bad', offset: 3 }).error).toContain('must be integer');
+  });
+
+  it('does not override an alias that the schema explicitly declares', () => {
+    const schema = { ...read, properties: { ...read.properties, file_path: { type: 'string' } } };
+    const args = { path: 'a.md', file_path: 'b.md' };
+    expect(validateWithCoercion(schema, args)).toEqual({ args, error: null });
+  });
+
+  it('still rejects unknown keys and invalid values after alias recovery', () => {
+    const unknown = { file_path: 'a.md', reason: 'fixture' };
+    expect(validateWithCoercion(read, unknown)).toEqual({ args: unknown, error: "must NOT have additional property 'reason'" });
+    expect(validateWithCoercion(read, { file_path: 'a.md', offset: 'bad' }).error).toContain('must be integer');
+    expect(validateWithCoercion(read, { filename: 'a.md' }).error).toContain("must have required property 'path'");
+  });
+
+  it('recovers the edit arguments while keeping the original input intact', () => {
+    const schema = {
+      type: 'object', properties: { old_string: { type: 'string' }, new_string: { type: 'string' } },
+      required: ['old_string', 'new_string'], additionalProperties: false,
+    };
+    const args = { old_str: 'old', newStr: 'new' };
+    expect(validateWithCoercion(schema, args)).toEqual({ args: { old_string: 'old', new_string: 'new' }, error: null });
+    expect(args).toEqual({ old_str: 'old', newStr: 'new' });
+  });
+});

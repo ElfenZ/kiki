@@ -234,18 +234,18 @@ export class AppendLogStore extends Disposable implements IAppendLogStore {
 
   async sourceRevision(scope: string, key: string): Promise<AppendLogSourceRevision | undefined> {
     if (this.storage.stat === undefined) return undefined;
-    await this.flush(scope, key);
-    const state = this.state(scope, key);
-    const source = state.source ??= { revision: 0, unexplained: 0, stat: undefined };
-    const info = await this.storage.stat(scope, key);
-    if (state.flushPromise !== undefined) {
-      source.revision++;
-      source.unexplained++;
-      source.stat = undefined;
-      return undefined;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await this.flush(scope, key);
+      const state = this.state(scope, key);
+      const source = state.source ??= { revision: 0, unexplained: 0, stat: undefined };
+      const observed = source.stat;
+      const revision = source.revision;
+      const info = await this.storage.stat(scope, key);
+      if (state.flushPromise !== undefined || source.stat !== observed || source.revision !== revision) continue;
+      this.observeSource(source, info);
+      return info === undefined ? undefined : { revision: source.revision, unexplained: source.unexplained, size: info.size, identity: info.identity };
     }
-    this.observeSource(source, info);
-    return info === undefined ? undefined : { revision: source.revision, unexplained: source.unexplained, size: info.size, identity: info.identity };
+    return undefined;
   }
 
   private observeSource(source: NonNullable<LogState['source']>, info: StorageFileStat | undefined): void {
