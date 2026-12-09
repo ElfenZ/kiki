@@ -173,7 +173,9 @@ export function ProfileEditor({ profile, writable, profiles, models, diagnostics
     return field?.state === 'ignored' ? [[key, field] as const] : [];
   });
   const profileModels = external ? [] : models;
-  const pinned = profileModels.find((model) => model.id === draft.modelAlias.trim());
+  const draftAlias = draft.modelAlias.trim();
+  const pinned = profileModels.find((model) => model.id === draftAlias);
+  const pendingModelPin = draftAlias !== '' && draftAlias !== 'inherit' && draftAlias !== baseline.modelAlias.trim();
   const aliasMissing = (alias: string) => !external && alias !== '' && alias !== 'inherit' && models.length > 0 && !models.some((model) => model.id === alias);
 
   const accept = (updated: NamedAgentProfile) => {
@@ -315,7 +317,11 @@ export function ProfileEditor({ profile, writable, profiles, models, diagnostics
         <Field label={t('st.profiles.model')} htmlFor="profile-model" applicability={fieldState('pinned_model_alias')} engine={engine} dataField="model"
           hint={aliasMissing(draft.modelAlias.trim()) ? <span className="text-amber-ink">{t('st.profiles.aliasMissingTitle', { alias: draft.modelAlias.trim() })}</span> : undefined}>
           <ModelPicker id="profile-model" value={draft.modelAlias} models={profileModels} allowInherit={!draft.main} disabled={disabled}
-            missing={aliasMissing(draft.modelAlias.trim())} onChange={(value) => setDraft((current) => ({
+            missing={aliasMissing(draftAlias)} panelHeader={pendingModelPin ? (
+              <p data-model-provenance="profile-draft" title={draftAlias} className="truncate border-b border-hairline px-3 py-1.5 text-[12px] text-ink-soft">
+                {t('composer.modelProvenance.profileDraft')}: {draftAlias}
+              </p>
+            ) : undefined} onChange={(value) => setDraft((current) => ({
               ...current, modelAlias: value,
               // A new model may not support the old effort; keep it only if it does.
               effort: !external && value.trim() !== current.modelAlias.trim()

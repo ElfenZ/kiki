@@ -24,6 +24,7 @@ import { clearPendingNewSessionCapabilities, pendingNewSessionCapabilities, setP
 import { qualifyPlaceDraftKey, readDraft, readComposerState, resetDraftMemoryForTests, resetComposerMemoryForTests, writeDraft, flushDrafts } from '@kiki/session-core/composer';
 import { readFirstSessionMessage } from '../lib/newSessionCreation';
 import { configureSpaceStorage } from '../lib/spaceStorage';
+import { defaultReference, defaultStorageKey, initialDefaultExecution, readNewSessionDefault, writeNewSessionDefault } from '../lib/newSessionDefault';
 import { personaDailyDraftKey, personaDailySettingsKey } from './persona/personaNavigation';
 
 const { client, navigate, scope } = vi.hoisted(() => ({
@@ -123,7 +124,7 @@ function DraftHarness(props: { initialWorkspaceId?: string; initialProfile?: str
     busy: state.busy, disabled: state.busy, value: state.draft, onChange: state.updateDraft,
     model: state.modelOverride, defaultModel: undefined, serverDefaultModel: state.inheritedDefault,
     modelSource: state.modelSource, agentProfile: state.agentProfile, onChangeAgentProfile: state.setAgentProfile,
-    execution: state.execution, onChangeExecution: state.setExecution,
+    execution: state.execution, onChangeExecution: state.setExecution, newSessionDefault: state.newSessionDefault,
     personaPick: { value: state.persona?.definition, onChange: state.selectPersona },
     permissionMode: state.permissionMode, planMode: state.planMode, goalObjective: state.goalObjective,
     efforts: state.supportedEfforts, effort: state.effectiveEffort, agentProfileCatalogMode: state.agentProfileCatalogMode,
@@ -2791,6 +2792,8 @@ describe('explicit profile file drafts', () => {
     const state = await settleDraft((value) => value.selectionReady && value.modelOverride === 'fixture/model');
     expect(client.klient.rest.agents.previewFile).toHaveBeenCalledWith({ path: 'profiles/helper.md', cwd: undefined, workspace_id: 'workspace-example' }, { signal: expect.any(AbortSignal) });
     expect(state.execution.profile_file).toBe(profile.source_file);
+    expect(state.profileModel).toBe('fixture/model');
+    expect(state.modelSource).toBe('profile');
     expect(state.effectiveEffort).toBe('high');
     expect(readStoredDraft()).toMatchObject({ execution: { executor: 'native', profile_file: profile.source_file } });
     await act(async () => { await state.send('Hello', []); });
@@ -3784,3 +3787,128 @@ describe('private session draft & hidden-persona linkage', () => {
   });
 });
 
+
+describe('new-session default preference', () => {
+  const profile: NamedAgentProfile = { name: 'reviewer', source: 'user', source_file: '/example/agents/reviewer.md', main: true, disabled: false, routes: [] };
+  const key = defaultStorageKey('local', 'local-space');
+  const builtin: NamedAgentProfile = { name: 'agent', source: 'builtin', main: true, disabled: false, routes: [] };
+  beforeEach(() => {
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [builtin, profile] });
+  });
+
+  it('persists only a stable reference and uses it on a fresh draft and refresh', async () => {
+    await renderDraft();
+    await act(async () => { latestDraftState!.newSessionDefault.onSet(profile); });
+    expect(readNewSessionDefault(key)).toEqual(defaultReference(profile));
+    await unmountDraft();
+    localStorage.removeItem('kiki.newSessionDraft');
+    await renderDraft();
+    let state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.execution).toMatchObject({ executor: 'native', profile: 'reviewer' });
+    expect(state.defaultAgentUnavailable).toBe(false);
+    await unmountDraft();
+    await renderDraft();
+    state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.execution.profile).toBe('reviewer');
+  });
+
+  it('temporary choices and restored drafts do not overwrite the preference; reset clears it', async () => {
+    writeNewSessionDefault(key, defaultReference(profile));
+    await renderDraft();
+    await settleDraft(value => !value.agentProfileCatalogPending);
+    await act(async () => { latestDraftState!.setExecution({ executor: 'native', profile: 'agent', overrides: undefined }); });
+    expect(readNewSessionDefault(key)?.profile).toBe('reviewer');
+    await unmountDraft();
+    await renderDraft();
+    expect(latestDraftState!.execution.profile).toBe('agent');
+    await act(async () => { latestDraftState!.newSessionDefault.onReset(); });
+    expect(readNewSessionDefault(key)).toBeUndefined();
+    expect(latestDraftState!.execution.profile).toBe('agent');
+  });
+
+  it.each(['execution', 'profile'] as const)('restores an explicit %s draft even when the same-named default has a stale source', async kind => {
+    const stale = defaultReference({ ...profile, source_file: '/removed/reviewer.md' });
+    writeNewSessionDefault(key, stale);
+    localStorage.setItem('kiki.newSessionDraft', JSON.stringify(kind === 'execution'
+      ? { execution: { executor: 'native', profile: profile.name } }
+      : { profile: profile.name }));
+    await renderDraft();
+    const state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.execution.profile).toBe(profile.name);
+    expect(state.defaultAgentUnavailable).toBe(false);
+    expect(state.selectionReady).toBe(true);
+    expect(state.error).toBeNull();
+    expect(readNewSessionDefault(key)).toEqual(stale);
+    await act(async () => { await state.send('Hello', []); });
+    expect(client.createSession).toHaveBeenCalledOnce();
+  });
+
+  it('does not validate an explicit same-named profile entry against the default reference', async () => {
+    writeNewSessionDefault(key, defaultReference({ ...profile, source_file: '/removed/reviewer.md' }));
+    await renderDraft({ initialProfile: profile.name, prefillNavigationKey: 'explicit-entry' });
+    const state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.execution.profile).toBe(profile.name);
+    expect(state.defaultAgentUnavailable).toBe(false);
+    expect(state.selectionReady).toBe(true);
+  });
+
+  it('explicit entries override restored drafts and preferences', () => {
+    const preference = defaultReference(profile);
+    expect(initialDefaultExecution('entry', { execution: { executor: 'native', profile: 'draft', overrides: undefined } }, preference).profile).toBe('entry');
+    expect(initialDefaultExecution(undefined, { execution: { executor: 'native', profile: 'draft', overrides: undefined } }, preference).profile).toBe('draft');
+    expect(initialDefaultExecution(undefined, {}, preference).profile).toBe('reviewer');
+    expect(initialDefaultExecution(undefined, {}).profile).toBe('agent');
+  });
+
+  it.each(['missing', 'disabled', 'shadowed', 'executor-changed'])('blocks a %s default instead of binding another agent', async kind => {
+    writeNewSessionDefault(key, defaultReference(profile));
+    const changed = kind === 'disabled' ? { ...profile, disabled: true }
+      : kind === 'shadowed' ? { ...profile, source_file: '/another/reviewer.md' }
+      : { ...profile, executor: 'example-external' };
+    client.listNamedAgentProfiles.mockResolvedValue({ items: kind === 'missing' ? [builtin] : [builtin, changed] });
+    await renderDraft();
+    const state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.defaultAgentUnavailable).toBe(true);
+    expect(state.error).toContain('default agent');
+    await act(async () => { await state.send('Hello', []); });
+    expect(client.createSession).not.toHaveBeenCalled();
+    await act(async () => { latestDraftState!.newSessionDefault.onReset(); });
+    expect(latestDraftState!.defaultAgentUnavailable).toBe(false);
+  });
+
+  it('honors a persona entry over an unavailable preference', async () => {
+    writeNewSessionDefault(key, defaultReference({ ...profile, name: 'missing' }));
+    client.getPersona.mockResolvedValue({ definition: { id: 'example-persona', name: 'Example', profile: 'agent' } });
+    await renderDraft({ initialPersona: 'example-persona' });
+    const state = await settleDraft(value => !value.personaPending && value.persona !== undefined);
+    expect(state.execution.profile).toBe('agent');
+    expect(state.defaultAgentUnavailable).toBe(false);
+    expect(readNewSessionDefault(key)?.profile).toBe('missing');
+  });
+
+  it('keeps an external profile executor and rejects it when unavailable', async () => {
+    const external = { ...profile, executor: 'example-acp' };
+    writeNewSessionDefault(key, defaultReference(external));
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [builtin, external] });
+    client.listExecutors.mockResolvedValueOnce({ items: [{ id: 'example-acp', label: 'Example', protocol: 'acp-v1', status: 'ready', model_binding: 'mapped', thinking_binding: 'mapped' }] });
+    await renderDraft();
+    let state = await settleDraft(value => !value.agentProfileCatalogPending && !value.defaultAgentUnavailable);
+    expect(state.execution.executor).toBe('example-acp');
+    expect(state.execution.overrides).toBeUndefined();
+    await unmountDraft();
+    localStorage.removeItem('kiki.newSessionDraft');
+    await renderDraft();
+    state = await settleDraft(value => !value.agentProfileCatalogPending);
+    expect(state.defaultAgentUnavailable).toBe(true);
+    await act(async () => { await state.send('Hello', []); });
+    expect(client.createSession).not.toHaveBeenCalled();
+  });
+
+  it('isolates references by connection and space', () => {
+    writeNewSessionDefault(key, defaultReference(profile));
+    expect(readNewSessionDefault(defaultStorageKey('ssh:example', 'local-space'))).toBeUndefined();
+    expect(readNewSessionDefault(defaultStorageKey('local', 'other-space'))).toBeUndefined();
+    configureSpaceStorage({ homeId: 'example-home' });
+    expect(readNewSessionDefault(key)).toBeUndefined();
+  });
+});

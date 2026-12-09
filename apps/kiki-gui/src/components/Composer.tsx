@@ -124,6 +124,7 @@ import { matchesShortcutAction } from '../lib/shortcuts';
 import { useRemoteConnections } from '../lib/remoteConnections';
 import { useDeferCatalogQueries, useDeferSecondaryBootQueries } from '../lib/bootHydrationGate';
 import { useConnection } from '../state/connection';
+import type { NewSessionDefaultControl } from '../lib/newSessionDefault';
 import { useProfileFilePreview } from '../lib/profileFilePreview';
 import { resolveProfileIcon } from '../lib/profileIcon';
 import { FileGlyph, ImageTile, QuoteChip, SkillChip, TextTile } from './ContextChips';
@@ -617,6 +618,7 @@ function ComposerFull({
   modelBinding,
   defaultModel,
   serverDefaultModel,
+  newSessionDefault,
   modelSource,
   pendingModelSwitch,
   bindingSetting,
@@ -735,6 +737,7 @@ function ComposerFull({
   defaultModel: string | undefined;
   /** The server's configured default model (fresh sessions bind nothing). */
   serverDefaultModel: string | undefined;
+  newSessionDefault?: NewSessionDefaultControl;
   /** Where the effective model value comes from. */
   modelSource: ComposerModelSource;
   /**
@@ -3996,6 +3999,7 @@ function ComposerFull({
       <ComposerPanelOrigin className="flex min-w-0 max-w-full items-center [&>div]:min-w-0">
         <ProfileSelect
           choice={execution}
+          newSessionDefault={sessionId === undefined ? newSessionDefault : undefined}
           pending={executionPending || pendingRuntimeControls !== undefined}
           busy={busy}
           disabled={!isMain && disabled}
@@ -4061,7 +4065,8 @@ function ComposerFull({
           defaultModel={validateFile ? selectionDefaultModel : (normalizedServerDefaultModel ?? normalizedDefaultModel)}
           boundModel={normalizedDefaultModel}
           modelShortLabel={modelShortLabel}
-          modelSource={modelSource}
+          modelSource={validateFile && filePreviewQuery.data?.profile.pinned_model_alias !== undefined && normalizedModel === undefined
+            ? 'profile' : modelSource}
           currentEffort={statusEffort}
           efforts={externalExecution ? executorEfforts : modelThinkingEffortsForDisplay(statusModel?.support_efforts ?? efforts, statusModel !== undefined && catalogModelSupportsEffort(statusModel, 'off'))}
           onChangeModel={(next) => {
