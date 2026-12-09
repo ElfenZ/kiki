@@ -136,8 +136,13 @@
  * is also what drives Streamdown's `dark:` classes onto shiki's github-dark
  * slot (`--shiki-dark*`), which is why the code plugin loads two themes. */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
-/* Phone mode — touch and narrow together; same condition as PHONE_QUERY in
-   lib/layoutHooks.ts. `pointer-coarse:` stays the variant for touch alone. */
+/* Follow the current pointer, including mice on coarse-primary laptops. */
+@custom-variant pointer-coarse (&:where(html[data-input='touch'] *));
+@custom-variant touch-input (&:where(html[data-input='touch'] *));
+@custom-variant mouse-input (&:where(:root:not([data-input='touch']) *));
+@custom-variant hover (&:hover);
+/* Device facts: IME viewport, iOS font floor, and narrow phone layout. */
+@custom-variant device-coarse (@media (pointer: coarse));
 @custom-variant phone (@media (pointer: coarse) and (max-width: 639px));
 
 :root,
@@ -303,10 +308,8 @@ body {
  * rectangle is switched off above in favour of these. In the base layer so a
  * control that sets its own opacity (a hidden reveal, a muted glyph) keeps it. */
 @layer base {
-  @media (hover: none) {
-    :where(button, [role='button'], [role='menuitem'], [role='option'], [role='tab'], summary):not(:disabled):active {
-      opacity: 0.7;
-    }
+  :where(html[data-input='touch']) :where(button, [role='button'], [role='menuitem'], [role='option'], [role='tab'], summary):not(:disabled):active {
+    opacity: 0.7;
   }
 }
 
@@ -912,16 +915,12 @@ body[data-pane-resizing='true'] [data-terminal-panel] {
     transition: background-color var(--kiki-motion-quick) ease-out, color var(--kiki-motion-quick) ease-out;
   }
 }
-@media (hover: hover) {
-  .row-interactive:not([aria-current]):hover {
-    background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
-  }
+:where(:root:not([data-input='touch'])) .row-interactive:not([aria-current]):hover {
+  background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
 }
-@media (hover: none) {
-  .row-interactive:not([aria-current]):active {
-    background-color: color-mix(in srgb, var(--color-ink) 8%, transparent);
-    opacity: 1;
-  }
+:where(html[data-input='touch']) .row-interactive:not([aria-current]):active {
+  background-color: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  opacity: 1;
 }
 .row-interactive[data-agent-peek]:not([aria-current]) {
   background-color: color-mix(in srgb, var(--color-ink) 5%, transparent);
@@ -970,14 +969,12 @@ body[data-pane-resizing='true'] [data-terminal-panel] {
 
 /* Background-task Stop: shown while the row is hovered or holds focus, so
  * the list reads as work, not as a column of buttons. Touch keeps it. */
-@media (hover: hover) {
-  .rail-task-row .rail-task-stop {
-    opacity: 0;
-  }
-  .rail-task-row:hover .rail-task-stop,
-  .rail-task-row:focus-within .rail-task-stop {
-    opacity: 1;
-  }
+:where(:root:not([data-input='touch'])) .rail-task-row .rail-task-stop {
+  opacity: 0;
+}
+:where(:root:not([data-input='touch'])) .rail-task-row:hover .rail-task-stop,
+:where(:root:not([data-input='touch'])) .rail-task-row:focus-within .rail-task-stop {
+  opacity: 1;
 }
 
 /* ---- conversation shell (/new + /s/:id layout route) ---- */
@@ -1477,10 +1474,8 @@ body[data-pane-resizing='true'] [data-terminal-panel] {
 .conversation-middle:has([data-jump-to-latest]) > .conversation-seat > .toast-anchor {
   bottom: calc(100% + 52px);
 }
-@media (pointer: coarse) {
-  .conversation-middle:has([data-jump-to-latest]) > .conversation-seat > .toast-anchor {
-    bottom: calc(100% + 64px);
-  }
+:where(html[data-input='touch']) .conversation-middle:has([data-jump-to-latest]) > .conversation-seat > .toast-anchor {
+  bottom: calc(100% + 64px);
 }
 
 /* The composer card: volume from a layered shadow and a faint ink ring, not a
@@ -1763,26 +1758,22 @@ button.context-image:hover {
 .dock-more {
   display: none;
 }
-@media (hover: none) {
-  .dock-more {
-    display: inline-flex;
-  }
-  .dock-reveal:not([data-shown]) {
-    display: none;
-  }
+:where(html[data-input='touch']) .dock-more {
+  display: inline-flex;
 }
-@media (hover: hover) {
-  .dock-reveal:not([data-shown]) {
-    width: 0;
-    overflow: hidden;
-    opacity: 0;
-  }
-  li:hover > .dock-reveal,
-  li:focus-within > .dock-reveal {
-    width: auto;
-    overflow: visible;
-    opacity: 1;
-  }
+:where(html[data-input='touch']) .dock-reveal:not([data-shown]) {
+  display: none;
+}
+:where(:root:not([data-input='touch'])) .dock-reveal:not([data-shown]) {
+  width: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+:where(:root:not([data-input='touch'])) li:hover > .dock-reveal,
+:where(:root:not([data-input='touch'])) li:focus-within > .dock-reveal {
+  width: auto;
+  overflow: visible;
+  opacity: 1;
 }
 
 /* The composer card's border carries the input's focus state; the global
@@ -1798,10 +1789,8 @@ button.context-image:hover {
   min-height: 28px;
   container-type: inline-size;
 }
-@media (pointer: coarse) {
-  .composer-input {
-    min-height: 30px;
-  }
+:where(html[data-input='touch']) .composer-input {
+  min-height: 30px;
 }
 .composer-input:has([aria-disabled='true']) {
   opacity: 0.6;
@@ -2005,7 +1994,7 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
   }
 }
 
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) {
   .hero-wordmark:hover .kiki-wordmark-dot {
     animation: kiki-hero-dot-drift 900ms ease-in-out;
   }
@@ -2203,13 +2192,11 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
   text-decoration-color: var(--color-hairline-strong);
   transition: color 150ms ease-out, text-decoration-color 150ms ease-out;
 }
-@media (pointer: coarse) {
-  .kiki-md a {
-    padding-block: 0.25em;
-    margin-block: -0.25em;
-    box-decoration-break: clone;
-    -webkit-box-decoration-break: clone;
-  }
+:where(html[data-input='touch']) .kiki-md a {
+  padding-block: 0.25em;
+  margin-block: -0.25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 .kiki-md a:hover {
   color: var(--color-selected-ink);
@@ -2220,13 +2207,11 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
 .kiki-md a[data-internal-link] {
   text-decoration: none;
 }
-@media (pointer: coarse) {
-  .kiki-md a[data-thread-ref-chip],
-  .kiki-md a[data-room-ref-chip],
-  .kiki-md a[data-internal-link] {
-    padding-block: 0;
-    margin-block: 0;
-  }
+:where(html[data-input='touch']) .kiki-md a[data-thread-ref-chip],
+:where(html[data-input='touch']) .kiki-md a[data-room-ref-chip],
+:where(html[data-input='touch']) .kiki-md a[data-internal-link] {
+  padding-block: 0;
+  margin-block: 0;
 }
 .kiki-md img {
   max-width: 100%;
@@ -2333,10 +2318,8 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
 .kiki-cb-tools[data-copied] {
   opacity: 1;
 }
-@media (hover: none) {
-  .kiki-cb-tools {
-    opacity: 1;
-  }
+:where(html[data-input='touch']) .kiki-cb-tools {
+  opacity: 1;
 }
 .kiki-cb [data-streamdown='code-block'] {
   border: none;

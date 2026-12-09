@@ -233,7 +233,7 @@ export const TimelineErrorCallout = memo(function TimelineErrorCallout({
               prepare={prepareCopy}
               label={resolvedTitle}
               showLabel={false}
-              className={`${QUIET_COPY_BTN} opacity-0 group-hover/err:opacity-100 group-focus-within/err:opacity-100 [@media(hover:none)]:opacity-100`}
+              className={`${QUIET_COPY_BTN} opacity-0 group-hover/err:opacity-100 group-focus-within/err:opacity-100 touch-input:opacity-100`}
             />
           ) : null}
           {canExpandSuperseded ? (

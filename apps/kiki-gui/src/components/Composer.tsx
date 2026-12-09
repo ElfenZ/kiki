@@ -1099,6 +1099,7 @@ function ComposerFull({
   const remoteTargetLabel = remoteTarget?.label.trim() ?? '';
   const { t, tp, locale } = useI18n();
   const navigate = useNavigate();
+  const phoneMode = usePhoneMode();
   const sendShortcut = useSyncExternalStore(
     subscribeSettings,
     settingsSnapshot,
