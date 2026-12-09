@@ -41,7 +41,7 @@ it('keeps hover and touch variants tied to actual input', () => {
 });
 
 it('limits device queries in CSS to reviewed layout and platform rules', () => {
-  const queries = readdirSync(src, { recursive: true }).filter((file) => file.endsWith('.css')).flatMap((file) => (
+  const queries = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.css')).flatMap((file) => (
     [...readCss(file).matchAll(/@media[^{;]*/g)]
       .map(([query]) => flat(query))
       .filter((query) => /(?:hover|pointer):/.test(query))

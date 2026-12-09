@@ -117,6 +117,8 @@ export const sidebarEn = {
   'sidebar.filterArchivedHeading': 'Archived',
   'sidebar.filterArchivedOnly': 'Archived only',
   'sidebar.filterMenu': 'Filter sessions',
+  'sidebar.filterTodo': 'To-do',
+  'sidebar.filterTodoCount': 'To-do: {count}',
   'sidebar.filterPrivate': 'Including private',
   'sidebar.filterPrivateHeading': 'Private conversations',
   'sidebar.filterPrivateOnly': 'Private only',
