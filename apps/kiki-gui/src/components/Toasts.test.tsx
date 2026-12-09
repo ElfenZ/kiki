@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../i18n';
-import { clearToasts, getToasts, pushToast, pushUndoToast, UNDO_TOAST_MS } from '../lib/toasts';
+import { clearToasts, ERROR_TOAST_AUTO_DISMISS_MS, getToasts, pushToast, pushUndoToast, UNDO_TOAST_MS } from '../lib/toasts';
 import { ToastAnchor, Toasts } from './Toasts';
 
 beforeAll(() => {
@@ -59,6 +59,26 @@ describe('Toasts placement', () => {
     render(false);
     expect(container.querySelector('[data-toast-anchor]')).toBeNull();
     expect(container.querySelector('[data-toast-stack]')?.getAttribute('data-toast-stack')).toBe('viewport');
+  });
+});
+
+describe('error toast', () => {
+  it('auto-dismisses after the error delay and holds while hovered', () => {
+    vi.useFakeTimers();
+    try {
+      render(false);
+      act(() => { pushToast({ tone: 'error', text: 'Failed' }); });
+      const card = container.querySelector<HTMLElement>('[data-toast="error"]')!;
+      expect(card.querySelector('[data-toast-countdown]')).not.toBeNull();
+      act(() => { card.querySelector<HTMLButtonElement>('button')!.focus(); });
+      act(() => { vi.advanceTimersByTime(ERROR_TOAST_AUTO_DISMISS_MS + 1000); });
+      expect(getToasts()).toHaveLength(1);
+      act(() => { card.querySelector<HTMLButtonElement>('button')!.blur(); });
+      act(() => { vi.advanceTimersByTime(ERROR_TOAST_AUTO_DISMISS_MS); });
+      expect(getToasts()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
