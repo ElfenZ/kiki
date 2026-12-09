@@ -4708,16 +4708,13 @@ describe('Composer projected profile model menu', () => {
   });
 });
 
-describe('Composer on coarse pointers (phone contract)', () => {
-  // jsdom has no matchMedia; `(pointer: coarse)` is the only query the
-  // composer asks about. Stubbed per test so the desktop suites keep running
-  // without the API at all.
+describe('Composer Enter on touch-capable devices', () => {
   const mediaWindow = window as unknown as Record<string, unknown>;
   let originalMatchMedia: unknown;
 
-  function stubCoarsePointer(): void {
+  function stubCoarsePointer(phone: boolean): void {
     mediaWindow['matchMedia'] = (query: string) => ({
-      matches: query === '(pointer: coarse)',
+      matches: query === '(pointer: coarse)' || (phone && query === '(pointer: coarse) and (max-width: 639px)'),
       media: query,
       onchange: null,
       addEventListener: () => {},
@@ -4738,7 +4735,7 @@ describe('Composer on coarse pointers (phone contract)', () => {
   });
 
   it('turns the software-keyboard Enter into a newline; sending belongs to the button', async () => {
-    stubCoarsePointer();
+    stubCoarsePointer(true);
     const onSend = vi.fn();
     const { container } = await renderComposer({ value: 'mobile draft', onSend });
     const textarea = composerInput(container);
@@ -4749,8 +4746,16 @@ describe('Composer on coarse pointers (phone contract)', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('sends with plain Enter on a wide touchscreen when Enter is the saved shortcut', async () => {
+    stubCoarsePointer(false);
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: 'touch laptop draft', onSend });
+    await pressKey(composerInput(container), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('touch laptop draft', []);
+  });
+
   it('still sends from a hardware keyboard: Ctrl/Cmd+Enter steers the running turn', async () => {
-    stubCoarsePointer();
+    stubCoarsePointer(true);
     const onSend = vi.fn();
     const onSendNow = vi.fn();
     const { container } = await renderComposer({ value: 'steer this', busy: true, onSend, onSendNow });

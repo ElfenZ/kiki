@@ -12,6 +12,7 @@ import { HostProvider, isDesktopHost } from './host';
 import { resolveHostAdapter } from './host/resolveHost';
 import { installAppShellCredentialListener } from './lib/appShell';
 import { installDocumentVisibilityMotionGuard } from './lib/motion';
+import { installInputModality } from './lib/inputModality';
 import { initializeSpaceStorage, activeSpace, readHomeStorageItem } from './lib/spaceStorage';
 import { placeHrefForSpaceKey } from './lib/placeRoutes';
 import { restoreSpaceViewAtBoot } from './lib/spaceViewState';
@@ -70,6 +71,7 @@ async function redeemWebAccessLink(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  installInputModality();
   // Start `/api/meta`, `/api/sessions/:id`, and the klient WS session-view
   // bootstrap immediately in parallel with JS bundle loading on deep links.
   prefetchDeepLinkMeta();

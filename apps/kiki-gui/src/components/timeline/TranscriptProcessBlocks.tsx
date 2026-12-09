@@ -1270,7 +1270,7 @@ export const Notice = memo(function Notice({ block, superseded = false }: { bloc
             <CopyButton
               text={clipboardText}
               label={label}
-              className="opacity-0 transition-opacity group-hover/act:opacity-100 hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
+              className="opacity-0 transition-opacity group-hover/act:opacity-100 hover:opacity-100 focus-visible:opacity-100 touch-input:opacity-100"
             />
           ) : undefined}
           expanded={hasExpandableBody ? open : undefined}

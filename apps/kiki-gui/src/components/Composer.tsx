@@ -116,7 +116,7 @@ import {
 } from '../lib/uiBusy';
 import { useLayerHistory } from '../lib/layerHistory';
 import { useSeatFileDrop } from './seatFileDrop';
-import { isCoarsePointer, useCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
+import { isCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
 import { pushToast } from '../lib/toasts';
 import { matchesShortcutAction } from '../lib/shortcuts';
 import { useRemoteConnections } from '../lib/remoteConnections';
@@ -1062,14 +1062,12 @@ function ComposerFull({
   const remoteTargetLabel = remoteTarget?.label.trim() ?? '';
   const { t, tp, locale } = useI18n();
   const navigate = useNavigate();
+  const phoneMode = usePhoneMode();
   const sendShortcut = useSyncExternalStore(
     subscribeSettings,
     settingsSnapshot,
     settingsServerSnapshot,
   ).sendShortcut;
-  // Phone contract: the IME's Enter is the newline key (sending belongs to
-  // the button), and the input text stays ≥16px so iOS never zooms on focus.
-  const coarsePointer = useCoarsePointer();
   // Mirror the controlled `value` locally and coalesce plain prose typing and
   // Chinese IME composition/commits behind a short trailing timer +
   // `startDraftTransition` so CodeMirror paints every keystroke with zero
@@ -3723,9 +3721,8 @@ function ComposerFull({
       },
       sendShortcut,
     );
-    if (coarsePointer && enterAction === 'send') {
-      // A software keyboard's Enter is the newline key; only ⌘/Ctrl+Enter
-      // (a hardware keyboard on a tablet) still sends from the keyboard.
+    if (phoneMode && enterAction === 'send' && !event.ctrlKey && !event.metaKey) {
+      // Plain Return on a phone is the newline key.
       return;
     }
     if (enterAction === 'send' || enterAction === 'send-now') {
@@ -3863,7 +3860,6 @@ function ComposerFull({
 
   // The status line under the input: ordered segments, each a quiet trigger
   // for its own picker. Order and grouping live only in this list.
-  const phoneMode = usePhoneMode();
   const statusSegments: { key: string; node: ReactNode }[] = [];
   if (variant !== 'subagent') {
     const chip = (
@@ -4371,7 +4367,7 @@ function ComposerFull({
                   <p className="min-w-0 flex-1 truncate text-[11.5px] leading-snug text-amber-ink">
                     {/* A touch keyboard's Enter is the newline key, so the hint
                         names no keys there; ✓ and ✕ are right beside it. */}
-                    {t(coarsePointer ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
+                    {t(phoneMode || sendShortcut === 'cmd-enter' ? 'composer.queueEditBannerTouch' : 'composer.queueEditBanner')}
                   </p>
                   <button
                     type="button"
@@ -4660,7 +4656,7 @@ function ComposerFull({
               references={overlayTokens}
               skillSpans={skillSpans}
               label={t('composer.inputAria')}
-              enterKeyHint={coarsePointer ? 'enter' : undefined}
+              enterKeyHint={phoneMode || sendShortcut === 'cmd-enter' ? 'enter' : undefined}
               onCompositionStart={() => {
                 composingRef.current = true;
                 externalResetDuringCompositionRef.current = false;

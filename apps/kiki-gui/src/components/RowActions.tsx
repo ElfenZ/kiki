@@ -92,7 +92,7 @@ export function useMessageRowTapActions<T extends HTMLElement>() {
 
   const onClick = (event: ReactMouseEvent<HTMLElement>) => {
     if (event.defaultPrevented) return;
-    if (typeof window.matchMedia !== 'function' || !window.matchMedia('(hover: none)').matches) return;
+    if (document.documentElement.dataset['input'] !== 'touch') return;
     if (!(event.target instanceof Element)) return;
     if (
       event.target.closest(
