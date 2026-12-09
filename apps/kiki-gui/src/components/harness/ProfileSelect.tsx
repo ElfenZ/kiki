@@ -19,6 +19,7 @@ import { useI18n } from '../../i18n';
 import { agentProfileCatalogQueryKey, type AgentProfileCatalogMode } from '../../lib/agentProfileCatalog';
 import { resolveProfileIcon } from '../../lib/profileIcon';
 import { isImeKeyEvent } from '../../lib/shortcuts';
+import { matchesDefault, type NewSessionDefaultControl } from '../../lib/newSessionDefault';
 import {
   COMPOSER_FLOATING_GROUP,
   FLOATING_OWNER_ATTRIBUTE,
@@ -74,6 +75,7 @@ function formatProfileSource(profile: NamedAgentProfile, locale: string): string
 
 export interface ProfileSelectProps {
   readonly choice: ExecutionChoice;
+  readonly newSessionDefault?: NewSessionDefaultControl;
   readonly pending?: boolean;
   readonly busy?: boolean;
   readonly disabled?: boolean;
@@ -94,6 +96,7 @@ export interface ProfileSelectProps {
 
 export function ProfileSelect({
   choice,
+  newSessionDefault,
   pending = false,
   busy = false,
   disabled = false,
@@ -454,6 +457,10 @@ export function ProfileSelect({
       ? [pEngineLabel, pModel, pEffort].filter(Boolean).join(' · ')
       : `${pEngineLabel} · ${t('composer.engineModelDefault')}`;
     const sourceLabel = formatProfileSource(p, locale);
+    const preferred = newSessionDefault?.value;
+    const isDefault = preferred !== undefined && matchesDefault(preferred, p);
+    const canSetDefault = newSessionDefault !== undefined && p.main === true && !p.disabled
+      && (isNativeExecutor(pExecutor) || (pEngine !== undefined && pEngine.status !== 'unavailable'));
 
     return (
       <li key={p.name} data-execution-engine={pExecutor}>
@@ -490,7 +497,7 @@ export function ProfileSelect({
           />
           <span className="min-w-0 flex-1">
             <span className="flex min-w-0 items-center justify-between gap-1.5">
-              <span className="min-w-0 truncate font-normal text-ink">{p.name}</span>
+              <span className="min-w-0 truncate font-normal text-ink">{p.name}{isDefault ? ` · ${t('composer.newSessionDefault.badge')}` : ''}</span>
               {sourceLabel ? (
                 <span className="shrink-0 text-[11px] text-ink-faint">{sourceLabel}</span>
               ) : null}
@@ -505,6 +512,13 @@ export function ProfileSelect({
             </span>
           </span>
         </button>
+        {canSetDefault && !isDefault ? (
+          <button type="button" data-set-new-session-default={p.name}
+            onClick={() => { newSessionDefault.onSet(p); }}
+            className="mb-1 ml-8 rounded px-2 py-1 text-[11.5px] text-ink-soft hover:bg-ink/[0.06] focus-visible:ring-2 focus-visible:ring-selected-ink/40">
+            {t('composer.newSessionDefault.set')}
+          </button>
+        ) : null}
       </li>
     );
   };
@@ -756,6 +770,18 @@ export function ProfileSelect({
                 />
               </div>
 
+              {newSessionDefault !== undefined ? (
+                <div data-new-session-default className="shrink-0 border-b border-hairline px-3 py-2 text-[12px] text-ink-soft">
+                  {t('composer.newSessionDefault.current', { profile: newSessionDefault.value?.profile ?? nativeLabel })}
+                  {newSessionDefault.value !== undefined ? (
+                    <button type="button" data-reset-new-session-default
+                      onClick={() => { newSessionDefault.onReset(); closePicked(); }}
+                      className="ml-2 rounded py-1 underline underline-offset-2 focus-visible:ring-2 focus-visible:ring-selected-ink/40">
+                      {t('composer.newSessionDefault.reset')}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               <div className={`${SELECT_SCROLL_LIST_CLASS} space-y-2 p-1.5`}>
                 {retainedUnavailableExternal ? (
                   <div data-execution-restore={choice.executor} className="mx-1 my-1 space-y-1 rounded border border-hairline bg-canvas/50 px-2.5 py-1.5">

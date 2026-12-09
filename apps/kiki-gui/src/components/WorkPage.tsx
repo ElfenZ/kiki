@@ -97,12 +97,13 @@ export function WorkPage({ onSetupMode, modeMenu, enabled = true }: WorkPageProp
             onChange={state.updateDraft}
             model={state.modelOverride}
             defaultModel={undefined}
-            serverDefaultModel={state.inheritedDefault}
+            serverDefaultModel={state.profileModel ?? state.inheritedDefault}
             modelSource={state.modelSource}
             agentProfile={state.agentProfile}
             onChangeAgentProfile={state.setAgentProfile}
             execution={state.execution}
             onChangeExecution={state.setExecution}
+            newSessionDefault={state.newSessionDefault}
             permissionMode={state.permissionMode}
             planMode={state.planMode}
             goalObjective={state.goalObjective}
@@ -129,8 +130,8 @@ export function WorkPage({ onSetupMode, modeMenu, enabled = true }: WorkPageProp
     }),
     [
       state.busy, sendDisabled, showTargetHint, state.draft, state.updateDraft, state.modelOverride,
-      state.agentProfile, state.setAgentProfile, state.execution, state.setExecution,
-      state.inheritedDefault, state.modelSource, state.permissionMode, state.planMode,
+      state.agentProfile, state.setAgentProfile, state.execution, state.setExecution, state.newSessionDefault,
+      state.inheritedDefault, state.profileModel, state.modelSource, state.permissionMode, state.planMode,
       state.goalObjective, state.supportedEfforts, state.effectiveEffort, cwd,
       state.effectiveWorkspace, state.agentProfileCatalogMode, fsSearch, state.attachments,
       state.setAttachments, mentionScopeKey, state.setModelOverride, state.setPermissionMode,
