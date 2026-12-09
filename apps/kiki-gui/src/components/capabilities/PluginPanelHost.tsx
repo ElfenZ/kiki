@@ -33,6 +33,7 @@ import { scopeKey } from './pluginUsage';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { pluginPrerequisites, type PluginPrerequisiteView } from '../../lib/pluginCatalog';
 import { InlineError } from '../controls';
+import { useMediaPreview } from '../mediaPreviewContext';
 import { Spinner } from '../icons';
 import { SECONDARY_BUTTON } from '../ui';
 export { bridgeBody } from './pluginPanelBridge';
@@ -86,6 +87,10 @@ export function PluginPanelHost({
 }) {
   const { client, scopeId, meta } = useConnection();
   const host = useHost();
+  const preview = useMediaPreview();
+  const openFile = preview?.openFile;
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
   const { t, locale } = useI18n();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const recent = useRef<number[]>([]);
@@ -157,13 +162,21 @@ export function PluginPanelHost({
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const lastVisibilityRef = useRef<{ readonly loadSeq: number; readonly visible: boolean } | null>(null);
+  const previewSessionId = effectiveTarget !== undefined && 'session_id' in effectiveTarget ? effectiveTarget.session_id : undefined;
+  const supportsFilePreview = openFile !== undefined && (previewSessionId !== undefined || streamWorkspaceId !== undefined);
+  const fileScope = useRef({ client, documentIdentity, previewSessionId });
+  if (fileScope.current.client !== client || fileScope.current.documentIdentity !== documentIdentity
+    || fileScope.current.previewSessionId !== previewSessionId) {
+    fileScope.current = { client, documentIdentity, previewSessionId };
+  }
 
   // Init once the frame document has loaded, and again when the pinned
   // session changes under an already-loaded panel.
   useEffect(() => {
     if (loadSeq === 0) return;
-    post({ channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, visible: visibleRef.current });
-  }, [loadSeq, sessionId, post]);
+    const init = { channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, visible: visibleRef.current };
+    post(supportsFilePreview ? { ...init, workspaceId: streamWorkspaceId ?? null, capabilities: ['plugin.openFile'] } : init);
+  }, [loadSeq, sessionId, streamWorkspaceId, previewSessionId, post, supportsFilePreview]);
 
   // Notify an already-loaded panel whenever host tab/workspace visibility changes.
   useEffect(() => {
@@ -177,6 +190,7 @@ export function PluginPanelHost({
   }, [loadSeq, visible, post]);
 
   useEffect(() => {
+    let active = true;
     const onMessage = (event: MessageEvent) => {
       const frame = frameRef.current;
       if (frame === null || event.source !== frame.contentWindow || event.origin !== 'null') return;
@@ -247,6 +261,32 @@ export function PluginPanelHost({
         }).catch((error: unknown) => respond(false, { error: errorText(locale, error) }));
         return;
       }
+      if (request.method === 'plugin.openFile') {
+        if (!supportsFilePreview || openFileRef.current === undefined) {
+          respond(false, { error: t('cap.panel.filePreviewUnavailable') });
+          return;
+        }
+        const body = bridgeBody(request, previewSessionId, streamWorkspaceId);
+        if (typeof body === 'string') {
+          respond(false, { error: body });
+          return;
+        }
+        const scope = fileScope.current;
+        const version = streamScopeRef.current.version;
+        const isCurrent = () => active && fileScope.current === scope && frameRef.current === frame
+          && streamScopeRef.current.version === version;
+        void client.callPluginPanelBridge(pluginId, panelId, body).then(({ result }) => {
+          if (!isCurrent()) return;
+          if (result === null || typeof result !== 'object' || !('path' in result) || typeof result.path !== 'string'
+            || !/^(?:\/|\\\\|[a-z]:[\\/])/iu.test(result.path) || /[\u0000-\u001F]/u.test(result.path)) {
+            throw new Error(t('cap.panel.filePreviewInvalidResult'));
+          }
+          if (openFileRef.current === undefined) throw new Error(t('cap.panel.filePreviewUnavailable'));
+          openFileRef.current(result.path);
+          respond(true, { result: { opened: true } });
+        }).catch((error: unknown) => { if (isCurrent()) respond(false, { error: errorText(locale, error) }); });
+        return;
+      }
       const body = bridgeBody(request, sessionId);
       if (typeof body === 'string') {
         respond(false, { error: body });
@@ -257,8 +297,8 @@ export function PluginPanelHost({
         .catch((error: unknown) => { respond(false, { error: errorText(locale, error) }); });
     };
     window.addEventListener('message', onMessage);
-    return () => { window.removeEventListener('message', onMessage); };
-  }, [client, host, pluginId, panelId, sessionId, locale, post, t, streamIdentity, streamSessionId, streamWorkspaceId]);
+    return () => { active = false; window.removeEventListener('message', onMessage); };
+  }, [client, host, pluginId, panelId, sessionId, locale, post, t, streamIdentity, streamSessionId, streamWorkspaceId, previewSessionId, supportsFilePreview]);
 
   const panelDocument = documentQuery.data;
   if (panelDocument !== undefined) {
