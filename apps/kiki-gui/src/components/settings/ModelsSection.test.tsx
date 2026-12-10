@@ -197,6 +197,81 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+describe('ProviderModelList batch editing', () => {
+  const first = MODELS[0]!;
+  const second = { ...first, id: 'kimi-code/kimi-k3', display_name: 'Kimi K3', support_efforts: ['low', 'high'] };
+
+  function button(scope: Element, key: Parameters<typeof translate>[1]): HTMLButtonElement {
+    const found = [...scope.querySelectorAll('button')].find((item) => item.textContent === translate('en', key));
+    assert(found);
+    return found;
+  }
+
+  it('keeps later successes when an earlier model conflicts, and patches only the requested fields', async () => {
+    const catalog = [first, second];
+    listModels.mockImplementation(async () => ({ items: [...catalog] }));
+    getModel.mockImplementation(async (id: string) => (id === first.id
+      ? ENTITY
+      : { ...ENTITY, ...second, revision: 'rev-second' }));
+    updateModel.mockImplementation(async (id: string) => {
+      if (id === first.id) throw new Error('Concurrent edit');
+      return { ...ENTITY, ...second, parameters: { thinking_effort: 'high' }, revision: 'rev-saved' };
+    });
+    const body = await renderCard();
+    const list = body.querySelector('[data-provider-models]')!;
+    await act(async () => { button(list, 'st.modelBatch.open').click(); });
+    await act(async () => { button(list, 'st.modelBatch.selectVisible').click(); });
+    const panel = list.querySelector('[data-model-batch-edit]')!;
+    const effort = panel.querySelector('select')!;
+    expect([...effort.options].map((option) => option.value)).toEqual(['', 'high']);
+    await act(async () => { setSelectValue(effort, 'high'); });
+    await act(async () => { button(panel, 'st.modelBatch.save').click(); });
+    expect(updateModel.mock.calls).toEqual([
+      [first.id, { parameters: { thinking_effort: 'high' }, base_revision: 'rev-7' }],
+      [second.id, { parameters: { thinking_effort: 'high' }, base_revision: 'rev-second' }],
+    ]);
+    const results = [...panel.querySelectorAll('li')];
+    expect(results[0]?.textContent).toContain(first.id);
+    expect(results[0]?.textContent).toContain('Concurrent edit');
+    expect(results[1]?.textContent).toContain(second.id);
+    expect(results[1]?.textContent).toContain(translate('en', 'st.modelBatch.saved'));
+    expect(listModels).toHaveBeenCalledTimes(2);
+    expect(list.querySelectorAll('input:checked')).toHaveLength(0);
+  });
+
+  it('forgets a deleted model selection and discards the draft when leaving batch mode', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    listModels.mockResolvedValue({ items: [first, second] });
+    const body = await renderCard(undefined, client);
+    const list = body.querySelector('[data-provider-models]')!;
+    const checkbox = () => list.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const context = () => list.querySelector<HTMLInputElement>('[data-model-batch-edit] input')!;
+    await act(async () => { button(list, 'st.modelBatch.open').click(); });
+    await act(async () => { checkbox().click(); });
+    await act(async () => { setInputValue(context(), '200000'); });
+    await act(async () => {
+      client.setQueryData(['models'], { items: [second] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(list.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+    expect(context()).toBeNull();
+    await act(async () => {
+      client.setQueryData(['models'], { items: [first, second] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(list.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(checkbox().checked).toBe(false);
+    await act(async () => { checkbox().click(); });
+    expect(context().value).toBe('');
+    await act(async () => { setInputValue(context(), '300000'); });
+    await act(async () => { button(list, 'st.modelBatch.exit').click(); });
+    await act(async () => { button(list, 'st.modelBatch.open').click(); });
+    await act(async () => { checkbox().click(); });
+    expect(context().value).toBe('');
+    expect(updateModel).not.toHaveBeenCalled();
+  });
+});
+
 describe('ProviderModelList row editor', () => {
   it('makes configured models selectable while the connection status read is still pending', async () => {
     listProviders.mockReturnValue(new Promise(() => {}));

@@ -13,6 +13,7 @@ import type {
   ModelProtocol,
   ModelSteeringSource,
   ModelSwitchMode,
+  PatchModelRequest,
   ProviderCatalogItem,
 } from '@kiki/protocol';
 
@@ -82,6 +83,7 @@ import {
 } from './ModelEngineFields';
 import { MainUsagePolicyFields, type SharedUsageEdit, type UsagePolicyView } from './MainUsagePolicyFields';
 import { ModelEditScopeSwitch } from './ModelEditScopeSwitch';
+import { ModelBatchEditPanel, type ModelBatchChanges, type ModelBatchResult } from './ModelBatchEditPanel';
 import { ModelProtocolField } from './ModelProtocolField';
 import { protocolChoiceFrom, protocolCreateField, protocolPatchField, type ModelProtocolChoice } from './modelProtocolDraft';
 import { ModelRecipeField } from './ModelRecipeField';
@@ -136,6 +138,10 @@ import { getPickerScaleConfig } from '../../lib/subagentScaleConfig';
 
 const EMPTY_CATALOG_MODELS: readonly ModelCatalogItem[] = [];
 const EMPTY_CATALOG_ALIASES: readonly ModelAliasCatalogItem[] = [];
+
+function isEditableCatalogModel(model: Pick<ModelCatalogItem, 'protocol_source' | 'effective_protocol'>): boolean {
+  return model.protocol_source !== 'plugin' && model.effective_protocol !== 'plugin';
+}
 
 function requestIdentityDraftsEqual(
   a: RequestIdentityLayerDraft,
@@ -265,6 +271,9 @@ export function ProviderModelList({ providerId, models }: {
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [tick, ping] = useSavedTick();
   const [query, setQuery] = useState('');
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchSaving, setBatchSaving] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const deferredQuery = useDeferredValue(query);
   const pickerScale = getPickerScaleConfig();
   const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), staleTime: 60_000 });
@@ -291,6 +300,67 @@ export function ProviderModelList({ providerId, models }: {
     return out;
   }, [isLarge, own, ownHaystacks, deferredQuery]);
 
+  const batchModels = useMemo(() => own.filter(isEditableCatalogModel), [own]);
+  const batchVisible = filteredOwn.filter(isEditableCatalogModel);
+  const selected = batchModels.filter((model) => selectedIds.has(model.id));
+  const allVisibleSelected = batchVisible.length > 0 && batchVisible.every((model) => selectedIds.has(model.id));
+
+  useEffect(() => {
+    const availableIds = new Set(batchModels.map((model) => model.id));
+    setSelectedIds((previous) => {
+      const remaining = new Set([...previous].filter((id) => availableIds.has(id)));
+      return remaining.size === previous.size ? previous : remaining;
+    });
+  }, [batchModels]);
+
+  const updateSelection = (ids: readonly string[], checked: boolean) => {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const saveBatch = async ({ contextWindow, thinkingEffort }: ModelBatchChanges): Promise<readonly ModelBatchResult[]> => {
+    setBatchSaving(true);
+    const patch: PatchModelRequest = {};
+    if (contextWindow !== undefined) patch.max_context_size = contextWindow;
+    if (thinkingEffort !== undefined) patch.parameters = { thinking_effort: thinkingEffort };
+    const results: ModelBatchResult[] = [];
+    try {
+      for (const { id, display_name } of selected) {
+        const row = { id, label: display_name ?? id };
+        try {
+          const model = await client.getModel(id);
+          if (model.provider_id !== providerId || !isEditableCatalogModel(model)) {
+            results.push({ ...row, error: t('st.modelBatch.unavailable') });
+            continue;
+          }
+          if (thinkingEffort !== undefined && !model.support_efforts?.includes(thinkingEffort)) {
+            results.push({ ...row, error: t('st.modelBatch.effortUnsupported') });
+            continue;
+          }
+          const saved = await client.updateModel(id, { ...patch, base_revision: model.revision });
+          queryClient.setQueryData(['model-entity', id], saved);
+          results.push(row);
+        } catch (error) {
+          results.push({ ...row, error: errorText(locale, error) });
+        }
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['models'] }),
+        queryClient.invalidateQueries({ queryKey: ['generation-entity', 'model'] }),
+      ]);
+      return results;
+    } finally {
+      setSelectedIds(new Set());
+      setBatchSaving(false);
+    }
+  };
+
   const selectDefaultModel = async (item: ModelCatalogItem) => {
     setBusy(true);
     setFeedback(null);
@@ -306,6 +376,31 @@ export function ProviderModelList({ providerId, models }: {
 
   return (
     <div className="space-y-2" data-provider-models={providerId}>
+      {batchOpen || batchModels.length > 1 ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={`${SECONDARY_BUTTON} touch-input:min-h-11`}
+            disabled={batchSaving}
+            onClick={() => {
+              setBatchOpen(!batchOpen);
+              setSelectedIds(new Set());
+            }}
+          >
+            {t(batchOpen ? 'st.modelBatch.exit' : 'st.modelBatch.open')}
+          </button>
+          {batchOpen && batchVisible.length > 0 ? (
+            <button
+              type="button"
+              className={`${SECONDARY_BUTTON} touch-input:min-h-11`}
+              disabled={batchSaving}
+              onClick={() => updateSelection(batchVisible.map((model) => model.id), !allVisibleSelected)}
+            >
+              {t(allVisibleSelected ? 'st.modelBatch.clearVisible' : 'st.modelBatch.selectVisible')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {isLarge ? (
         <div className="relative flex h-8 items-center">
           <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 text-ink-faint" />
@@ -323,30 +418,52 @@ export function ProviderModelList({ providerId, models }: {
           </span>
         </div>
       ) : null}
-      {filteredOwn.length > 0 ? (
+      {(batchOpen ? batchVisible : filteredOwn).length > 0 ? (
         <div className={isLarge ? 'max-h-[min(480px,60vh)] overflow-y-auto' : undefined} data-provider-models-scroll={isLarge ? '' : undefined}>
-          <ListBody items={filteredOwn} keyOf={(item) => item.id} density="comfortable" label={t('st.providerModels.title')}
-            renderRow={(item) => (
-              <ModelRow
-                item={item}
-                density="comfortable"
-                isDefault={item.id === defaultModel}
-                roles={roles.get(item.id)}
-                attention={false}
-                busy={busy}
-                open={item.id === detail.selected}
-                onSetDefault={() => void selectDefaultModel(item)}
-                onOpen={() => { detail.open(item.id); }}
-              />
-            )} />
+          {batchOpen ? (
+            <ListBody items={batchVisible} keyOf={(item) => item.id} density="comfortable" label={t('st.modelBatch.open')}
+              renderRow={(item) => (
+                <label className="flex h-full min-h-9 cursor-pointer items-center gap-2 px-2 hover:bg-ink/[0.04] touch-input:min-h-11">
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(item.id)}
+                    disabled={batchSaving}
+                    className="size-4 shrink-0 accent-selected-ink"
+                    onChange={(event) => updateSelection([item.id], event.target.checked)}
+                  />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[13px] text-ink">{item.display_name ?? item.id}</span>
+                    <span className="block truncate font-mono text-[11px] text-ink-faint">{item.id}</span>
+                  </span>
+                </label>
+              )} />
+          ) : (
+            <ListBody items={filteredOwn} keyOf={(item) => item.id} density="comfortable" label={t('st.providerModels.title')}
+              renderRow={(item) => (
+                <ModelRow
+                  item={item}
+                  density="comfortable"
+                  isDefault={item.id === defaultModel}
+                  roles={roles.get(item.id)}
+                  attention={false}
+                  busy={busy}
+                  open={item.id === detail.selected}
+                  onSetDefault={() => void selectDefaultModel(item)}
+                  onOpen={() => { detail.open(item.id); }}
+                />
+              )} />
+          )}
         </div>
-      ) : own.length > 0 ? (
+      ) : (batchOpen ? batchModels : own).length > 0 ? (
         <p className="text-[12px] leading-4 text-ink-faint" data-provider-models-no-match>
           {t('select.noMatches', { query: query.trim() })}
         </p>
       ) : (
-        <p className="text-[12px] leading-4 text-ink-faint" data-provider-models-empty>{t('st.providerModels.empty')}</p>
+        <p className="text-[12px] leading-4 text-ink-faint" data-provider-models-empty>
+          {t(batchOpen ? 'st.modelBatch.empty' : 'st.providerModels.empty')}
+        </p>
       )}
+      {batchOpen ? <ModelBatchEditPanel models={selected} saving={batchSaving} onSubmit={saveBatch} /> : null}
       <SavedTick show={tick} />
       <FeedbackLine feedback={feedback} />
     </div>
@@ -384,9 +501,7 @@ export function ModelDetailSplit({ list, models, providers, ready, providerLabel
   );
   const editableModels = useMemo(
     () => models.filter(
-      (model) => model.protocol_source !== 'plugin'
-        && model.effective_protocol !== 'plugin'
-        && !pluginProviderIds.has(model.provider_id),
+      (model) => isEditableCatalogModel(model) && !pluginProviderIds.has(model.provider_id),
     ),
     [models, pluginProviderIds],
   );
