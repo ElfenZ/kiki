@@ -214,6 +214,11 @@ function errorReason(error: ApiError): string | undefined {
   return typeof reason === 'string' && reason !== '' ? reason : undefined;
 }
 
+function errorFlag(error: ApiError, key: 'cleanup' | 'goal_paused'): boolean {
+  if (typeof error.details !== 'object' || error.details === null) return false;
+  return (error.details as Record<string, unknown>)[key] === true;
+}
+
 /** Maps wire error codes to dictionary keys; null when there is no local copy. */
 export function sessionActionErrorKey(error: unknown): I18nKey | null {
   if (error instanceof ApiError) {
@@ -226,10 +231,10 @@ export function sessionActionErrorKey(error: unknown): I18nKey | null {
       case API_CODES.COMPACTION_UNABLE:
         return 'error.nothingToCompact';
       case API_CODES.SESSION_BUSY:
-        if (typeof error.details === 'object' && error.details !== null && error.details.goal_paused === true) {
+        if (errorFlag(error, 'goal_paused')) {
           return 'error.rewriteCleanupGoalPaused';
         }
-        if (typeof error.details === 'object' && error.details !== null && 'cleanup' in error.details && error.details.cleanup === true) {
+        if (errorFlag(error, 'cleanup')) {
           return 'error.rewriteCleanup';
         }
         if (reason === 'pending_interaction') return 'error.sessionBusyInteraction';

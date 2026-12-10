@@ -68,6 +68,7 @@ export type KikiElectronShortcutResult =
   | { readonly ok: false; readonly code: string; readonly message: string };
 
 export interface KikiElectronBridge {
+  readonly platform?: string;
   discoverConnection(): Promise<KikiElectronDiscoverResult>;
   cancelStartup(): Promise<void>;
   onBackendStage(cb: (payload: unknown) => void): () => void;
@@ -92,6 +93,7 @@ export interface KikiElectronBridge {
     showMainWindow(): Promise<void>;
     isVisibleAndFocused(): Promise<boolean>;
     onFocus(cb: () => void): () => void;
+    onFullScreenChanged?(cb: (fullScreen: boolean) => void): () => void;
     setTheme(theme: ResolvedTheme | 'system'): Promise<void>;
     setZoom(factor: number): Promise<boolean>;
     getWindowMode(): Promise<DesktopWindowMode | null>;

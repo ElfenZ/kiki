@@ -10,6 +10,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router-dom';
 
 import { HostProvider, isDesktopHost } from './host';
 import { resolveHostAdapter } from './host/resolveHost';
+import { installWindowChrome } from './host/windowChrome';
 import { installAppShellCredentialListener } from './lib/appShell';
 import { installDocumentVisibilityMotionGuard } from './lib/motion';
 import { installInputModality } from './lib/inputModality';
@@ -28,6 +29,7 @@ import { shouldUseMobileShell } from './mobile/mobileShellRoute';
 import './index.css';
 import './styles/motion.css';
 import './styles/new-session.css';
+import './styles/window-chrome.css';
 
 /**
  * Resolve the active space first: in desktop switch mode every space shares one
@@ -72,6 +74,7 @@ async function redeemWebAccessLink(): Promise<void> {
 
 async function start(): Promise<void> {
   installInputModality();
+  installWindowChrome();
   // Start `/api/meta`, `/api/sessions/:id`, and the klient WS session-view
   // bootstrap immediately in parallel with JS bundle loading on deep links.
   prefetchDeepLinkMeta();

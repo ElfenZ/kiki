@@ -36,6 +36,7 @@ const { selectFilesNative, selectFilePathNative, readClipboardFiles, connectionS
   preparePrompt: vi.fn(async (content: string, _conversationId?: string) => content),
 }));
 const listModels = vi.fn();
+const listProviders = vi.fn();
 const listSessionSkills = vi.fn();
 const listWorkspaceSkills = vi.fn();
 const listDraftSkills = vi.fn();
@@ -149,6 +150,7 @@ vi.mock('../state/connection', () => ({
     config: { url: connectionScope.url },
     client: {
       listModels,
+      listProviders,
       listSessionSkills,
       listWorkspaceSkills,
       listDraftSkills,
@@ -199,6 +201,7 @@ beforeEach(() => {
   clearToasts();
   // Keep the existing Enter-path coverage explicit; the default is covered below.
   writeSettings({ sendShortcut: 'enter' });
+  listProviders.mockReset().mockResolvedValue({ items: [] });
   listModels.mockReset().mockResolvedValue({
     items: [{ id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', max_context_size: 128000 }],
   });
@@ -933,6 +936,26 @@ describe('Composer execution control', () => {
     expect(label?.textContent).toContain('kiki-pro');
     expect(label?.className).toContain('@max-[16rem]/toolbar:sr-only');
     expect(trigger.title).not.toBe('');
+  });
+
+  it('only retains the current hidden model in the execution picker', async () => {
+    listProviders.mockResolvedValue({ items: [{ id: 'fixture', enabled: false }] });
+    listModels.mockResolvedValue({ items: [
+      { id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', max_context_size: 128000 },
+      { id: 'fixture/other', provider_id: 'fixture', remote_id: 'other', max_context_size: 128000 },
+      { id: 'other/hidden', provider_id: 'other', remote_id: 'hidden', max_context_size: 128000, enabled: false },
+    ] });
+    const onChangeModel = vi.fn();
+    const { container } = await renderComposer({ ...PROFILE_SELECT_PROPS, model: 'fixture/kiki-pro', onChangeModel });
+    await click(await waitForTrigger(container));
+    await settle();
+    const current = container.querySelector('[data-execution-model="fixture/kiki-pro"]');
+    expect(current?.getAttribute('aria-disabled')).toBe('true');
+    expect(current?.textContent).toContain('Disabled');
+    expect(container.querySelector('[data-execution-model="fixture/other"]')).toBeNull();
+    expect(container.querySelector('[data-execution-model="other/hidden"]')).toBeNull();
+    expect(container.querySelector('a[href="/settings/ai?tab=providers"]')).not.toBeNull();
+    expect(onChangeModel).not.toHaveBeenCalled();
   });
 
   it('names the native engine as the product and lists only enabled main profiles', async () => {

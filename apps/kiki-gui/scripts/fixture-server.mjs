@@ -1629,7 +1629,7 @@ class FixtureServer {
             return this.envelope(res, [{ id: 'fixture', type: 'openai', configured: true }]);
           }
           if (methodName === 'listPlugins') return this.envelope(res, { plugins: [] });
-          if (methodName === 'listMethods') return this.envelope(res, { methods: [] });
+          if (methodName === 'listMethods') return this.envelope(res, []);
           if (methodName === 'listMcpSessionCapabilities') return this.envelope(res, { servers: [] });
           if (methodName === 'read') return this.envelope(res, { context: 'live', owner: { agent_id: 'main' }, available: false, targets: [] });
           return this.envelope(res, { items: [] });
@@ -1648,7 +1648,7 @@ class FixtureServer {
                     : methodName === 'listPlugins'
                       ? { plugins: [] }
                       : methodName === 'listMethods'
-                        ? { methods: [] }
+                        ? []
                         : methodName === 'listMcpSessionCapabilities'
                           ? { servers: [] }
                           : methodName === 'read'

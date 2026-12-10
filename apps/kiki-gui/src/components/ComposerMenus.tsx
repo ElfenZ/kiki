@@ -714,6 +714,8 @@ export function ExternalModelChoice({ choice, engineLabel, executorResponse, exe
 
 export function ModelChip({
   modelOptions,
+  allModelsDisabled = false,
+  modelAvailabilityUnknown = false,
   hasCatalog,
   model,
   resolvedModelKey,
@@ -731,6 +733,8 @@ export function ModelChip({
   domainNote,
 }: {
   readonly domainNote?: string;
+  readonly allModelsDisabled?: boolean;
+  readonly modelAvailabilityUnknown?: boolean;
   readonly modelOptions: readonly SearchableSelectOption[];
   readonly engineLabel?: string;
   readonly executorLabel?: string;
@@ -777,12 +781,12 @@ export function ModelChip({
     <ModelPicker
       id="composer-model-select"
       rootClassName="relative flex min-w-0 max-w-full"
-      options={hasCatalog ? modelOptions : []}
+      options={hasCatalog ? (allModelsDisabled && model !== undefined ? modelOptions.filter((option) => option.value !== '') : modelOptions) : []}
       groupSidebar={executorLabel === undefined && hasCatalog}
       recentValues={executorLabel === undefined ? memory.recent.slice(0, memory.limit) : undefined}
       recentLabel={t('modelPicker.recent')}
       allowCustomValue={false}
-      hideFilter={!hasCatalog}
+      hideFilter={!hasCatalog || allModelsDisabled}
       value={hasCatalog ? (resolvedModelKey ?? model ?? '') : (effectiveModel ?? '')}
       onChange={() => {}}
       onCommit={async (next) => {
@@ -840,7 +844,7 @@ export function ModelChip({
           <span className="min-w-0 flex-1 truncate text-[12px] font-normal text-ink-faint">
             {[executorLabel, t(`composer.modelProvenance.${modelSource}`)].filter(Boolean).join(' · ')}
           </span>
-          {executorLabel === undefined && model !== undefined && hasCatalog && !disabled ? (
+          {executorLabel === undefined && model !== undefined && hasCatalog && !disabled && !allModelsDisabled && !modelOptions[0]?.disabled ? (
             <button
               type="button"
               data-model-reset
@@ -899,14 +903,21 @@ export function ModelChip({
           </div>
       ) : undefined}
       panelFooter={executorLabel === undefined ? (
-        <button
-          type="button"
-          data-model-configure
-          onClick={() => { void navigate('/settings/ai?tab=providers#st-card-providers-add'); }}
-          className="w-full border-t border-hairline px-3 py-2 text-left text-[12px] font-normal text-ink-soft hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none"
-        >
-          {t('composer.configureModels')}
-        </button>
+        <>
+          {modelAvailabilityUnknown || allModelsDisabled ? (
+            <p className="px-3 py-2 text-[12px] text-ink-faint">
+              {t(modelAvailabilityUnknown ? 'composer.modelAvailabilityUnknown' : 'composer.noEnabledModels')}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            data-model-configure
+            onClick={() => { void navigate(allModelsDisabled ? '/settings/ai?tab=providers' : '/settings/ai?tab=providers#st-card-providers-add'); }}
+            className="w-full border-t border-hairline px-3 py-2 text-left text-[12px] font-normal text-ink-soft hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none"
+          >
+            {t(allModelsDisabled ? 'composer.enableModels' : 'composer.configureModels')}
+          </button>
+        </>
       ) : undefined}
     />
     </ComposerPanelOrigin>
