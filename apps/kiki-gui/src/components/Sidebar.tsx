@@ -1629,8 +1629,7 @@ export function Sidebar({
   const [searchInput, setSearchInput] = useState('');
   const [searchIncludesArchived, setSearchIncludesArchived] = useState(readSearchIncludesArchived);
   useEffect(() => onDidChangeSpaceStorage(() => { setSearchIncludesArchived(readSearchIncludesArchived()); }), []);
-  const toggleSearchArchive = () => {
-    const next = !searchIncludesArchived;
+  const setSearchArchive = (next: boolean) => {
     setSearchIncludesArchived(next);
     try { spaceStorage.setItem(SEARCH_ARCHIVE_KEY, String(next)); } catch { /* Keep the choice for this visit. */ }
   };
@@ -2728,8 +2727,8 @@ export function Sidebar({
           const own = result.outcomes?.find((outcome) => outcome.id === item.id);
           if (own?.ok === true || (own === undefined && result.archived)) confirmed.add(item.id);
           else failures.push(own?.ok === false ? own.message : t('sidebar.archiveUnconfirmed'));
-        } catch (cause) {
-          failures.push(sessionActionErrorText(locale, cause));
+        } catch (error) {
+          failures.push(sessionActionErrorText(locale, error));
         }
       }
       if (confirmed.size > 0) markSessionsArchived(confirmed);
@@ -4236,56 +4235,58 @@ export function Sidebar({
           ) : null}
         </div>
         {searchOpen ? (
-          <div data-sidebar-search-controls className="relative">
-            <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-ink-faint">
-              <Icon name="search" size={14} />
-            </span>
-            <input
-              ref={searchRef}
-              type="text"
-              value={searchInput}
-              data-search-box
-              role="combobox"
-              aria-expanded={search.active}
-              aria-controls="sidebar-search-results"
-              aria-activedescendant={activeKey === undefined ? undefined : `sidebar-result-${activeKey}`}
-              onChange={(event) => { setSearchInput(event.target.value); }}
-              onKeyDown={(event) => {
-                if (isImeKeyEvent(event)) return;
-                onSearchKeyDown(event);
-              }}
-              placeholder={t('sidebar.searchPlaceholder')}
-              title={t('sidebar.searchHint')}
-              aria-label={t('sidebar.searchAria')}
-              className="h-8 w-full rounded-lg border border-transparent bg-transparent pr-14 pl-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-faint hover:bg-ink/[0.04] focus:border-hairline-strong focus:bg-paper focus-visible:outline-none pointer-coarse:h-11 pointer-coarse:pr-24 device-coarse:text-[16px]"
-            />
-            <div className="absolute top-1/2 right-1 -translate-y-1/2 flex items-center gap-0.5">
-              <button
-                type="button"
-                data-search-archive-toggle
-                aria-label={t('sidebar.searchIncludeArchived')}
-                title={t('sidebar.searchIncludeArchived')}
-                aria-pressed={searchIncludesArchived}
-                onPointerDown={(event) => {
-                  if (event.pointerType === 'mouse') event.preventDefault();
+          <div data-sidebar-search-controls>
+            <div className="relative">
+              <span className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-ink-faint">
+                <Icon name="search" size={14} />
+              </span>
+              <input
+                ref={searchRef}
+                type="text"
+                value={searchInput}
+                data-search-box
+                role="combobox"
+                aria-expanded={search.active}
+                aria-controls="sidebar-search-results"
+                aria-activedescendant={activeKey === undefined ? undefined : `sidebar-result-${activeKey}`}
+                onChange={(event) => { setSearchInput(event.target.value); }}
+                onKeyDown={(event) => {
+                  if (isImeKeyEvent(event)) return;
+                  onSearchKeyDown(event);
                 }}
-                onClick={toggleSearchArchive}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink aria-pressed:bg-ink/[0.06] aria-pressed:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:h-10 pointer-coarse:w-10"
-              >
-                <Icon name="archive" size={14} />
-              </button>
+                placeholder={t('sidebar.searchPlaceholder')}
+                title={t('sidebar.searchHint')}
+                aria-label={t('sidebar.searchAria')}
+                className="h-8 w-full rounded-lg border border-transparent bg-transparent pr-7 pl-7 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-faint hover:bg-ink/[0.04] focus:border-hairline-strong focus:bg-paper focus-visible:outline-none pointer-coarse:h-11 pointer-coarse:pr-10 device-coarse:text-[16px]"
+              />
               {searchInput === '' ? (
-                <kbd aria-hidden className="pointer-events-none rounded border border-hairline px-1 font-sans text-[11px] leading-4 text-ink-faint pointer-coarse:hidden">/</kbd>
+                <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-hairline px-1 font-sans text-[11px] leading-4 text-ink-faint pointer-coarse:hidden">/</kbd>
               ) : (
                 <button
                   type="button"
                   aria-label={t('sidebar.clearSearch')}
                   onClick={() => { setSearchInput(''); searchRef.current?.focus(); }}
-                  className="flex h-6 w-6 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hairline hover:text-ink pointer-coarse:h-11 pointer-coarse:w-11"
+                  className="absolute top-1/2 right-0.5 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-ink-faint transition-colors hover:bg-hairline hover:text-ink pointer-coarse:h-11 pointer-coarse:w-11"
                 >
                   <Icon name="close" size={12} />
                 </button>
               )}
+            </div>
+            {/* Archive scope is a search range, not a list filter: the two
+                segments only decide whether archived conversations can match. */}
+            <div data-search-archive-scope role="group" aria-label={t('sidebar.searchArchiveScope')}
+              className="mt-1 grid grid-cols-2 gap-0.5 rounded-lg bg-ink/[0.04] p-0.5">
+              {([
+                [false, 'sidebar.searchArchive.hide'],
+                [true, 'sidebar.searchArchive.include'],
+              ] as const).map(([includesArchived, label]) => (
+                <button key={String(includesArchived)} type="button" data-search-archived={includesArchived ? 'include' : 'hide'}
+                  aria-pressed={searchIncludesArchived === includesArchived}
+                  onClick={() => { setSearchArchive(includesArchived); }}
+                  className="min-h-7 rounded-md px-0.5 text-[11.5px] leading-tight text-ink-soft hover:text-ink aria-pressed:bg-paper aria-pressed:font-medium aria-pressed:text-selected-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink pointer-coarse:min-h-10">
+                  {t(label)}
+                </button>
+              ))}
             </div>
           </div>
         ) : null}

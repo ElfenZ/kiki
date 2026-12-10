@@ -630,8 +630,9 @@ describe('Sidebar search interaction', () => {
     const { container, root } = await mount({ sessions: [recent], onFiltersChange });
     await typeQuery(container, 'needle');
     await waitForText(container, 'Current content');
-    const toggle = container.querySelector<HTMLButtonElement>('[data-search-archive-toggle]')!;
+    const toggle = container.querySelector<HTMLButtonElement>('[data-search-archived="include"]')!;
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[data-search-archived="hide"]')?.getAttribute('aria-pressed')).toBe('true');
     expect(container.querySelector('[data-search-result="s:older"]')).toBeNull();
     expect(container.textContent).not.toContain('Archived content');
     await act(async () => { toggle.focus(); toggle.click(); });
@@ -642,7 +643,7 @@ describe('Sidebar search interaction', () => {
     await act(async () => { root.unmount(); });
     const next = await mount({ sessions: [recent] });
     await typeQuery(next.container, 'needle');
-    expect(next.container.querySelector('[data-search-archive-toggle]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(next.container.querySelector('[data-search-archived="include"]')?.getAttribute('aria-pressed')).toBe('true');
   });
 
   it('walks the archive catalogue once per filtered workspace instead of sending an array', async () => {
@@ -667,7 +668,7 @@ describe('Sidebar search interaction', () => {
     expect(asked.map((query) => query?.workspace_id).toSorted()).toEqual(['ws_a', 'ws_b']);
     for (const query of asked) expect(Array.isArray(query?.workspace_id)).toBe(false);
 
-    const toggle = container.querySelector<HTMLButtonElement>('[data-search-archive-toggle]')!;
+    const toggle = container.querySelector<HTMLButtonElement>('[data-search-archived="include"]')!;
     await act(async () => { toggle.click(); });
     await waitForText(container, 'Needle archived alpha');
     await waitForText(container, 'Needle archived beta');
