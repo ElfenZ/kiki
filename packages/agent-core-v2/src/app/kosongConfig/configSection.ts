@@ -127,6 +127,7 @@ type _AssertProviderDecisionConfig = AssertExact<Equal<z.infer<typeof ProviderDe
 const ProviderConfigObjectSchema = z.object({
   modelSource: ModelSourceSchema.optional(),
   enabled: z.boolean().optional(),
+  pickerEnabled: z.boolean().optional(),
   trustTier: ProviderTrustTierSchema.optional(),
 
   baseUrl: z.string().optional(),
@@ -438,6 +439,7 @@ export const CognitionConfigSchema = CognitionContentSchema.extend({
 });
 
 export const ModelRecordSchema = ModelBaseSchema.extend({
+  pickerEnabled: z.boolean().optional(),
   pricingModel: z.string().trim().min(1).optional(),
   serviceTier: z.enum(['auto', 'default', 'flex', 'priority']).optional(),
   overrides: ModelOverrideSchema.optional(),

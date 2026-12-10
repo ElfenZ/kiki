@@ -70,6 +70,7 @@ export interface CognitionConfig extends CognitionContent {
 }
 
 export interface ModelRecord extends ModelParameterDefaults {
+  pickerEnabled?: boolean;
   providerId?: string;
 
   baseUrl?: string;

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import type { ModelCatalogItem, ProviderCatalogItem } from '@kiki/protocol';
 import type { OAuthMethodStatus } from '@kiki/klient';
 import type { I18nKey } from '@kiki/session-core/i18n';
@@ -64,6 +65,8 @@ interface CachedCatalogOptionsEntry {
   readonly t: Translate;
   readonly groupLabel: (providerId: string) => string;
   readonly currentId: string | undefined;
+  readonly disabledProviders: ReadonlySet<string> | undefined;
+  readonly availabilityUnknown: boolean;
   readonly options: readonly SearchableSelectOption[];
 }
 
@@ -79,40 +82,48 @@ export function buildCatalogModelOptions(
   {
     groupLabel = identityGroupLabel,
     currentId,
+    disabledProviders,
+    availabilityUnknown = false,
   }: {
     /** Provider display label for group headers; defaults to the provider id. */
     readonly groupLabel?: (providerId: string) => string;
     /** Marks the row the session is already using. */
     readonly currentId?: string;
+    readonly disabledProviders?: ReadonlySet<string>;
+    readonly availabilityUnknown?: boolean;
   } = {},
 ): SearchableSelectOption[] {
   const bucket = catalogOptionsCache.get(models);
   const hit = bucket?.find(
-    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId,
+    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId && entry.disabledProviders === disabledProviders && entry.availabilityUnknown === availabilityUnknown,
   );
   if (hit !== undefined) {
     return [...hit.options];
   }
 
-  const built = models.map((item) => {
+  const built = models.flatMap((item): SearchableSelectOption[] => {
+    const hidden = disabledProviders !== undefined && !isModelPickerEnabled(item, disabledProviders);
+    if ((hidden || availabilityUnknown) && item.id !== currentId) return [];
     const label = item.display_name ?? item.id;
-    return {
+    return [{
       value: item.id,
+      disabled: hidden || availabilityUnknown || undefined,
       label,
       hint: modelIdHint(item, label),
-      group: groupLabel(item.provider_id),
+      group: hidden || availabilityUnknown ? undefined : groupLabel(item.provider_id),
       badges: [
         ...(item.id === currentId ? [{ label: t('composer.modelCurrentBadge'), accent: true }] : []),
+        ...(hidden ? [{ label: t('composer.modelDisabled'), tone: 'caution' as const }] : []),
         ...modelFactBadges(item, t),
       ],
       keywords: `${item.id} ${item.remote_id} ${item.provider_id}`,
       title: modelTooltip(item),
-    };
+    }];
   });
 
   if (models.length > 0) {
     const nextBucket = bucket === undefined ? [] : bucket.slice(-3);
-    nextBucket.push({ t, groupLabel, currentId, options: built });
+    nextBucket.push({ t, groupLabel, currentId, disabledProviders, availabilityUnknown, options: built });
     catalogOptionsCache.set(models, nextBucket);
   }
   return [...built];
@@ -155,7 +166,7 @@ function resolveProviderGroupLabel(
  * label, else the vendor its base URL points at, else the id. A vendor label
  * two providers would share falls back to the ids so groups stay distinct.
  */
-export function useProviderGroupLabel(): (providerId: string) => string {
+export function useModelPickerProviders() {
   const { client } = useConnection();
   const embedMode = useEmbedMode();
   const embedRetry = embedMode === null
@@ -175,5 +186,22 @@ export function useProviderGroupLabel(): (providerId: string) => string {
     enabled: typeof client.listOAuthMethods === 'function',
     ...embedRetry,
   });
-  return resolveProviderGroupLabel(providersQuery.data?.items, methodsQuery.data);
+  const providers = providersQuery.data?.items;
+  return {
+    groupLabel: resolveProviderGroupLabel(providers, methodsQuery.data),
+    disabledProviders: useMemo(() => disabledModelPickerProviders(providers), [providers]),
+    availabilityUnknown: providers === undefined && providersQuery.isError,
+  };
+}
+
+export function useProviderGroupLabel(): (providerId: string) => string {
+  return useModelPickerProviders().groupLabel;
+}
+
+export function disabledModelPickerProviders(providers?: readonly ProviderCatalogItem[]): ReadonlySet<string> {
+  return new Set(providers?.filter((provider) => provider.enabled === false).map((provider) => provider.id));
+}
+
+export function isModelPickerEnabled(model: ModelCatalogItem, disabledProviders: ReadonlySet<string>): boolean {
+  return model.enabled !== false && !disabledProviders.has(model.provider_id);
 }

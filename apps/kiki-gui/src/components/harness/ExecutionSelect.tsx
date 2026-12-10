@@ -92,6 +92,8 @@ export interface ExecutionSelectProps {
   readonly nativeLabel: string;
   readonly models?: readonly ModelCatalogItem[];
   readonly modelOptions?: readonly SearchableSelectOption[];
+  readonly allModelsDisabled?: boolean;
+  readonly modelAvailabilityUnknown?: boolean;
   readonly currentModel?: string;
   readonly effectiveModel?: string;
   readonly defaultModel?: string;
@@ -127,7 +129,9 @@ export function ExecutionSelect({
   profiles: _profiles,
   nativeLabel,
   models = [],
-  modelOptions = [],
+  modelOptions,
+  allModelsDisabled = false,
+  modelAvailabilityUnknown = false,
   currentModel,
   effectiveModel,
   defaultModel,
@@ -397,10 +401,15 @@ export function ExecutionSelect({
       : (typeof choice.overrides?.model === 'string' ? choice.overrides.model : '');
 
   const pickerOptions = useMemo<readonly SearchableSelectOption[]>(() => {
+    const optionByValue = new Map(modelOptions?.map((option) => [option.value, option]));
+    const inheritOption = optionByValue.get('');
+    const defaultOption = resolvedDefaultModel === undefined ? inheritOption : optionByValue.get(resolvedDefaultModel.id);
+    const defaultHidden = isNative && resolvedDefaultModel !== undefined && modelOptions !== undefined && defaultOption === undefined;
     const defaultRow: SearchableSelectOption = {
       value: '',
       label: t('composer.execution.defaultModelOption'),
-      disabled: isNative ? modelOptions.find((option) => option.value === '')?.disabled : undefined,
+      disabled: isNative ? (defaultHidden || allModelsDisabled || modelAvailabilityUnknown || defaultOption?.disabled) : undefined,
+      badges: isNative ? defaultOption?.badges?.filter((badge) => badge.label === t('composer.modelDisabled')) : undefined,
       hint: isNative ? resolvedDefaultModel?.id ?? defaultModel : undefined,
       dataAttrs: {
         'data-menu-row': '',
@@ -410,19 +419,19 @@ export function ExecutionSelect({
     };
     if (showSetupNotice) return [defaultRow];
     if (isNative) {
-      const optionByValue = new Map<string, SearchableSelectOption>();
-      for (const option of modelOptions ?? []) optionByValue.set(option.value, option);
-      const nativeRows = (models ?? []).map((m): SearchableSelectOption => {
+      const nativeRows = models.flatMap((m): SearchableSelectOption[] => {
         const opt = optionByValue.get(m.id);
+        if (modelOptions !== undefined && opt === undefined) return [];
+
         const modelLabel = m.display_name ?? m.id;
         const showDistinctId = Boolean(m.display_name && m.display_name !== m.id);
         const optText = opt?.description ?? opt?.hint;
         const showOptText = Boolean(optText && optText !== m.id && optText !== m.display_name);
-        return {
+        return [{
           value: m.id,
           label: modelLabel,
           disabled: opt?.disabled,
-          group: m.provider_id ? providerGroupLabel(m.provider_id) : undefined,
+          group: opt === undefined ? (m.provider_id ? providerGroupLabel(m.provider_id) : undefined) : opt.group,
           hint: showDistinctId ? m.id : (showOptText ? optText : undefined),
           description: showDistinctId && showOptText ? optText : undefined,
           badges: opt?.badges,
@@ -432,9 +441,9 @@ export function ExecutionSelect({
             'data-menu-row': '',
             'data-execution-model': m.id,
           },
-        };
+        }];
       });
-      return [defaultRow, ...nativeRows];
+      return allModelsDisabled && pickerValue !== '' ? nativeRows : [defaultRow, ...nativeRows];
     }
     const externalRows: SearchableSelectOption[] = executorReportedModels.map((val) => ({
       value: val,
@@ -464,6 +473,8 @@ export function ExecutionSelect({
     return [defaultRow, ...externalRows];
   }, [
     t,
+    allModelsDisabled,
+    pickerValue,
     showSetupNotice,
     isNative,
     defaultModel,
@@ -537,10 +548,22 @@ export function ExecutionSelect({
 
   const panelFooter = (
     showSetupNotice
+    || (isNative && (allModelsDisabled || modelAvailabilityUnknown))
     || externalConnections.length > 0
     || isNative
   ) ? (
     <>
+      {isNative && modelAvailabilityUnknown ? (
+        <p className="px-3 py-2 text-[12px] text-ink-faint">{t('composer.modelAvailabilityUnknown')}</p>
+      ) : null}
+      {isNative && allModelsDisabled ? (
+        <div className="space-y-1 border-t border-hairline p-3 text-[12px]">
+          <p className="text-ink-faint">{t('composer.noEnabledModels')}</p>
+          <Link to="/settings/ai?tab=providers" onClick={requestClose} className="font-medium text-ink underline">
+            {t('composer.enableModels')}
+          </Link>
+        </div>
+      ) : null}
       {showSetupNotice ? (
         <div data-execution-restore={choice.executor} className="space-y-2 border-t border-hairline p-3">
           <p className="text-[12px] leading-snug text-ink-faint">
@@ -662,7 +685,7 @@ export function ExecutionSelect({
         disabled={disabled}
         allowCustomValue={!isNative && !showSetupNotice}
         customValueLabel={(custom) => t('composer.model.useCustomId', { id: custom })}
-        hideFilter={showSetupNotice}
+        hideFilter={showSetupNotice || (isNative && allModelsDisabled)}
         hideChevron
         density="compact"
         placement="above"

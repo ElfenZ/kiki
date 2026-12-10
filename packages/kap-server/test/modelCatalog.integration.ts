@@ -387,6 +387,99 @@ describe('server-v2 /api model/provider catalog', () => {
     expect((await getJson<Record<string, unknown>>('/api/models/k2')).body.data['request_identity']).toEqual(modelIdentity);
   });
 
+  it('round-trips picker availability without removing the model from runtime resolution', async () => {
+    await boot(CATALOG_TOML);
+    const patch = async (path: string, enabled: boolean | null) => {
+      const response = await fetch(`${base}${path}`, {
+        method: 'PATCH',
+        headers: authHeaders(server!, { 'content-type': 'application/json' }),
+        body: JSON.stringify({ enabled }),
+      } as never);
+      const body = await response.json() as Envelope<unknown>;
+      expect(body.code).toBe(0);
+      return body.data;
+    };
+    const model = '/api/models/k2';
+    const provider = '/api/providers/kimi';
+    expect((await getJson(provider)).body.data).toMatchObject({ enabled: true });
+    expect(await patch(model, false)).toMatchObject({ enabled: false });
+    expect(await patch(provider, false)).toMatchObject({ provider: { enabled: false } });
+    const persisted = await readFile(join(home!, 'config.toml'), 'utf8');
+    expect(persisted.match(/^picker_enabled = false$/gm)).toHaveLength(2);
+    await server!.close();
+    server = undefined;
+    await boot();
+    const coldModel = (await getJson(model)).body;
+    expect(coldModel).toMatchObject({ code: 0, data: { enabled: false } });
+    expect((await getJson<{ items: unknown[] }>('/api/models')).body.data.items).toContainEqual(expect.objectContaining({ id: 'k2', enabled: false }));
+    expect((await getJson<{ items: unknown[] }>('/api/providers')).body.data.items).toContainEqual(expect.objectContaining({ id: 'kimi', enabled: false }));
+    expect(server!.core.accessor.get(IModelCatalog).get('k2')).toMatchObject({ id: 'k2' });
+    expect(await patch(model, true)).toMatchObject({ enabled: true });
+    expect(await patch(provider, true)).toMatchObject({ provider: { enabled: true } });
+    expect(await patch(model, null)).not.toHaveProperty('enabled');
+    expect((await getJson(model)).body.data).not.toHaveProperty('enabled');
+    const created = await postJson('/api/providers', { id: 'new-backup', type: 'openai', enabled: false });
+    expect(created.body.code).toBe(0);
+    expect(created.body.data).toMatchObject({ enabled: false });
+    expect((await getJson('/api/providers/new-backup')).body.data).toMatchObject({ enabled: false });
+    expect(await patch('/api/providers/new-backup', null)).toMatchObject({ provider: { enabled: true } });
+    expect((await getJson('/api/providers/new-backup')).body.data).toMatchObject({ enabled: true });
+  }, 60_000);
+
+  it('writes sparse provider picker overrides and exposes the inherited value again after clearing and restarting', async () => {
+    const baseHome = await mkdtemp(join(tmpdir(), 'kiki-picker-base-'));
+    const baseConfig = `${CATALOG_TOML}
+[providers.inherited]
+type = "openai"
+picker_enabled = false
+`;
+    const homeConfig = `[providers.inherited]
+base_url = "https://override.example.test/v1"
+`;
+    try {
+      await writeFile(join(baseHome, 'config.toml'), baseConfig);
+      await writeFile(join(home!, 'home.toml'), `schema = 1
+id = "h-picker-test"
+name = "Picker Test"
+base = ${JSON.stringify(baseHome)}
+`);
+      await boot(homeConfig);
+      const check = async (id: string, enabled: boolean) => {
+        const get = (await getJson(`/api/providers/${id}`)).body;
+        expect(get).toMatchObject({ code: 0, data: { id, enabled } });
+        const list = (await getJson<{ items: unknown[] }>('/api/providers')).body;
+        expect(list.data.items).toContainEqual(expect.objectContaining({ id, enabled }));
+        return get.data as { revision: string };
+      };
+      const patch = async (id: string, enabled: boolean | null, base_revision: string, expected: boolean) => {
+        const response = await fetch(`${base}/api/providers/${id}`, {
+          method: 'PATCH', headers: authHeaders(server!, { 'content-type': 'application/json' }),
+          body: JSON.stringify({ enabled, base_revision }),
+        } as never);
+        expect(await response.json()).toMatchObject({ code: 0, data: { provider: { id, enabled: expected } } });
+      };
+      const baseOnly = await check('openai', true);
+      const overridden = await check('inherited', false);
+      await patch('openai', false, baseOnly.revision, false);
+      await patch('inherited', true, overridden.revision, true);
+      const off = await check('openai', false);
+      const on = await check('inherited', true);
+      expect(await readFile(join(home!, 'config.toml'), 'utf8')).not.toContain('type =');
+      await patch('openai', null, off.revision, true);
+      await patch('inherited', null, on.revision, false);
+      await server!.close();
+      server = undefined;
+      await boot();
+      await check('openai', true);
+      await check('inherited', false);
+      expect(await readFile(join(baseHome, 'config.toml'), 'utf8')).toBe(baseConfig);
+    } finally {
+      await server?.close();
+      server = undefined;
+      await rm(baseHome, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it('lists configured models as selectable aliases', async () => {
     await boot(CATALOG_TOML);
     const { status, body } = await getJson<{ items: unknown[] }>('/api/models');
@@ -493,6 +586,7 @@ describe('server-v2 /api model/provider catalog', () => {
       {
         id: 'kimi',
         type: 'kimi',
+        enabled: true,
         service: 'chat',
         effective_base_url: 'https://api.example.test/v1',
         base_url: 'https://api.example.test/v1',
@@ -505,6 +599,7 @@ describe('server-v2 /api model/provider catalog', () => {
       {
         id: 'openai',
         type: 'openai',
+        enabled: true,
         service: 'chat',
         has_api_key: false,
         status: 'unconfigured',

@@ -72,7 +72,7 @@ const ENGINE_ERROR_CODES: Readonly<Record<string, number>> = {
   [ErrorCodes.REQUEST_INVALID]: ErrorCode.VALIDATION_FAILED,
 };
 
-function sanitizeNativeModel(item: ModelCatalogItem): SessionModelEntry {
+function sanitizeNativeModel(item: ModelCatalogItem, enabled?: false): SessionModelEntry {
   const capabilities = [...(item.effective_capabilities ?? item.capabilities ?? [])];
   const thinkingEfforts = item.support_efforts === undefined
     ? []
@@ -84,6 +84,7 @@ function sanitizeNativeModel(item: ModelCatalogItem): SessionModelEntry {
   return {
     id: item.id,
     name: item.display_name ?? item.remote_id ?? item.id,
+    enabled,
     ...(item.provider_id ? { provider_id: item.provider_id } : {}),
     capabilities,
     supports_thinking: supportsThinking,
@@ -395,8 +396,11 @@ async function resolveSessionModels(
     models = [];
   } else if (executorId === 'native') {
     const modelsSvc = core.accessor.get(IModelService);
-    const allModels = await core.accessor.get(IModelCatalog).listModels();
-    const enabledModels = allModels.filter((item) => item.enabled !== false);
+    const catalog = core.accessor.get(IModelCatalog);
+    const [allModels, providers] = await Promise.all([catalog.listModels(), catalog.listProviders()]);
+    const disabledProviders = new Set(providers.filter((item) => item.enabled === false).map((item) => item.id));
+    const isEnabled = (item: ModelCatalogItem) => item.enabled !== false && !disabledProviders.has(item.provider_id);
+    const enabledModels = allModels.filter(isEnabled);
     let selectable = enabledModels;
     if (profile !== undefined) {
       const projected = projectAgentModelMenu(core, { ...profile, executor: undefined }, 'main', frozenProfile);
@@ -405,10 +409,13 @@ async function resolveSessionModels(
       );
       selectable = enabledModels.filter((item) => allowedIds.has(item.id));
     }
-    models = selectable.map(sanitizeNativeModel);
+    models = selectable.map((item) => sanitizeNativeModel(item));
     if (currentModel !== null) {
       const resolvedCurrentId = modelsSvc.resolveId(currentModel) ?? currentModel;
-      activeProviderId = allModels.find((item) => item.id === resolvedCurrentId)?.provider_id;
+      const current = allModels.find((item) => item.id === resolvedCurrentId)
+        ?? allModels.find((item) => item.id === currentModel);
+      activeProviderId = current?.provider_id;
+      if (current !== undefined && !isEnabled(current)) models.unshift(sanitizeNativeModel(current, false));
     }
   } else {
     const registry = core.accessor.get(IAgentExecutorRegistry);

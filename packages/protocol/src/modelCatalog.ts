@@ -585,6 +585,7 @@ export type ModelEntity = z.infer<typeof modelEntitySchema>;
 export const patchModelRequestSchema = /* @__PURE__ */ z
   .object({
     base_revision: z.string().min(1).optional(),
+    enabled: z.boolean().nullable().optional(),
     remote_id: z.string().min(1).optional(),
     protocol: modelProtocolSchema.nullable().optional(),
     pricing_model: z.string().trim().min(1).nullable().optional(),

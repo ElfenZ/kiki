@@ -260,6 +260,7 @@ export function toProtocolModel(
   if (model.alwaysThinking) effectiveCapabilities.push('always_thinking');
   return {
     id: model.id,
+    enabled: record.pickerEnabled,
     protocol: record.protocol,
     effective_protocol: model.protocol,
     protocol_source: protocolSource,
@@ -299,6 +300,7 @@ export function toProtocolModelFallback(
   const remoteId = effective.name ?? effective.model ?? modelId;
   return {
     id: modelId,
+    enabled: record.pickerEnabled,
     protocol: record.protocol,
     effective_protocol: explained?.protocol,
     protocol_source: explained?.source,
@@ -372,6 +374,7 @@ export function toProtocolProvider(
   const key = providerCredentialFields(providerId, provider);
   return {
     id: providerId,
+    enabled: provider.enabled !== false && provider.pickerEnabled !== false,
     type: provider.type ?? 'openai',
     service: decisionProtocolForProviderType(provider.type) === undefined ? 'chat' : 'decision',
     decision_protocol: decisionProtocolForProviderType(provider.type),

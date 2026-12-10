@@ -835,6 +835,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
 
     const item: ModelCatalogItem = {
       id,
+      enabled: record.pickerEnabled,
       protocol: record.protocol,
       effective_protocol: protocol,
       protocol_source: protocolSource,
@@ -1023,6 +1024,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
     const recipe = rawRecipe === undefined || rawRecipe === '' || rawRecipe === 'off' ? undefined : rawRecipe;
     return {
       id: descriptor.id,
+      enabled: overrideRecord?.pickerEnabled,
       effective_protocol: 'plugin',
       protocol_source: 'plugin',
       endpoint_source: 'none',

@@ -716,6 +716,7 @@ merge_all_available_skills = true
   # images: object
     # accepted_types: "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/heic" | "image/heif" | "image/avif" | "image/tiff" | "image/x-icon"[]
     # convert_unsupported: "off" | "auto" | "png" | "jpeg"
+  # picker_enabled: boolean
   # pricing_model: string
   # overrides: object
     # max_context_size: integer
@@ -949,6 +950,7 @@ enter_approval_timeout_ms = 60000
 # [providers."<name>"]
   # model_source: "static" | "discover" | "oauth-catalog"
   # enabled: boolean
+  # picker_enabled: boolean
   # trust_tier: "trusted_paid" | "shared_lab" | "untrusted_ephemeral"
   # base_url: string
   # decision_endpoint: string
