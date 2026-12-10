@@ -715,6 +715,13 @@ describe('server-v2 session access REST integration', () => {
           thinking_efforts: ['off', 'low', 'high'],
         }),
       ]));
+      const provider = providers.get('fixture-secret-provider')!;
+      await providers.set('fixture-secret-provider', { ...provider, pickerEnabled: false });
+      const disabledProviderModels = await request<typeof preTurnModels.body.data>('GET', `/api/sessions/${sessionId}/models`, token);
+      expect(disabledProviderModels.body.code).toBe(0);
+      expect(disabledProviderModels.body.data.models).toContainEqual(expect.objectContaining({ id: 'stub', enabled: false }));
+      expect(disabledProviderModels.body.data.models.map((item) => item.id)).not.toContain('stub-alt');
+      await providers.set('fixture-secret-provider', provider);
       const serializedModels = JSON.stringify(preTurnModels.body.data);
       expect(serializedModels).not.toContain(secretApiKey);
       expect(serializedModels).not.toContain(privateBaseUrl);

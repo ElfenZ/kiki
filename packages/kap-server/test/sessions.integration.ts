@@ -634,6 +634,23 @@ describe('server-v2 /api/sessions', () => {
     expect(await core.get(ISessionIndex).get(neighbor.id)).toBeDefined();
   });
 
+  it('archives and deletes idle attached conversations with the sidebar opt-in', async () => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const root = await manager.create({ sessionId: 'delete-family-root', workDir: home! });
+    const child = await manager.create({ sessionId: 'delete-family-child', workDir: home! });
+    await child.accessor.get(ISessionMetadata).update({ custom: { created_by_session_id: root.id } });
+    await postJson(`/api/sessions/${root.id}:archive`, { include_attached: false });
+    expect((await core.get(ISessionIndex).get(child.id))?.archived).toBe(false);
+    const deleted = await postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${root.id}:delete-archived`, { archive_attached: true },
+    );
+    expect(deleted.body.code).toBe(0);
+    expect(deleted.body.data.deleted_ids.toSorted()).toEqual([root.id, child.id].toSorted());
+    expect(deleted.body.data.failed).toEqual([]);
+    expect(await core.get(ISessionIndex).get(child.id)).toBeUndefined();
+  });
+
   it('deletes every archived page with partial failure and preserves restored and newly created unarchived sessions', async () => {
     const core = server!.core.accessor;
     const manager = core.get(ISessionManager);
