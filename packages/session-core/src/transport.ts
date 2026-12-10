@@ -253,11 +253,15 @@ export interface EditMessageRequest extends MessageRunOverrides {
   readonly operation_id?: string;
   readonly content: MessageContent[];
   readonly expected_cursor: SessionCursor;
+  /** Stops leftover session work before the rewrite instead of refusing it. */
+  readonly stop_active_work?: boolean;
 }
 
 export interface RegenerateMessageRequest extends MessageRunOverrides {
   readonly operation_id?: string;
   readonly expected_cursor: SessionCursor;
+  /** Stops leftover session work before the rewrite instead of refusing it. */
+  readonly stop_active_work?: boolean;
 }
 
 export interface KikiForkSessionRequest {

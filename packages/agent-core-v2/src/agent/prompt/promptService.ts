@@ -3891,7 +3891,8 @@ export class AgentPromptService implements IAgentPromptService {
         await this.toolPolicy.setSessionDisabledTools(item.deferredDisabledTools);
         controller.signal.throwIfAborted();
       }
-      await this.timePhase(item.id, 'prompt_launch_admission', () => this.historyMutation.runAdmission(item.historyMutationLease, async () => {}));
+      await this.timePhase(item.id, 'prompt_launch_admission', () =>
+        abortable(this.historyMutation.runAdmission(item.historyMutationLease, async () => {}), controller.signal));
       controller.signal.throwIfAborted();
       if (leadSteerAccepted) {
         const followers = await this.compatibleAcceptedSteerBatch(item);

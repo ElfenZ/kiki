@@ -341,6 +341,8 @@ export const commonZh = {
   'error.messageUnsupportedOrigin': '系统或非用户输入消息无法直接编辑。',
   'error.nothingToCompact': '暂无可安全压缩的较早上下文。',
   'error.nothingToUndo': '没有可撤销的内容 — 没有更早的轮次可以回退。',
+  'error.rewriteCleanup': '未能停止会话中的全部工作，消息历史未改动。请等工作结束后再试。',
+  'error.rewriteCleanupGoalPaused': '未能完成重新执行，消息历史未改动；该会话的目标已被暂停，需要时可手动恢复。',
   'error.sessionBusy': '会话正忙 — 请等当前轮次结束后再试。',
   'error.sessionBusyBackground': '后台任务仍在运行 — 请等它们完成后再试。',
   'error.sessionBusyCompaction': '正在压缩上下文 — 请等压缩完成后再试。',

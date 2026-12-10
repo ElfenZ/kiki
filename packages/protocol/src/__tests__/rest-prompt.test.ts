@@ -316,4 +316,20 @@ describe('skill activation & message REST schemas', () => {
       cause: 'socket hang up (code=ECONNRESET)',
     });
   });
+
+  it('treats stop_active_work as an opt-in rewrite intent', () => {
+    const expected_cursor = { seq: 12, epoch: 'ep_test' };
+    expect(
+      editMessageRequestSchema.parse({ content: [{ type: 'text', text: 'replacement' }], expected_cursor }).stop_active_work,
+    ).toBeUndefined();
+    expect(
+      editMessageRequestSchema.parse({
+        content: [{ type: 'text', text: 'replacement' }],
+        expected_cursor,
+        stop_active_work: true,
+      }).stop_active_work,
+    ).toBe(true);
+    expect(regenerateMessageRequestSchema.parse({ expected_cursor }).stop_active_work).toBeUndefined();
+    expect(regenerateMessageRequestSchema.parse({ expected_cursor, stop_active_work: true }).stop_active_work).toBe(true);
+  });
 });

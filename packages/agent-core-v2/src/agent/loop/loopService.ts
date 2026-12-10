@@ -413,17 +413,9 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
     clearTimeout(this.persistenceRecoveryTimer);
     this.persistenceRecoveryTimer = undefined;
     const reason = abortError('Agent loop disposed');
-    for (const job of this.pendingTurns.slice()) this.cancel(job.turn.id, reason);
+    this.cancelPendingRequests(reason);
     this.activeTurnJob?.turn.cancel(reason);
     this.releaseSteerPreemptHolds();
-    for (const request of this.standaloneStepQueue.drain()) {
-      request.abort();
-      this.rejectAssignment(request, reason);
-    }
-    for (const { request } of this.heldAdmissions.splice(0)) {
-      request.abort();
-      this.rejectAssignment(request, reason);
-    }
     this.maybeSettle();
     return super.dispose();
   }
@@ -563,6 +555,25 @@ export class AgentLoopService extends Disposable implements IAgentLoopService {
       });
     }
     this.cancel(turnId);
+  }
+
+  cancelPendingRequests(reason: unknown = userCancellationReason()): void {
+    let changed = false;
+    for (const job of this.pendingTurns.slice()) {
+      if (this.cancelQueuedTurn(job.turn.id, reason)) changed = true;
+    }
+    for (const request of this.standaloneStepQueue.drain()) {
+      request.abort();
+      this.rejectAssignment(request, reason);
+      changed = true;
+    }
+    for (const { request } of this.heldAdmissions.splice(0)) {
+      request.abort();
+      this.rejectAssignment(request, reason);
+      changed = true;
+    }
+    if (changed) this.workChanged.fire();
+    this.maybeSettle();
   }
 
   tryAcquireQuiescence(options?: { readonly pendingSteps?: 'preserve'; readonly boundary?: import('./loop').StepBoundary }): IDisposable | undefined {

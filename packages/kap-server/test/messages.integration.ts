@@ -883,7 +883,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
         expected_cursor: expectedCursor,
       }),
     ]);
-    expect([left.code, right.code].sort((a, b) => a - b)).toEqual([0, 40937]);
+    expect([left.code, right.code].toSorted((a, b) => a - b)).toEqual([0, 40937]);
   });
 
   it('forks at exact user and final-assistant message boundaries', async () => {
@@ -1519,6 +1519,81 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     expect(await queryStore.get('__message_history_spill__', id)).toBeUndefined();
   });
 
+  it('stops leftover background work before a rewrite instead of refusing it', async () => {
+    const id = await createSession();
+    const session = getLiveSessionById(server!.core.accessor, id);
+    if (session === undefined) throw new Error(`session ${id} not found`);
+    const main = await ensureMainAgent(session);
+    await main.accessor.get(IAgentProfileService).bind({ profile: 'agent', model: 'stub', thinking: 'high' });
+
+    const submitted = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
+      content: [{ type: 'text', text: 'Run a background task' }],
+    });
+    expect(submitted.code, JSON.stringify(submitted)).toBe(0);
+    await waitForTerminal(main);
+
+    const reply = (await readActionBlocks(id)).findLast((block) => block.kind === 'assistant');
+    const replyId = reply === undefined ? undefined : assistantMessageIdFromBlock(reply);
+    if (replyId === undefined) throw new Error('missing assistant reply');
+
+    const tasks = main.accessor.get(IAgentTaskService);
+    let taskSettled!: () => void;
+    const taskDone = new Promise<void>((resolve) => { taskSettled = resolve; });
+    const taskId = tasks.registerTask({
+      idPrefix: 'rewrite', kind: 'process', description: 'leftover after an interrupted turn',
+      start: (sink) => {
+        sink.signal.addEventListener('abort', () => {
+          void sink.settle({ status: 'killed' });
+          taskSettled();
+        }, { once: true });
+      },
+      toInfo: (base) => ({ ...base, kind: 'process', command: 'synthetic-no-shell', pid: 0, exitCode: null }),
+    }, { detached: true });
+    await vi.waitFor(() => expect(tasks.list(true).some((task) => task.taskId === taskId)).toBe(true));
+
+    const regeneratePath = `/api/sessions/${id}/messages/${replyId}:regenerate`;
+    const body = { expected_cursor: await cursor(id) };
+    const refused = await postJson<PromptWire>(regeneratePath, body);
+    expect(refused.code, JSON.stringify(refused)).toBe(40901);
+    expect(refused.details).toMatchObject({ reason: 'background_work' });
+
+    const rewritten = await postJson<PromptWire>(regeneratePath, { ...body, expected_cursor: await cursor(id), stop_active_work: true });
+    expect(rewritten.code, JSON.stringify(rewritten)).toBe(0);
+
+    await taskDone;
+    await waitForTerminal(main);
+    expect(tasks.getTask(taskId)?.status).toBe('killed');
+  });
+
+  it('rejects an unwritable rewrite target before stopping live work', async () => {
+    const id = await createSession();
+    const session = getLiveSessionById(server!.core.accessor, id);
+    if (session === undefined) throw new Error(`session ${id} not found`);
+    const main = await ensureMainAgent(session);
+    await main.accessor.get(IAgentProfileService).bind({ profile: 'agent', model: 'stub', thinking: 'high' });
+
+    const submitted = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
+      content: [{ type: 'text', text: 'Keep this turn' }],
+    });
+    expect(submitted.code, JSON.stringify(submitted)).toBe(0);
+    await waitForTerminal(main);
+
+    const tasks = main.accessor.get(IAgentTaskService);
+    const taskId = tasks.registerTask({
+      idPrefix: 'rewrite', kind: 'process', description: 'unrelated live work',
+      start: (sink) => { void sink.settle({ status: 'completed' }); },
+      toInfo: (base) => ({ ...base, kind: 'process', command: 'synthetic-no-shell', pid: 0, exitCode: 0 }),
+    });
+
+    const missing = await postJson<PromptWire>(`/api/sessions/${id}/messages/missing-message:regenerate`, {
+      expected_cursor: await cursor(id), stop_active_work: true,
+    });
+    expect(missing.code, JSON.stringify(missing)).not.toBe(0);
+
+    await vi.waitFor(() => expect(tasks.getTask(taskId)?.status).toBe('completed'));
+    expect(tasks.getTask(taskId)?.stopReason).not.toBe('Message rewrite');
+  });
+
   it('edits a sent image message with its original image after the staged upload is deleted', async () => {
     const id = await createSession();
     const session = getLiveSessionById(server!.core.accessor, id);
@@ -1640,12 +1715,16 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     await boot();
     expect(getLiveSessionById(server!.core.accessor, id)).toBeUndefined();
     const regeneratePath = `/api/sessions/${id}/messages/${replyId}:regenerate`;
-    let regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id) });
+    const regenerateBody = { expected_cursor: await stableCursor(id) };
+    const plainRegenerate = await postJson<PromptWire>(regeneratePath, regenerateBody);
+    if (plainRegenerate.code === 40901) {
+      expect(plainRegenerate.details).toMatchObject({ reason: 'background_work' });
+    }
+    let regenerated = await postJson<PromptWire>(regeneratePath, { ...regenerateBody, stop_active_work: true });
     if (regenerated.code === 40901) {
-      expect(regenerated.details).toMatchObject({ reason: 'background_work' });
       const activity = getLiveSessionById(server!.core.accessor, id)!.accessor.get(ISessionActivityView);
       await vi.waitFor(() => expect(activity.state().busy).toBe(false));
-      regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id) });
+      regenerated = await postJson<PromptWire>(regeneratePath, { ...regenerateBody, stop_active_work: true });
     }
     expect(regenerated.code, JSON.stringify(regenerated)).toBe(0);
     expect(regenerated.data.user_message_id).toBe(userMessageId);

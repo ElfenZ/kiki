@@ -7,15 +7,21 @@ import {
   IAgentBlobService,
   IAgentContextMemoryService,
   IAgentConversationUndoService,
+  IAgentExecutionService,
   IAgentFullCompactionService,
+  IAgentGoalService,
   IAgentLifecycleService,
+  IAgentLoopService,
   IAgentProfileService,
   IAgentPromptService,
+  IAgentTaskService,
   IEventService,
+  ILogService,
   ISessionActivityView,
   ISessionHistoryMutationService,
   ISessionInteractionService,
   ISessionMetadata,
+  MAIN_AGENT_ID,
   applyPromptMetadataUpdate,
   bundledSkillActivations,
   isUndoAnchor,
@@ -23,6 +29,7 @@ import {
   promptRetryFor,
   type PromptRetryReceipt,
   type ContextMessage,
+  type GoalSnapshot,
   type IAgentScopeHandle,
   type ISessionScopeHandle,
   type PromptHandle,
@@ -36,6 +43,8 @@ import { ensurePromptAuthReady } from '../../lib/promptAuth';
 import type { TranscriptService } from '../transcript/transcriptService';
 import type { SessionEventBroadcaster } from '../../transport/ws/v1/sessionEventBroadcaster';
 import { loadMessageHistoryEntries, type MessageHistoryEntry } from './messageHistory';
+
+const SESSION_QUIESCE_TIMEOUT_MS = 15_000;
 
 export interface MessageActionDeps {
   readonly core: Scope;
@@ -89,12 +98,15 @@ async function rewriteMessage(
   const fingerprint = actionFingerprint(action, targetMessageId, body);
   const prompt = agent.accessor.get(IAgentPromptService);
   const lease = await session.accessor.get(ISessionHistoryMutationService).acquire();
+  let pausedGoal: GoalSnapshot | undefined;
   try {
     const receipt = await promptRetryFor(prompt).lookup(id, fingerprint);
     if (receipt !== undefined) return await replayHandle(prompt, id, receipt);
     if (prompt.lookup(id) !== undefined) throw new Error2(ErrorCodes.PROMPT_ID_CONFLICT, 'This operation ID is already in use.');
     await ensurePromptAuthReady(session, agent.accessor, body);
     await assertCursor(deps.broadcaster, session.id, body.expected_cursor);
+    await assertTargetRewritable(deps.core, session.id, action, targetMessageId);
+    if (body.stop_active_work === true) await quiesceSession(session, (paused) => { pausedGoal = paused; });
     assertSessionIdle(session);
     const entries = await loadMessageHistoryEntries(deps.core, session.id);
     const target = requireTarget(entries, session.id, targetMessageId);
@@ -119,17 +131,29 @@ async function rewriteMessage(
       execution, deferredDisabledTools: body.disabled_tools,
       historyMutationLease: lease, alreadyMaterialized: true,
       commitHistoryRewrite: async (record) => {
-        await agent.accessor.get(IAgentConversationUndoService).undo(turns, lease, record);
-        await updateLastPrompt(deps.core, session, replacement);
-        await deps.transcriptService.reconcileAfterRewrite(session.id);
-        deps.broadcaster.refreshTranscriptAfterHistoryRewrite(session.id);
-        const cursor = await deps.broadcaster.publishHistoryRewritten(session.id, action, targetMessageId);
-        deps.broadcaster.broadcastHistoryResync(session.id, cursor);
+        try {
+          await agent.accessor.get(IAgentConversationUndoService).undo(turns, lease, record);
+          await updateLastPrompt(deps.core, session, replacement);
+          await deps.transcriptService.reconcileAfterRewrite(session.id);
+          deps.broadcaster.refreshTranscriptAfterHistoryRewrite(session.id);
+          const cursor = await deps.broadcaster.publishHistoryRewritten(session.id, action, targetMessageId);
+          deps.broadcaster.broadcastHistoryResync(session.id, cursor);
+        } finally {
+          void resumePausedGoal(session, agent, pausedGoal, prompt, id, fingerprint);
+        }
       },
     });
     const accepted = await promptRetryFor(prompt).lookup(id, fingerprint);
     if (accepted === undefined) throw new Error2(ErrorCodes.INTERNAL, 'History rewrite receipt is missing.');
     return await replayHandle(prompt, id, accepted);
+  } catch (error) {
+    if (error instanceof Error2 && pausedGoal !== undefined) {
+      const current = agent.accessor.get(IAgentGoalService).getGoal().goal;
+      if (current?.goalId === pausedGoal.goalId && current.status === 'paused') {
+        throw new Error2(error.code, error.message, { cause: error, details: { ...error.details, goal_paused: true } });
+      }
+    }
+    throw error;
   } finally {
     lease.dispose();
   }
@@ -148,6 +172,111 @@ function actionFingerprint(action: string, target: string, body: EditMessageRequ
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).toSorted(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) : value);
   return createHash('sha256').update(canonical).digest('hex');
+}
+
+async function resumePausedGoal(
+  session: ISessionScopeHandle,
+  agent: IAgentScopeHandle,
+  paused: GoalSnapshot | undefined,
+  prompt: IAgentPromptService,
+  id: string,
+  fingerprint: string,
+): Promise<void> {
+  if (paused === undefined) return;
+  try {
+    if (await promptRetryFor(prompt).lookup(id, fingerprint) === undefined) return;
+    const goal = agent.accessor.get(IAgentGoalService);
+    const current = goal.getGoal().goal;
+    if (current?.goalId !== paused.goalId || current.status !== 'paused') return;
+    await goal.resumeGoal({ continueIfPaused: true, reason: 'Message rewrite' }, 'system');
+  } catch (error) {
+    session.accessor.get(ILogService).warn('message rewrite goal not resumed', {
+      sessionId: session.id, code: error instanceof Error2 ? error.code : undefined,
+    });
+  }
+}
+
+async function quiesceSession(session: ISessionScopeHandle, onGoalPaused: (paused: GoalSnapshot) => void): Promise<void> {
+  const deadline = performance.now() + SESSION_QUIESCE_TIMEOUT_MS;
+  let reason = 'queued_prompt';
+  const remaining = (): number => deadline - performance.now();
+  const wait = async <T>(work: () => Promise<T>): Promise<T> => {
+    const budget = remaining();
+    if (budget <= 0) throw new Error('Session cleanup timed out');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([work(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Session cleanup timed out')), Math.ceil(budget));
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const lifecycle = session.accessor.get(IAgentLifecycleService);
+  const interactions = session.accessor.get(ISessionInteractionService);
+  const activity = session.accessor.get(ISessionActivityView);
+  const suppressedTasks = new Set<string>();
+  let goalChecked = false;
+  try {
+    for (;;) {
+      const agents = lifecycle.list();
+      reason = 'queued_prompt';
+      for (const agent of agents) {
+        const prompt = agent.accessor.get(IAgentPromptService);
+        const { pending, launching } = prompt.list();
+        const ids = new Set(pending.map(({ id }) => id));
+        if (launching !== undefined) ids.add(launching.id);
+        for (const id of ids) await wait(() => prompt.abortQueued(id));
+        agent.accessor.get(IAgentLoopService).cancelPendingRequests();
+      }
+      reason = 'goal';
+      const main = lifecycle.get(MAIN_AGENT_ID);
+      if (!goalChecked && main !== undefined) {
+        const goal = main.accessor.get(IAgentGoalService);
+        if (goal.getGoal().goal?.status === 'active') {
+          onGoalPaused(await wait(() => goal.pauseGoal({ reason: 'Message rewrite' }, 'system')));
+        }
+      }
+      goalChecked = true;
+      reason = 'stop_all';
+      for (const agent of agents) {
+        const tasks = agent.accessor.get(IAgentTaskService);
+        const pending = tasks.list(false).filter((info) => !suppressedTasks.has(info.taskId));
+        if (pending.length === 0) continue;
+        for (const { taskId } of pending) {
+          suppressedTasks.add(taskId);
+          await wait(() => tasks.suppressTerminalNotification(taskId));
+        }
+      }
+      for (const agent of agents) {
+        agent.accessor.get(IAgentLoopService).cancel();
+        agent.accessor.get(IAgentExecutionService).cancel();
+        agent.accessor.get(IAgentFullCompactionService).cancel();
+      }
+      for (const agent of agents) {
+        const tasks = agent.accessor.get(IAgentTaskService);
+        if (!tasks.list(true).some((info) => info.lifetime !== 'service')) continue;
+        await wait(() => tasks.stopAll('Message rewrite'));
+      }
+      for (const interaction of interactions.listPending()) {
+        interactions.respond(interaction.id, { cancelled: true, reason: 'turn_ended' });
+      }
+      reason = 'active_turn';
+      for (const agent of agents) {
+        await wait(() => agent.accessor.get(IAgentLoopService).settled({ rejectOnPersistenceFailure: true }));
+      }
+      const compacting = agents.some((agent) => agent.accessor.get(IAgentFullCompactionService).compacting !== null);
+      if (!compacting && interactions.listPending().length === 0 && !activity.state().busy) return;
+      reason = compacting ? 'compaction'
+        : interactions.listPending().length > 0 ? 'pending_interaction'
+          : agents.some((agent) => ['starting', 'running', 'cancelling'].includes(agent.accessor.get(IAgentExecutionService).status().state))
+            ? 'external_execution' : 'background_work';
+      await wait(() => new Promise<void>((resolve) => { setTimeout(resolve, 25); }));
+    }
+  } catch (error) {
+    session.accessor.get(ILogService).warn('message rewrite cleanup failed', { sessionId: session.id, reason });
+    throw new Error2(ErrorCodes.SESSION_BUSY, 'Session cleanup did not finish.', { error, details: { reason, cleanup: true } });
+  }
 }
 
 export function assertSessionIdle(session: ISessionScopeHandle): void {
@@ -229,6 +358,18 @@ export async function assertCursor(
 function matchesTargetMessage(entry: MessageHistoryEntry, targetMessageId: string): boolean {
   if (entry.message.id === targetMessageId) return true;
   return entry.contextMessage.role === 'assistant' && entry.contextMessage.source?.stepId === targetMessageId;
+}
+
+async function assertTargetRewritable(
+  core: Scope,
+  sessionId: string,
+  action: 'regenerate' | 'edit_resend',
+  targetMessageId: string,
+): Promise<void> {
+  const entries = await loadMessageHistoryEntries(core, sessionId);
+  const target = requireTarget(entries, sessionId, targetMessageId);
+  if (action === 'regenerate') resolveRegenerationInput(entries, target, targetMessageId);
+  else assertEditableUser(target, 'edit_resend', targetMessageId);
 }
 
 function requireTarget(

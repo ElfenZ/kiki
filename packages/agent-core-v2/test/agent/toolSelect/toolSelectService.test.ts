@@ -240,6 +240,8 @@ class FakeLoopService implements IAgentLoopService {
 
   cancelFromUser(): void {}
 
+  cancelPendingRequests(): void {}
+
   async recoverPersistence(): Promise<boolean> { return true; }
 
   enqueue(_request: StepRequest, _options?: StepEnqueueOptions): EnqueueReceipt {

@@ -2123,6 +2123,7 @@ describe('SessionController message closure', () => {
       operation_id: expect.any(String),
       content: [{ type: 'text', text: 'rewritten' }],
       expected_cursor: { seq: 10, epoch: 'epoch-1' },
+      stop_active_work: true,
       model: undefined,
       thinking: undefined,
       permission_mode: undefined,
@@ -2142,6 +2143,7 @@ describe('SessionController message closure', () => {
     expect(client.regenerateMessage).toHaveBeenCalledWith('session_test', 'm-assistant', {
       operation_id: expect.any(String),
       expected_cursor: { seq: 10, epoch: 'epoch-1' },
+      stop_active_work: true,
       model: undefined,
       thinking: undefined,
       permission_mode: undefined,
@@ -2169,6 +2171,7 @@ describe('SessionController message closure', () => {
     expect(client.editMessage).toHaveBeenCalledExactlyOnceWith('session_test', 'm-user', expect.objectContaining({
       operation_id: expect.any(String),
       expected_cursor: { seq: 10, epoch: 'epoch-1' },
+      stop_active_work: true,
     }));
     controller.close();
   });
@@ -2193,6 +2196,7 @@ describe('SessionController message closure', () => {
       operation_id: expect.any(String),
       content: receipt.content,
       expected_cursor: { seq: 10, epoch: 'epoch-1' },
+      stop_active_work: true,
       model: undefined,
       thinking: undefined,
       permission_mode: undefined,
@@ -2230,7 +2234,7 @@ describe('SessionController message closure', () => {
     expect(secondBody.operation_id).not.toBe(firstBody.operation_id);
     expect(secondBody).toEqual({ operation_id: expect.any(String), content,
       expected_cursor: { seq: 10, epoch: 'epoch-1' }, model: 'selected-model', thinking: 'high',
-      permission_mode: 'manual', plan_mode: true, plan_gate: 'gated' });
+      permission_mode: 'manual', plan_mode: true, plan_gate: 'gated', stop_active_work: true });
 
     const validation = new ApiError({ code: API_CODES.REQUEST_INVALID, msg: 'invalid old content', data: null });
     const rejectedFirst = expect(first).rejects.toBe(validation);
@@ -2321,6 +2325,7 @@ describe('SessionController message closure', () => {
     expect(client.regenerateMessage).toHaveBeenCalledWith('session_test', 'm-assistant', {
       operation_id: expect.any(String),
       expected_cursor: { seq: 14, epoch: 'epoch-1' },
+      stop_active_work: true,
       model: undefined,
       thinking: undefined,
       permission_mode: undefined,

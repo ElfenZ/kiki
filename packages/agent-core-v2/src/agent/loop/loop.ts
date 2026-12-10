@@ -196,6 +196,9 @@ export interface IAgentLoopService {
 
   cancel(turnId?: number, reason?: unknown): boolean;
 
+  /** Cancels queued turns, standalone steps and held admissions without touching the active turn. */
+  cancelPendingRequests(reason?: unknown): void;
+
   cancelFromUser(turnId?: number): void;
 
   preservePausedForExit?(): boolean;

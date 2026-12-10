@@ -341,6 +341,8 @@ export const commonEn = {
   'error.messageUnsupportedOrigin': 'System or non-editable messages cannot be edited directly.',
   'error.nothingToCompact': 'There is no safe earlier context to compact.',
   'error.nothingToUndo': 'Nothing to undo — there is no earlier turn to roll back to.',
+  'error.rewriteCleanup': 'Some session work could not be stopped. Message history was not changed. Try again once the work finishes.',
+  'error.rewriteCleanupGoalPaused': 'The re-run did not complete and message history was not changed. This session\'s goal is paused; resume it when you need to continue.',
   'error.sessionBusy': 'The session is busy — try again when the current turn finishes.',
   'error.sessionBusyBackground': 'Background tasks are still running — wait for them to finish before editing or re-running.',
   'error.sessionBusyCompaction': 'Context compaction is running — try again once it finishes.',

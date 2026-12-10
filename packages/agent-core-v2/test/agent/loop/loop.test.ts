@@ -2569,6 +2569,41 @@ describe('interruption reminder', () => {
     expect(interruptionReminders()).toHaveLength(1);
   });
 
+  it('cancels only queued work and leaves the active turn running', async () => {
+    let release!: () => void;
+    let armed = true;
+    let signalEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      signalEntered = resolve;
+    });
+    loop.hooks.onWillBeginStep.register('test-hang-pending-cancel', async (hookCtx, next) => {
+      if (armed) {
+        armed = false;
+        signalEntered();
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      await next();
+    });
+    ctx.mockNextResponse({ type: 'text', text: 'active answer' });
+
+    const active = (await loop.enqueue(nextTurnMessage('active')).assigned).turn;
+    const queued = (await loop.enqueue(nextTurnMessage('queued')).assigned).turn;
+    expect(loop.status().pendingTurnIds).toEqual([queued.id]);
+
+    loop.cancelPendingRequests();
+
+    await expect(queued.result).resolves.toMatchObject({ type: 'cancelled', steps: 0 });
+    expect(loop.status().pendingTurnIds).toEqual([]);
+    expect(loop.status().activeTurnId).toBe(active.id);
+    expect(active.state).not.toBe('cancelled');
+
+    await entered;
+    release();
+    await expect(active.result).resolves.toMatchObject({ type: 'completed' });
+  });
+
   it('sends the partial output and reminder in the next atomic step', async () => {
     ctx.mockNextResponse({ type: 'text', text: 'partial answer' }, { type: 'text', text: ' more' });
     const subscription = cancelOnFirstDelta();

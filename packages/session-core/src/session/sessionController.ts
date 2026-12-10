@@ -5679,6 +5679,7 @@ export class SessionController {
       permission_mode: input.permissionMode,
       plan_gate: input.planGate,
       plan_mode: input.planMode === true ? true : undefined,
+      stop_active_work: true,
     });
     // The server also emits event.session.history_rewritten; resyncing here
     // makes the local repaint independent of WS delivery.
@@ -5706,6 +5707,7 @@ export class SessionController {
       permission_mode: input.permissionMode,
       plan_gate: input.planGate,
       plan_mode: input.planMode === true ? true : undefined,
+      stop_active_work: true,
     });
     void this.resync({ rewrite: true });
   }
