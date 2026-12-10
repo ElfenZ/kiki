@@ -146,7 +146,7 @@ import { useThreadRefDirectory } from '../lib/threadRefs';
 import { lazyComponent } from '../lib/lazyComponent';
 import { engineLabel, useExecutorCatalog } from './settings/profileEditor/engines';
 import type { ExecutionChoice, ExecutionContextGroup } from '@kiki/session-core/composer';
-import { buildAliasModelOptions, buildCatalogModelOptions, modelFactBadges, modelTooltip, useProviderGroupLabel } from './modelSelectOptions';
+import { buildAliasModelOptions, buildCatalogModelOptions, modelFactBadges, modelTooltip, isModelPickerEnabled, useModelPickerProviders } from './modelSelectOptions';
 import { POPOVER_SURFACE_CLASS } from './popoverSurfaceClass';
 import type { SearchableSelectOption } from './SearchableSelect';
 import { SessionRemainder } from './SessionRemainder';
@@ -1591,48 +1591,6 @@ function ComposerFull({
     normalizeSelectableModelAlias(defaultModel) ?? normalizeSelectableModelAlias(frozenProfile?.model);
   const normalizedServerDefaultModel = normalizeSelectableModelAlias(serverDefaultModel);
 
-  // Model picker options: the inherit entry first, then the catalog grouped
-  // by provider display label (buildCatalogModelOptions). The inherit row
-  // resolves its target against the catalog so an ambiguous bare alias still
-  // shows who will serve it; its provider rides the second line.
-  const providerGroupLabel = useProviderGroupLabel();
-  const catalogModelOptions: readonly SearchableSelectOption[] = useMemo(
-    () => {
-      const inheritTargetId = normalizedDefaultModel ?? normalizedServerDefaultModel;
-      const inheritResolved =
-        inheritTargetId !== undefined ? resolveCatalogModel(models, inheritTargetId) : undefined;
-      const inheritDisplay = inheritResolved?.display_name ?? inheritTargetId ?? t('composer.unknown');
-      const inheritHint = [
-        inheritResolved !== undefined ? providerGroupLabel(inheritResolved.provider_id) : undefined,
-        inheritTargetId !== undefined && inheritTargetId !== inheritDisplay ? inheritTargetId : undefined,
-      ].filter((part) => part !== undefined).join(' · ');
-      return [
-        {
-          value: '',
-          label:
-            normalizedDefaultModel !== undefined
-              ? t('composer.inheritSession', { model: inheritDisplay })
-              : t(
-                  modelSource === 'local-default'
-                    ? 'composer.inheritLocal'
-                    : 'composer.inheritServer',
-                  { model: inheritDisplay },
-                ),
-          hint: inheritHint !== '' ? inheritHint : undefined,
-          disabled: inheritResolved?.enabled === false,
-          badges: inheritResolved !== undefined ? modelFactBadges(inheritResolved, t) : undefined,
-          title: inheritResolved !== undefined ? modelTooltip(inheritResolved) : inheritTargetId,
-        },
-        ...buildAliasModelOptions(aliases, models, t, {
-          groupLabel: providerGroupLabel,
-          currentId: modelBinding?.kind === 'alias' ? modelBinding.ref : normalizedDefaultModel,
-        }),
-        ...buildCatalogModelOptions(models, t, { groupLabel: providerGroupLabel, currentId: normalizedDefaultModel }),
-      ];
-    },
-    [aliases, models, modelBinding, normalizedDefaultModel, normalizedServerDefaultModel, modelSource, providerGroupLabel, t],
-  );
-
   // The effective catalog validates selections without erasing them on an
   // unavailable server or directory; the picker remains a recovery path.
   const deferSecondaryBoot = useDeferCatalogQueries();
@@ -1672,6 +1630,62 @@ function ComposerFull({
   const selectionDefaultModel = validateFile
     ? normalizeSelectableModelAlias(filePreviewQuery.data?.profile.pinned_model_alias) ?? normalizedServerDefaultModel
     : normalizedDefaultModel;
+  // Model picker options: the inherit entry first, then the catalog grouped
+  // by provider display label (buildCatalogModelOptions). The inherit row
+  // resolves its target against the catalog so an ambiguous bare alias still
+  // shows who will serve it; its provider rides the second line.
+  const { groupLabel: providerGroupLabel, disabledProviders, availabilityUnknown } = useModelPickerProviders();
+  const inheritTargetId = selectionDefaultModel ?? normalizedServerDefaultModel;
+  const currentPickerAlias = bindingSetting?.model ?? normalizedModel ?? inheritTargetId;
+  const currentPickerId = currentPickerAlias === undefined ? undefined : resolveCatalogModel(models, currentPickerAlias)?.id;
+  const pickerAvailabilityUnknown = models.length > 0 && availabilityUnknown;
+  const allPickerModelsDisabled = models.length > 0 && !pickerAvailabilityUnknown && !models.some((item) => isModelPickerEnabled(item, disabledProviders));
+  const catalogModelOptions: readonly SearchableSelectOption[] = useMemo(
+    () => {
+      const inheritAlias = aliases.find((alias) => alias.name === inheritTargetId);
+      const inheritConcreteId = inheritAlias?.primary_model ?? inheritAlias?.targets[0]?.model ?? inheritTargetId;
+      const inheritResolved = inheritConcreteId !== undefined ? resolveCatalogModel(models, inheritConcreteId) : undefined;
+      const inheritDisplay = inheritAlias?.name ?? inheritResolved?.display_name ?? inheritTargetId ?? t('composer.unknown');
+      const inheritHint = [
+        inheritResolved !== undefined ? providerGroupLabel(inheritResolved.provider_id) : undefined,
+        inheritTargetId !== undefined && inheritTargetId !== inheritDisplay ? inheritTargetId : undefined,
+      ].filter((part) => part !== undefined).join(' · ');
+      const inheritDisabled = inheritAlias === undefined && inheritResolved !== undefined && !isModelPickerEnabled(inheritResolved, disabledProviders);
+      return [
+        {
+          value: '',
+          label:
+            validateFile || normalizedDefaultModel !== undefined
+              ? t('composer.inheritSession', { model: inheritDisplay })
+              : t(
+                  modelSource === 'local-default'
+                    ? 'composer.inheritLocal'
+                    : 'composer.inheritServer',
+                  { model: inheritDisplay },
+                ),
+          hint: inheritHint !== '' ? inheritHint : undefined,
+          disabled: inheritDisabled || pickerAvailabilityUnknown,
+          badges: inheritResolved === undefined ? undefined : [
+            ...(inheritDisabled ? [{ label: t('composer.modelDisabled'), tone: 'caution' as const }] : []),
+            ...modelFactBadges(inheritResolved, t),
+          ],
+          title: inheritResolved !== undefined ? modelTooltip(inheritResolved) : inheritTargetId,
+        },
+        ...buildAliasModelOptions(aliases, models, t, {
+          groupLabel: providerGroupLabel,
+          currentId: modelBinding?.kind === 'alias' ? modelBinding.ref : currentPickerAlias,
+        }),
+        ...buildCatalogModelOptions(models, t, {
+          groupLabel: providerGroupLabel,
+          currentId: currentPickerId,
+          disabledProviders,
+          availabilityUnknown: pickerAvailabilityUnknown,
+        }),
+      ];
+    },
+    [aliases, models, modelBinding, normalizedDefaultModel, inheritTargetId, modelSource, providerGroupLabel, currentPickerAlias, currentPickerId, disabledProviders, pickerAvailabilityUnknown, validateFile, t],
+  );
+
   const modelOptions: readonly SearchableSelectOption[] = useMemo(() => {
     const projection: Parameters<typeof projectedProfileModelState>[0] = modelProjection;
     const mainConstrained = projection?.model_constraints_active ?? (
@@ -1683,10 +1697,8 @@ function ComposerFull({
       ? (mainConstrained && projection?.effective_model_aliases !== undefined)
       : (projection?.effective_model_aliases !== undefined || projection?.restrict_models_to_menu === true);
 
-    // Fast path: when no profile model constraint applies and no explicit file
-    // preview rewrites row 0, return `catalogModelOptions` directly in O(1)
-    // instead of rescanning 10,000 models.
-    if (!projectionActive && !validateFile) {
+    // Avoid rescanning the catalog when no profile model constraint applies.
+    if (!projectionActive) {
       return catalogModelOptions;
     }
 
@@ -1711,17 +1723,10 @@ function ComposerFull({
       ? new Set(projection.declared_model_menu.identities)
       : undefined;
 
-    return catalogModelOptions.map((option) => {
-      const rawTarget = option.value === '' ? selectionDefaultModel ?? normalizedServerDefaultModel : option.value;
-      const target = aliases.find((alias) => alias.name === rawTarget)?.primary_model ?? rawTarget;
-      const inheritedFileModel = validateFile && option.value === '' && target !== undefined
-        ? resolveCatalogModel(models, target)
-        : undefined;
-      const row = validateFile && option.value === '' ? { ...option,
-        label: t('composer.inheritSession', { model: inheritedFileModel?.display_name ?? target ?? t('composer.unknown') }),
-        hint: inheritedFileModel === undefined ? target : providerGroupLabel(inheritedFileModel.provider_id), title: target,
-      } : option;
-      if (!projectionActive) return row;
+    return catalogModelOptions.map((row) => {
+      const rawTarget = row.value === '' ? inheritTargetId : row.value;
+      const alias = aliases.find((item) => item.name === rawTarget);
+      const target = alias?.primary_model ?? alias?.targets[0]?.model ?? rawTarget;
 
       const normalizedTarget = normalizeSelectableModelAlias(target);
       let state: 'allowed' | 'warning' | 'blocked' | 'unknown';
@@ -1743,12 +1748,12 @@ function ComposerFull({
       const reason = state === 'unknown' ? t('st.profiles.menuPreviewUnavailable')
         : t(state === 'warning' ? 'selection.modelMenuWarning' : 'selection.modelMenuBlocked', { source });
       return {
-        ...row, disabled: state === 'blocked',
+        ...row, disabled: row.disabled || state === 'blocked',
         hint: state === 'unknown' || source === row.hint ? undefined : source,
         description: reason, title: [row.title ?? row.label, reason].join('\n'),
       };
     });
-  }, [catalogModelOptions, aliases, modelProjection, models, selectionDefaultModel, normalizedServerDefaultModel, selectedProfileName, modelSelectionPosition, validateFile, providerGroupLabel, t]);
+  }, [catalogModelOptions, aliases, modelProjection, models, inheritTargetId, selectedProfileName, modelSelectionPosition, t]);
   const selectedExecution = execution ?? boundExecution;
   const externalExecution = selectedExecution !== undefined && !isNativeExecutor(selectedExecution.executor);
   const executorId = externalExecution ? selectedExecution.executor : undefined;
@@ -4060,6 +4065,8 @@ function ComposerFull({
           aliases={aliases}
           modelBinding={modelBinding}
           modelOptions={modelOptions}
+          allModelsDisabled={allPickerModelsDisabled}
+          modelAvailabilityUnknown={pickerAvailabilityUnknown}
           currentModel={activeBindingSetting?.model ?? (externalExecution ? validatingModel : normalizedModel)}
           effectiveModel={effectiveModel}
           defaultModel={validateFile ? selectionDefaultModel : (normalizedServerDefaultModel ?? normalizedDefaultModel)}
@@ -4176,6 +4183,8 @@ function ComposerFull({
           activeAlias={activeAlias}
           modelBinding={modelBinding}
           hasCatalog={externalExecution ? executorModelWritable : engine === undefined && (models.length > 0 || aliases.length > 0)}
+          allModelsDisabled={!externalExecution && allPickerModelsDisabled}
+          modelAvailabilityUnknown={!externalExecution && pickerAvailabilityUnknown}
           engineLabel={externalExecution && !executorModelWritable ? engineLabel(executorId!, executorId!, executorCatalog) : engine?.label}
           executorLabel={externalExecution ? engineLabel(executorId!, executorId!, executorCatalog) : undefined}
           openSignal={modelMenuSignal}
@@ -4387,7 +4396,7 @@ function ComposerFull({
                 : t('selection.modelMenuBlocked', { source: modelRuleSource })}</p>
               {modelDomainState === 'blocked' ? (
                 <>
-                  {normalizedModel !== undefined && projectedProfileModelState(modelProjection, models, selectionDefaultModel ?? normalizedServerDefaultModel, modelSelectionPosition) !== 'blocked' ? (
+                  {normalizedModel !== undefined && !modelOptions[0]?.disabled && !allPickerModelsDisabled ? (
                     <button
                       type="button"
                       data-reset-invalid-model-domain
