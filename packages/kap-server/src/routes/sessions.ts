@@ -321,6 +321,7 @@ const sessionActionRequestSchema = z.preprocess(
       z.object({ fromMessageId: z.string().min(1) }).strict(),
     ]).optional(),
     include_attached: z.boolean().optional(),
+    archive_attached: z.boolean().optional(),
     exclude_session_ids: z.array(z.string().min(1)).max(100_000).optional(),
     instruction: z.string().optional(),
     strategy: z.enum(['summarize', 'relay']).optional(),
@@ -1599,7 +1600,7 @@ export function registerSessionsRoutes(
 
         if (parsed.action === 'delete-archived') {
           const body = deleteArchivedSessionRequestSchema.parse(req.body);
-          reply.send(okEnvelope(await deleteArchivedSessions(core, parsed.id, body.exclude_session_ids), req.id));
+          reply.send(okEnvelope(await deleteArchivedSessions(core, parsed.id, body.exclude_session_ids, body.archive_attached), req.id));
           return;
         }
 
