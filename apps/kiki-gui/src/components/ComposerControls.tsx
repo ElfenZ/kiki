@@ -231,8 +231,12 @@ export function ComposerPanelOrigin({ children, className }: { children: ReactNo
       if (root === null || root.contains(event.target as Node)) return;
       const trigger = root.querySelector<HTMLButtonElement>('[data-searchable-select] > button[aria-expanded="true"]');
       if (trigger === null) return;
+      const ownerId = `select:${trigger.id}`;
+      const panel = event.target instanceof Element ? event.target.closest('[data-select-panel]') : null;
+      if (panel?.getAttribute(FLOATING_OWNER_ATTRIBUTE) === ownerId || hasOpenOwnedFloatingPortal(ownerId)) return;
       event.preventDefault();
       trigger.click();
+      trigger.focus({ preventScroll: true });
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => { document.removeEventListener('keydown', onKeyDown, true); };
