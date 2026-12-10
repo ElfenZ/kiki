@@ -428,7 +428,7 @@ export interface UnifiedInboxModel {
   readonly archived: readonly UnifiedInboxItem[];
   /** Count of active `needsYou` items. */
   readonly needsYouCount: number;
-  /** Count of active non-`needsYou` actionable items (unread or woken snooze; excludes read viewing-pinned rows). */
+  /** Count of active unread items that are not `needsYou`. */
   readonly unreadCount: number;
   /** `needsYouCount + unreadCount`. */
   readonly total: number;
@@ -442,12 +442,6 @@ export interface UnifiedInboxOptions {
    */
   readonly pinnedViewingKey?: string;
   /**
-   * Keys that were pending in `active` and were read without being triaged.
-   * They stay in `active` until the user settles, snoozes or archives them
-   * (any triage record on the key releases the retention).
-   */
-  readonly retainedKeys?: ReadonlySet<string>;
-  /**
    * Encoded conversation key of the currently entered conversation route. Keeps
    * the currently viewed conversation (including while actively executing or
    * settled/idle) visible in `active` without duplicating it into `working` /
@@ -456,7 +450,7 @@ export interface UnifiedInboxOptions {
   readonly activeConversationKey?: string;
 }
 
-/** The completed-unread slice of the bell, excluding read viewing pins and woken reminders. */
+/** The finished unread slice of the bell, excluding read pending items and viewing pins. */
 export function finishedUnreadConversationKeys(inbox: UnifiedInboxModel): ReadonlySet<string> {
   return new Set(inbox.active
     .filter((item) => item.triageClass === 'active' && item.unread && !item.needsYou && item.reason !== 'running')
@@ -532,7 +526,6 @@ export function buildUnifiedInbox(
   const archived: UnifiedInboxItem[] = [];
   const seenKeys = new Set<string>();
   const pinnedViewingKey = options.pinnedViewingKey;
-  const retainedKeys = options.retainedKeys;
   const activeConversationKey = options.activeConversationKey;
 
   const routeItem = (item: UnifiedInboxItem): void => {
@@ -559,8 +552,6 @@ export function buildUnifiedInbox(
         break;
       case 'hidden':
         if (pinnedViewingKey !== undefined && item.encodedKey === pinnedViewingKey) {
-          active.push(item);
-        } else if (retainedKeys?.has(item.encodedKey) === true && triageMap[item.encodedKey] === undefined) {
           active.push(item);
         }
         break;
@@ -702,7 +693,7 @@ export function buildUnifiedInbox(
   for (const item of active) {
     if (item.triageClass !== 'active') continue;
     if (item.needsYou) needsYouCount += 1;
-    else unreadCount += 1;
+    else if (item.unread) unreadCount += 1;
   }
 
   return {

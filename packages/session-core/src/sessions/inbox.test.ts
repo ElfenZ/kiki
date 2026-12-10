@@ -9,6 +9,7 @@ import {
   buildInboxModel,
   buildUnifiedInbox,
   filterInboxModel,
+  finishedUnreadConversationKeys,
   hasSemanticAttentionCursor,
   isConversationUnread,
   isSessionUnread,
@@ -316,8 +317,9 @@ describe('buildUnifiedInbox', () => {
     expect(model.active[0]?.unread).toBe(false);
     expect(model.active[0]?.snoozedUntil).toBeUndefined();
     expect(model.active[0]?.triageClass).toBe('active');
-    expect(model.unreadCount).toBe(1);
-    expect(model.total).toBe(1);
+    expect(model.unreadCount).toBe(0);
+    expect(model.total).toBe(0);
+    expect(finishedUnreadConversationKeys(model).size).toBe(0);
 
     expect(model.snoozed.map((item) => [item.sessionId, item.snoozedUntil])).toEqual([
       ['soon', 6000],
@@ -345,10 +347,18 @@ describe('buildUnifiedInbox', () => {
     expect(pinned.unreadCount).toBe(1);
     expect(pinned.total).toBe(1);
 
-    // Navigating away drops the read row from active.
+    // Once the viewing pin is gone, only a pending mark keeps the read row active.
     const unpinned = buildUnifiedInbox(entries, seenMap, {}, 1000);
     expect(unpinned.active.map((item) => item.sessionId)).toEqual(['other-unread']);
-    expect(unpinned.total).toBe(1);
+    const pending = buildUnifiedInbox(entries, seenMap, {
+      [viewedKey]: { s: 'pending', epoch: 'e1', seq: 5, t: 500 },
+    }, 1000);
+    expect(pending.active.map((item) => [item.sessionId, item.unread])).toEqual([
+      ['viewed', false], ['other-unread', true],
+    ]);
+    expect(pending.unreadCount).toBe(1);
+    expect(pending.total).toBe(1);
+    expect([...finishedUnreadConversationKeys(pending)]).toEqual([keyOf(refOther)]);
 
     // Explicitly archiving while still viewing moves it out of active into archived.
     const triaged = buildUnifiedInbox(

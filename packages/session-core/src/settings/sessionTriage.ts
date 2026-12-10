@@ -2,6 +2,7 @@
  * Per-conversation inbox triage marks (`kiki.conversationTriage.v1`).
  *
  * Adapted from Vibe42's reversible, cursor-bound triage state machine:
+ *   - `pending`: stays actionable at a specific cursor after it is read.
  *   - `settled`: acknowledged at a specific attention cursor (never hides an
  *     unresolved `needsYou` approval/question/budget gate).
  *   - `snoozed`: deferred until timestamp `u` at a specific cursor; auto-wakes
@@ -27,7 +28,7 @@ const TRIAGE_STORAGE_KEY = 'kiki.conversationTriage.v1';
 const STALE_TRIAGE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** Reversible inbox-level triage disposition (distinct from backend `Session.archived`). */
-export type TriageMark = 'settled' | 'snoozed' | 'archived';
+export type TriageMark = 'pending' | 'settled' | 'snoozed' | 'archived';
 
 /** Effective inbox bucket/visibility class for one conversation at a given instant. */
 export type TriageClass = 'active' | 'working' | 'snoozed' | 'settled' | 'archived' | 'hidden';
@@ -122,8 +123,8 @@ export function isAttentionCursorSame(
  *      the underlying turn was already read.
  *   4. Unread idle turns respect same-cursor `archived` / `snoozed` / `settled`,
  *      and wake immediately into `active` when the cursor advances.
- *   5. Already-read idle turns stay in `snoozed` / `archived` while the same
- *      cursor holds, otherwise `hidden`.
+ *   5. Already-read idle turns respect same-cursor `snoozed` / `archived` /
+ *      `pending` (active); otherwise they are `hidden`.
  */
 export function classifyConversationTriage(
   input: TriageClassifyInput,
@@ -151,6 +152,7 @@ export function classifyConversationTriage(
   }
   if (activeSnooze) return 'snoozed';
   if (sameCursor && record.s === 'archived') return 'archived';
+  if (sameCursor && record.s === 'pending') return 'active';
   return 'hidden';
 }
 
@@ -209,7 +211,7 @@ function parseTriageRecord(value: unknown): TriageRecord | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const mark = raw['s'];
-  if (mark !== 'settled' && mark !== 'snoozed' && mark !== 'archived') return undefined;
+  if (mark !== 'pending' && mark !== 'settled' && mark !== 'snoozed' && mark !== 'archived') return undefined;
   if (typeof raw['seq'] !== 'number' || !Number.isFinite(raw['seq'])) return undefined;
   const seq = Math.max(0, Math.trunc(raw['seq']));
   const rawEpoch = raw['epoch'];
@@ -290,7 +292,7 @@ function pruneTriageMap(map: ConversationTriageMap, nowMs: number): Conversation
   const fresh = entries.filter(([, record]) => {
     const stale = nowMs - record.t > STALE_TRIAGE_AGE_MS;
     const activeFutureSnooze = record.s === 'snoozed' && record.u !== undefined && nowMs < record.u;
-    return !stale || activeFutureSnooze;
+    return !stale || record.s === 'pending' || activeFutureSnooze;
   });
 
   if (fresh.length === entries.length) return map;
@@ -392,7 +394,38 @@ function writeTriageRecord(
   });
 }
 
-/** Mark an unread conversation settled at its current attention cursor. */
+/** Persist observed pending items without overwriting a manual mark (except an expired snooze). */
+export function retainPendingConversations(
+  entries: readonly (TriageCursorEntry & { readonly reason?: InboxReason })[],
+  nowMs: number = Date.now(),
+): void {
+  if (entries.length === 0) return;
+  const stamp = Number.isFinite(nowMs) ? Math.max(0, Math.trunc(nowMs)) : Date.now();
+  updateTriageMap((latest) => {
+    let next: Record<string, TriageRecord> | undefined;
+    for (const { ref, cursor, reason } of entries) {
+      const normalizedRef = normalizeRef(ref);
+      const normalizedCursor = normalizeCursor(cursor);
+      if (normalizedRef === undefined || normalizedCursor === undefined) continue;
+      const key = encodeConversationRef(normalizedRef);
+      const record = (next ?? latest)[key];
+      if (record !== undefined && !(
+        record.s === 'snoozed' && record.u !== undefined && record.u <= stamp
+        && isAttentionCursorSame(normalizedCursor, record)
+      )) continue;
+      next ??= { ...latest };
+      next[key] = { s: 'pending', ...normalizedCursor, reason: parseReason(reason), t: stamp };
+    }
+    return next ?? latest;
+  });
+}
+
+/** Restore a previous triage record, e.g. when undoing a manual action. */
+export function restoreConversationTriage(ref: ConversationRef, record: TriageRecord): void {
+  writeTriageRecord(ref, record, record.s, record.reason, record.u, record.t);
+}
+
+/** Mark a conversation settled at its current attention cursor. */
 export function settleConversation(
   ref: ConversationRef,
   cursor: AttentionCursor,
@@ -469,8 +502,11 @@ export function clearChangedTriageMarks(
     let next: Record<string, TriageRecord> | undefined;
     for (const [key, cursor] of pairs) {
       const record = latest[key];
-      if (record === undefined) continue;
-      if (isAttentionCursorSame(cursor, record)) continue;
+      const normalized = normalizeCursor(cursor);
+      if (record === undefined || normalized === undefined) continue;
+      // Another window may have stored a mark after observing a newer cursor.
+      const epochChanged = normalized.epoch !== undefined && record.epoch !== undefined && normalized.epoch !== record.epoch;
+      if (!epochChanged && normalized.seq <= record.seq) continue;
       next ??= { ...latest };
       delete next[key];
       cleared += 1;
