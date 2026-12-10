@@ -1,10 +1,11 @@
-import { ErrorCodes, ISessionIndex, ISessionManager, isError2, type Scope, type SessionSummary } from '@kiki/agent-core-v2';
+import { ErrorCodes, ISessionActivityView, ISessionIndex, ISessionManager, isError2, type Scope, type SessionSummary } from '@kiki/agent-core-v2';
 import type { DeleteArchivedSessionsResponse } from '@kiki/protocol';
 
 export async function deleteArchivedSessions(
   core: Scope,
   rootId?: string,
   excludedIds: readonly string[] = [],
+  archiveAttached = false,
 ): Promise<DeleteArchivedSessionsResponse> {
   const index = core.accessor.get(ISessionIndex);
   const manager = core.accessor.get(ISessionManager);
@@ -46,12 +47,22 @@ export async function deleteArchivedSessions(
       if (before !== undefined) cursors.add(before);
     } while (before !== undefined);
   }
-  for (const candidate of candidates.filter((item) => item.archived).toReversed()) {
+  for (const candidate of candidates.filter((item) => item.archived || archiveAttached).toReversed()) {
     try {
       await manager.withLifecycleSerialization(candidate.id, async (lifecycle) => {
         const fresh = await index.get(candidate.id);
         if (fresh === undefined) throw new Error('Conversation no longer exists.');
-        if (!fresh.archived) throw new Error('Conversation is no longer archived.');
+        if (archiveAttached) {
+          const activity = manager.get(candidate.id)?.accessor.get(ISessionActivityView).state();
+          if (fresh.worktree !== undefined || activity?.busy === true || activity?.executing === true
+            || (activity !== undefined && activity.pendingInteraction !== 'none')) {
+            throw new Error('Only idle conversations without a worktree can be permanently deleted.');
+          }
+        }
+        if (!fresh.archived) {
+          if (!archiveAttached || candidate.id === rootId) throw new Error('Conversation is no longer archived.');
+          await lifecycle.archive();
+        }
         await lifecycle.delete();
       });
       result.deleted_ids.push(candidate.id);

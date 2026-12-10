@@ -12,6 +12,8 @@ import { RelativeTime } from '../RelativeTime';
 import { SidebarRowDot, sidebarDotKindFromLife } from './SidebarRowSignal';
 import { DisclosureChevron, Icon, Spinner } from '../icons';
 
+export const GROUP_HEADER_CLASS = 'flex h-8 w-full shrink-0 items-center gap-2 border-t border-hairline/70 bg-ink/[0.035] px-2 text-left text-[13.5px] leading-4 font-bold text-ink';
+
 export interface SessionGroupHeaderRowProps {
   readonly group: SidebarSessionGroupEntry;
   readonly title: string;
@@ -32,7 +34,6 @@ export const SessionGroupHeaderRow = memo(function SessionGroupHeaderRow({
   onToggle,
 }: SessionGroupHeaderRowProps) {
   const { t } = useI18n();
-  const emphasis = (!expanded && hasActiveMember) || collapsedLife === 'waiting' || collapsedLife === 'done';
   const countLabel = group.partialCoverage === true ? `${group.memberCount}+` : String(group.memberCount);
   const countTitle = group.partialCoverage === true
     ? t('sidebar.group.memberCountPartial', { count: group.memberCount })
@@ -44,7 +45,7 @@ export const SessionGroupHeaderRow = memo(function SessionGroupHeaderRow({
       data-sidebar-unit-group={group.groupId}
       data-sidebar-unit-group-expanded={expanded ? 'true' : 'false'}
       data-sidebar-unit-group-life={!expanded && collapsedLife !== 'idle' ? collapsedLife : undefined}
-      className="group/sgrp relative py-px"
+      className="relative"
     >
       <button
         type="button"
@@ -63,7 +64,7 @@ export const SessionGroupHeaderRow = memo(function SessionGroupHeaderRow({
             onToggle(group.groupId);
           }
         }}
-        className={`row-interactive flex h-8 w-full items-center gap-2 px-2 text-left pointer-coarse:h-11 ${
+        className={`row-interactive ${GROUP_HEADER_CLASS} pointer-coarse:h-11 ${
           !expanded && hasActiveMember ? 'bg-ink/[0.04]' : ''
         }`}
       >
@@ -78,9 +79,7 @@ export const SessionGroupHeaderRow = memo(function SessionGroupHeaderRow({
           ) : null}
           <span
             data-sidebar-unit-group-title
-            className={`min-w-0 flex-1 truncate text-[13px] leading-5 font-normal ${
-              hasSignal ? 'text-ink' : 'text-ink-soft group-hover/sgrp:text-ink'
-            }`}
+            className="min-w-0 flex-1 truncate"
           >
             {title}
           </span>

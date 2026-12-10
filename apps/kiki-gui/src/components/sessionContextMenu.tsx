@@ -95,6 +95,9 @@ export interface SessionMenuProps {
   readonly onMoveWorkspace?: () => void;
   /** Optional destructive delete for archived sessions. */
   readonly onDeleteArchived?: () => void;
+  readonly onDelete?: () => void;
+  readonly deleteCount?: number;
+  readonly deleteBusy?: boolean;
   /** Optional surface-specific top entries (e.g. "Set as daily conversation"). */
   readonly extraTopEntries?: readonly MiniMenuEntry[];
   /** `[thread_communication].enabled`; undefined while the config loads. */
@@ -129,11 +132,14 @@ export function SessionContextMenu(props: SessionMenuProps) {
       }}
     >
       {sheetSubmenu === null ? (
-        <SessionMenuEntries
-          {...props}
-          phone
-          onOpenSeedSubmenu={(kind) => { setSheetSubmenu(kind); }}
-        />
+        <>
+          <SessionMenuEntries
+            {...props}
+            phone
+            onOpenSeedSubmenu={(kind) => { setSheetSubmenu(kind); }}
+          />
+          <SessionDeleteEntry {...props} />
+        </>
       ) : (
         <>
           <button
@@ -220,7 +226,6 @@ function SessionMenuEntries({
   onArchive,
   onRestore,
   onMoveWorkspace,
-  onDeleteArchived,
   extraTopEntries,
   threadCommsEnabled,
   onJoinRoom,
@@ -328,20 +333,6 @@ function SessionMenuEntries({
             >
               {t('menu.moveToWorkspace')}
             </button>
-          ) : null}
-          {onDeleteArchived !== undefined ? (
-            <>
-              <div className="mx-1 my-1 border-t border-hairline" />
-              <button
-                type="button"
-                role="menuitem"
-                data-menu-item="delete"
-                className={`${SESSION_ROW_MENU_ITEM} hover:text-danger`}
-                onClick={onDeleteArchived}
-              >
-                {t('archive.delete')}
-              </button>
-            </>
           ) : null}
         </>
       ) : (
@@ -508,6 +499,29 @@ function SessionMenuEntries({
           </button>
         </>
       )}
+    </>
+  );
+}
+
+function SessionDeleteEntry({ session, onDelete, onDeleteArchived, deleteCount, deleteBusy, archiving }: SessionMenuProps) {
+  const { t } = useI18n();
+  const action = onDelete ?? (session.archived === true ? onDeleteArchived : undefined);
+  if (action === undefined) return null;
+  return (
+    <>
+      <div role="separator" className="mx-1 my-1 border-t border-hairline" />
+      <button
+        type="button"
+        role="menuitem"
+        data-menu-item="delete"
+        disabled={deleteBusy || (archiving && deleteCount === undefined)}
+        className={`${SESSION_ROW_MENU_ITEM} text-danger hover:text-danger ${SESSION_ROW_MENU_DISABLED}`}
+        onClick={action}
+      >
+        {deleteCount !== undefined
+          ? t('sidebar.deleteArchived.bulk', { count: deleteCount })
+          : onDelete !== undefined ? t('sidebar.deleteArchived.confirm') : t('archive.delete')}
+      </button>
     </>
   );
 }
@@ -746,6 +760,7 @@ function SessionPointerMenu(props: SessionMenuProps) {
           ) : null}
         </>
       )}
+      <SessionDeleteEntry {...props} />
     </div>
   );
   if (portal) {
@@ -850,6 +865,9 @@ export interface OpenSessionMenuOptions {
   readonly isRemote?: boolean;
   readonly extraTopEntries?: readonly MiniMenuEntry[];
   readonly onDeleteArchived?: () => void;
+  readonly onDelete?: () => void;
+  readonly deleteCount?: number;
+  readonly deleteBusy?: boolean;
   readonly afterAction?: () => void;
 }
 
