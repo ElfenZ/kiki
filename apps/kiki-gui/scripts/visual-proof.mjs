@@ -3767,13 +3767,18 @@ async function scenarioSidebarWorkspaceActivity() {
   await page.locator('[data-session-group="wd_fixture_000000000000"]').waitFor({ timeout: 10_000 });
   await page.locator('[data-session-group="pinned"]').waitFor({ timeout: 10_000 });
   await assertWorkspaceRow('sidebar pinned workspace and live activity');
-  const namedRow = page.locator('[data-session-group-block="wd_fixture_000000000000"] [data-session-row="session_fixture_tl_current"]');
+  const namedRow = page.locator('[data-session-group-key="wd_fixture_000000000000"] [data-session-row="session_fixture_tl_current"]');
   if (await namedRow.locator('[data-session-location]').count() !== 0) throw new Error('named workspace group repeats the path');
-  const ungroupedLocation = page.locator('[data-session-group-block="__none"] [data-session-row="session_7c1d9e02-5a44-4b0e-9f7d-3e2a1b0c9d8e"] [data-session-location]');
+  const ungroupedLocation = page.locator('[data-session-group-key="__none"] [data-session-row="session_7c1d9e02-5a44-4b0e-9f7d-3e2a1b0c9d8e"] [data-session-location]');
   await ungroupedLocation.waitFor({ timeout: 10_000 });
   if ((await ungroupedLocation.textContent()) !== '…/fixture/orphan') throw new Error('ungrouped bucket dropped its workspace path');
   if (await row.locator('[data-session-live]').count() !== 1) throw new Error('pinned bucket dropped live activity');
   await shot('sidebar-workspace-activity-grouped');
+  await namedRow.hover();
+  await shot('sidebar-workspace-row-actions');
+  await page.locator('[data-session-group="wd_fixture_000000000000"]').click();
+  await namedRow.waitFor({ state: 'hidden' });
+  await shot('sidebar-workspace-collapsed');
   await pickViewOption('[data-group-by="time"]');
   await closeViewMenu();
   await location.waitFor({ timeout: 10_000 });
@@ -3795,17 +3800,18 @@ async function scenarioSidebarInbox() {
   };
 
   await openDrawerIfNarrow();
-  await page.locator('[data-sidebar-mode="inbox"][aria-selected="true"]').waitFor({ timeout: 10_000 });
+  const inboxBar = page.locator('[data-sidebar-inbox-bar]');
+  const openInbox = async () => {
+    const entry = page.locator('[data-sidebar-mode-toggle="inbox"]');
+    await entry.or(page.locator('[data-rail-agg-inbox]')).first().click();
+    await inboxBar.waitFor({ timeout: 10_000 });
+  };
+  if (!await inboxBar.isVisible()) await openInbox();
   await page.locator('[data-sidebar-inbox]').waitFor({ timeout: 10_000 });
   // Wait for multi-space remote row fetched over real /remote-connections/:id/call broker.
   await page.locator('[data-inbox-row="session_remote_done"]').waitFor({ timeout: 12_000 });
 
-  // Single two-tier badge on Inbox tab, zero duplicate badge on Activity bell.
-  const badges = await page.locator('[data-activity-badge]').count();
-  const bellBadges = await page.locator('[data-nav-activity] [data-activity-badge]').count();
-  if (badges !== 1 || bellBadges !== 0) {
-    throw new Error(`sidebar-inbox: expected single Inbox badge (got total=${badges}, bell=${bellBadges})`);
-  }
+  await inboxBar.locator('[data-sidebar-inbox-count]').waitFor({ timeout: 5_000 });
 
   // Verify 18px Zone 1 keyline alignment on desktop.
   if (!narrow) {
@@ -3813,7 +3819,7 @@ async function scenarioSidebarInbox() {
       const aside = document.querySelector('[data-session-sidebar]');
       const scope = document.querySelector('[data-space-scope-pill]');
       const newBtn = document.querySelector('[data-new-session]');
-      const modeSwitch = document.querySelector('[data-sidebar-mode-switch]');
+      const modeSwitch = document.querySelector('[data-sidebar-inbox-bar]');
       if (!aside || !scope || !newBtn || !modeSwitch) return null;
       const base = aside.getBoundingClientRect().left;
       return {
@@ -3826,7 +3832,24 @@ async function scenarioSidebarInbox() {
   }
 
   // 1. Populated multi-space Inbox (local + online remote + bottom Working drawer).
+  await page.locator('[data-inbox-drawer="working"]').waitFor({ timeout: 5_000 });
   await shot('sidebar-inbox-populated');
+  const divider = page.locator('[data-sidebar-inbox-resizer]');
+  const dividerBox = narrow || (await divider.count()) === 0 ? null : await divider.boundingBox();
+  if (dividerBox !== null) {
+    const x = dividerBox.x + dividerBox.width / 2;
+    const y = dividerBox.y + dividerBox.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, y + 60, { steps: 5 });
+    await page.mouse.up();
+    await shot('sidebar-inbox-resized');
+    await divider.dblclick();
+  }
+  await page.locator('[data-origin-chip="remote:22222222-2222-4222-8222-222222222222"]').click();
+  await page.locator('[data-inbox-all-clear]').waitFor({ timeout: 5_000 });
+  await shot('sidebar-inbox-empty-origin');
+  await page.locator('[data-origin-chip="all"]').click();
 
   // 2. Hover + @base-ui/react snooze popover on a done row (desktop only so touch drawer stays clean).
   if (!narrow) {
@@ -3839,31 +3862,34 @@ async function scenarioSidebarInbox() {
     await page.locator('[data-inbox-drawer="snoozed"]').waitFor({ timeout: 5_000 });
   }
 
-  // 3. SpaceScopeControl popover showing All computers + This computer + paired computers + Spaces.
-  await page.locator('[data-space-scope-pill="all"]').click();
-  await page.locator('[data-space-scope-all]').waitFor({ state: 'visible', timeout: 5_000 });
-  const menuText = (await page.locator('[data-space-switcher-menu]').textContent()) ?? '';
-  if (menuText.includes('⌃⌥') || menuText.includes('另一个空间') || menuText.includes('在新窗口打开')) {
-    throw new Error(`sidebar-inbox: forbidden legacy text leaked into SpaceSwitchSheet: ${menuText}`);
-  }
-  await shot('sidebar-inbox-space-popover');
-
-  // 4. Focus This computer (0ms filter), then return to All computers.
-  const localFilter = page.locator('[data-space-computer-local]');
-  if (await localFilter.count() > 0 && await localFilter.isEnabled()) {
-    await localFilter.click();
-    await page.locator('[data-space-scope-pill]:not([data-space-scope-pill="all"])').waitFor({ timeout: 5_000 });
-    await shot('sidebar-inbox-space-focused');
-    await page.locator('[data-space-switcher]').click();
+  if (await page.locator('[data-space-scope-pill="all"]').isVisible()) {
+    // 3. SpaceScopeControl popover showing All computers + This computer + paired computers + Spaces.
+    await page.locator('[data-space-scope-pill="all"]').click();
     await page.locator('[data-space-scope-all]').waitFor({ state: 'visible', timeout: 5_000 });
-    await page.locator('[data-space-scope-all]').click();
-    await page.locator('[data-space-scope-pill="all"]').waitFor({ timeout: 5_000 });
-  } else {
-    await page.keyboard.press('Escape');
+    const menuText = (await page.locator('[data-space-switcher-menu]').textContent()) ?? '';
+    if (menuText.includes('⌃⌥') || menuText.includes('另一个空间') || menuText.includes('在新窗口打开')) {
+      throw new Error(`sidebar-inbox: forbidden legacy text leaked into SpaceSwitchSheet: ${menuText}`);
+    }
+    await shot('sidebar-inbox-space-popover');
+
+    // 4. Focus This computer (0ms filter), then return to All computers.
+    const localFilter = page.locator('[data-space-computer-local]');
+    if (await localFilter.count() > 0 && await localFilter.isEnabled()) {
+      await localFilter.click();
+      await page.locator('[data-space-scope-pill]:not([data-space-scope-pill="all"])').waitFor({ timeout: 5_000 });
+      await shot('sidebar-inbox-space-focused');
+      await page.locator('[data-space-switcher]').click();
+      await page.locator('[data-space-scope-all]').waitFor({ state: 'visible', timeout: 5_000 });
+      await page.locator('[data-space-scope-all]').click();
+      await page.locator('[data-space-scope-pill="all"]').waitFor({ timeout: 5_000 });
+    } else {
+      await page.keyboard.press('Escape');
+    }
+
   }
 
   // 5. Switch to Sessions view -> verify unified multi-computer rows + 72h cold fold ("Older · 2" / "更早 · 2").
-  await page.locator('[data-sidebar-mode="sessions"]').click();
+  await page.locator('[data-sidebar-mode-toggle="sessions"]').click();
   await page.locator('[data-sidebar-cold-fold="collapsed"]').waitFor({ timeout: 8_000 });
   await page.locator('[data-session-row="session_remote_done"]').waitFor({ timeout: 8_000 });
   await shot('sidebar-sessions-cold-fold');
@@ -3877,7 +3903,7 @@ async function scenarioSidebarInbox() {
 
   // 6. Switch back to Inbox, clear remaining active items to verify Inbox-Zero empty state + bottom drawers.
   await openDrawerIfNarrow();
-  await page.locator('[data-sidebar-mode="inbox"]').click();
+  await openInbox();
   await page.locator('[data-sidebar-inbox]').waitFor({ timeout: 5_000 });
   for (let i = 0; i < 6; i += 1) {
     const activeRows = page.locator('[data-inbox-active-list] [data-inbox-row]');

@@ -191,6 +191,7 @@ export const SPACE_SCOPED_STORAGE_KEYS = [
   'kiki.sidebar.inboxSplit',
   'kiki.sidebar.workspaceGroups',
   'kiki.sidebar.topLevelThreads',
+  'kiki.sidebar.searchIncludesArchived',
   'kiki.timelineView',
   'kiki.sessionTriageOutbox',
   // Per-session output-layer view state (preset / view mode), keyed inside the
