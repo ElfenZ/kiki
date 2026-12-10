@@ -1786,6 +1786,7 @@ describe('wire projection (pure)', () => {
       toProtocolProvider('p1', provider, models, 'a', { hasApiKey: true, hasOAuthToken: false }),
     ).toEqual({
       id: 'p1',
+      enabled: true,
       type: 'openai',
       service: 'chat',
       effective_base_url: 'https://x.test/v1',
@@ -2216,6 +2217,7 @@ describe('ModelCatalog enumeration', () => {
       await expect(catalog.listProviders()).resolves.toEqual([
         {
           id: 'kimi',
+          enabled: true,
           type: 'kimi',
           service: 'chat',
           effective_base_url: 'https://api.example.test/v1',
@@ -2227,6 +2229,7 @@ describe('ModelCatalog enumeration', () => {
         },
         {
           id: 'openai',
+          enabled: true,
           type: 'openai',
           service: 'chat',
           has_api_key: false,

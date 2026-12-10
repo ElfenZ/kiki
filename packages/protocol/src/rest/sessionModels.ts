@@ -4,6 +4,7 @@ import { modelBindingSchema } from '../modelAlias';
 export const sessionModelEntrySchema = /* @__PURE__ */ z.object({
   id: z.string().min(1),
   name: z.string().min(1),
+  enabled: z.boolean().optional(),
   provider_id: z.string().min(1).optional(),
   capabilities: z.array(z.string()),
   supports_thinking: z.boolean(),

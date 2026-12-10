@@ -8,6 +8,7 @@ import { errorText } from '@kiki/session-core/i18n';
 import { formatGrouped, formatTokens } from '@kiki/session-core/util';
 
 import { useI18n } from '../../i18n';
+import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
 import { usePhoneMode } from '../../lib/layoutHooks';
 import { useConnection } from '../../state/connection';
 import { FeedbackLine, SavedTick, type Feedback } from '../controls';
@@ -287,6 +288,7 @@ export function PluginProviderRow({
         </span>
         {phone ? null : statusBadge}
         {phone ? null : actionLink}
+        <PickerAvailabilityToggle kind="provider" item={provider} readOnly />
         <DisclosureChevron open={open} className="shrink-0 text-ink-faint" />
       </summary>
       <div className="space-y-3 px-3 pb-4 pt-1 sm:pl-[3.25rem]">
