@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import type { Block, ToolBlock } from '@kiki/session-core/session';
+import { resolveCatalogModel } from '@kiki/session-core/settings';
 
 import { Icon } from '../../components/icons';
 import { ActionSheet } from '../../components/overlays/ActionSheet';
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
+import { loadMobileModelPicker } from '../modelPickerCatalog';
 
 export type HoodTab = 'info' | 'tools' | 'diff';
 
@@ -166,11 +168,13 @@ export function LiftTheHoodSheet({
     queryKey: ['mobile-models', spaceKey, client.baseUrl],
     enabled: open && modelPickerOpen,
     staleTime: 60_000,
-    queryFn: async () => {
-      const res = await client.listModels();
-      return res.items.filter((model) => model.enabled !== false);
-    },
+    queryFn: () => loadMobileModelPicker(client),
   });
+  const selectableModels = modelsQuery.data?.filter((model) => model.enabled !== false) ?? [];
+  const activeModel = selectedModel ?? currentModel;
+  const activeModelEntry = activeModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data ?? [], activeModel);
+  const boundModelEntry = currentModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data ?? [], currentModel);
+  const inactiveCurrent = activeModel !== undefined && (activeModelEntry?.enabled === false || selectableModels.length === 0);
 
   if (!open) return null;
 
@@ -254,7 +258,18 @@ export function LiftTheHoodSheet({
                   <p className="px-2 py-3 text-[13px] text-ink-faint">{t('mobile.chat.modelLoading')}</p>
                 ) : (
                   <>
-                    <button
+                    {inactiveCurrent ? (
+                      <div className="flex min-h-11 items-center justify-between gap-2 px-3 text-[14px] text-ink-soft">
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{activeModelEntry?.display_name ?? activeModel}</span>
+                        {activeModelEntry?.enabled === false ? <span className="shrink-0 text-[12px]">{t('composer.modelDisabled')}</span> : null}
+                      </div>
+                    ) : null}
+                    {modelsQuery.isError ? (
+                      <p className="px-2 py-3 text-[13px] text-ink-faint">{t('composer.modelAvailabilityUnknown')}</p>
+                    ) : selectableModels.length === 0 ? (
+                      <p className="px-2 py-3 text-[13px] text-ink-faint">{t('composer.noEnabledModels')}</p>
+                    ) : null}
+                    {selectableModels.length > 0 && boundModelEntry?.enabled !== false ? <button
                       type="button"
                       onClick={() => {
                         onSelectModel(undefined);
@@ -264,8 +279,8 @@ export function LiftTheHoodSheet({
                     >
                       <span>{t('mobile.chat.defaultModel')}</span>
                       {selectedModel === undefined ? <Icon name="check" size={14} /> : null}
-                    </button>
-                    {(modelsQuery.data ?? []).map((model) => (
+                    </button> : null}
+                    {selectableModels.map((model) => (
                       <button
                         key={model.id}
                         type="button"

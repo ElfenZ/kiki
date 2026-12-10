@@ -10,6 +10,7 @@ import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
 import { pushActionableModelOrErrorToast } from '../../lib/modelConfigError';
 import type { MobileAssistantBinding } from '../mobileAssistantStore';
+import { loadMobileModelPicker } from '../modelPickerCatalog';
 
 export const DEFAULT_ASSISTANT_ID = 'kiki';
 
@@ -81,7 +82,7 @@ export function AssistantSetupView({
     queryKey: ['mobile-models', targetKey, client?.baseUrl],
     enabled: client !== undefined && (modelSheetOpen || showDefaultSetup),
     staleTime: 60_000,
-    queryFn: async () => (await client!.listModels()).items.filter((model) => model.enabled !== false),
+    queryFn: () => loadMobileModelPicker(client!),
   });
 
   // A different computer brings its own personas and models.
@@ -368,7 +369,7 @@ export function AssistantSetupView({
           {modelsQuery.isLoading ? (
             <p className="px-4 py-3 text-[13px] text-ink-faint">{t('mobile.chat.modelLoading')}</p>
           ) : (
-            (modelsQuery.data ?? []).map((model) => (
+            (modelsQuery.data ?? []).filter((model) => model.enabled !== false).map((model) => (
               <button
                 key={model.id}
                 type="button"

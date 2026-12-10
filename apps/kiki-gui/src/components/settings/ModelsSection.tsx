@@ -114,6 +114,7 @@ import {
   type UsagePosition,
 } from './mainUsagePolicyDraft';
 import { useSavedTick } from './useSavedTick';
+import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
 import { QuestionGuardFields, rangeTextFor } from './QuestionGuardFields';
 import {
   EMPTY_GUARD_DRAFT,
@@ -1493,6 +1494,7 @@ function ModelRow({
         <Icon name="chevron" size={12} className="shrink-0 text-ink-faint" />
       </button>
       <AddModelToAliasPopover modelId={item.id} modelLabel={item.display_name ?? item.id} />
+      <PickerAvailabilityToggle kind="model" item={item} />
     </div>
   );
 }

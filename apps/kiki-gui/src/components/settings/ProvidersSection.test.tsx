@@ -27,6 +27,7 @@ const listRecipes = vi.fn();
 const getRequestGovernance = vi.fn();
 const getMemoryAdvisorSettings = vi.fn();
 const updateProvider = vi.fn();
+const updateModel = vi.fn();
 const deleteProviderEntity = vi.fn();
 const probeDecisionSource = vi.fn();
 
@@ -48,6 +49,7 @@ vi.mock('../../state/connection', () => ({
       getRequestGovernance,
       getMemoryAdvisorSettings,
       updateProvider,
+      updateModel,
       deleteProviderEntity,
       probeDecisionSource,
     },
@@ -76,6 +78,7 @@ beforeEach(() => {
     advisor_status: { state: 'off', consent_required: false, logical_calls: 0, requests: 0, retries: 0, displaced_ids: [], unjudged_count: 0 },
   });
   updateProvider.mockReset();
+  updateModel.mockReset();
   deleteProviderEntity.mockReset().mockResolvedValue(undefined);
   probeDecisionSource.mockReset();
   listProviders.mockReset().mockResolvedValue({
@@ -338,6 +341,35 @@ describe('Models status card, attention, and tabs', () => {
 });
 
 describe('ProvidersSection unified connections list and folds', () => {
+  it('toggles model and provider visibility without removing either row', async () => {
+    const provider = (await listProviders()).items[0];
+    const model = (await listModels()).items[0];
+    updateProvider.mockImplementation(async (_id, patch) => {
+      const saved = { ...provider, ...patch };
+      listProviders.mockResolvedValue({ items: [saved] });
+      return saved;
+    });
+    updateModel.mockImplementation(async (_id, patch) => {
+      const saved = { ...model, ...patch };
+      listModels.mockResolvedValue({ items: [saved] });
+      return saved;
+    });
+    const container = await render();
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-connection-row="openai-api"] > summary')!.click();
+    });
+    const providerSwitch = () => container.querySelector<HTMLElement>('[data-provider-picker-toggle="openai-api"]');
+    const modelSwitch = () => container.querySelector<HTMLElement>('[data-model-picker-toggle="gpt-4o"]');
+    await vi.waitFor(() => expect(modelSwitch()?.getAttribute('aria-checked')).toBe('true'));
+    expect(providerSwitch()?.getAttribute('aria-checked')).toBe('true');
+    await act(async () => { modelSwitch()!.click(); });
+    await act(async () => { providerSwitch()!.click(); });
+    await vi.waitFor(() => {
+      expect(providerSwitch()?.getAttribute('aria-checked')).toBe('false');
+      expect(modelSwitch()?.getAttribute('aria-checked')).toBe('false');
+    });
+  });
+
   it('renders unified connections list followed by Command-line agents without a buried decision fold', async () => {
     listProviders.mockResolvedValue({ items: [LOCAL_PROVIDER, ACCOUNT_PROVIDER, API_PROVIDER] });
     listModels.mockResolvedValue({ items: [] });

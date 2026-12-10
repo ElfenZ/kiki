@@ -215,6 +215,8 @@ describe('model catalog schemas', () => {
     expect(patchModelRequestSchema.parse({ adaptive_thinking: null })).toEqual({
       adaptive_thinking: null,
     });
+    expect(patchModelRequestSchema.parse({ enabled: false })).toEqual({ enabled: false });
+    expect(patchModelRequestSchema.parse({ enabled: null })).toEqual({ enabled: null });
     expect(patchModelRequestSchema.safeParse({ max_output_size: 0 }).success).toBe(false);
     expect(patchModelRequestSchema.safeParse({ models: [] }).success).toBe(false);
   });

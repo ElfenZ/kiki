@@ -68,6 +68,7 @@ import { getPickerScaleConfig } from '../lib/subagentScaleConfig';
 import { DisclosureChevron, Icon } from './icons';
 import { useConnection } from '../state/connection';
 import { ChipSelect } from './ChipSelect';
+import { PickerAvailabilityToggle } from './settings/PickerAvailabilityToggle';
 import { ConfirmDialog } from './ConfirmDialog';
 import { FeedbackLine, Hint, type Feedback } from './controls';
 import { useDirtyReporter } from './dirtyGuard';
@@ -1559,6 +1560,7 @@ export function ProviderEditor({
       <div data-connection-row={provider.id} className="space-y-2 rounded-xl border border-hairline bg-paper p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] font-normal text-ink">{accountLabel ?? provider.id}</p>
+          <PickerAvailabilityToggle kind="provider" item={provider} disabled={saving} />
           <button
             type="button"
             data-provider-remove={provider.id}
@@ -1798,6 +1800,7 @@ export function ProviderEditor({
         </span>
         {dirty ? <span className="shrink-0 text-[11px] font-normal text-amber-ink">{t('st.dirty.badge')}</span> : null}
         {phone ? null : statusBadge}
+        <PickerAvailabilityToggle kind="provider" item={provider} disabled={saving || dirty} />
         <DisclosureChevron open={false} className="text-ink-faint transition-transform group-open/provider:rotate-90" />
       </summary>
       {shouldMountBody ? (
