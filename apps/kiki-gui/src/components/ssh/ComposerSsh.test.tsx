@@ -600,6 +600,25 @@ describe('ComposerSsh', () => {
     expect(document.querySelector('[data-composer-ssh-list]')).toBeNull();
   });
 
+  it('keeps host actions outside the scrolling host rows in the resident panel', async () => {
+    const hosts: SshHost[] = Array.from({ length: 32 }, (_, index) => ({
+      id: `worker-${index}`, name: `Worker ${index}`, source: 'kiki',
+    }));
+    const host = hosts[0]!;
+    ssh.list.mockResolvedValue({ hosts });
+    ssh.sessionHosts.mockResolvedValue({ hosts: [{ host, status: idleStatus(host.id) }] });
+    const { container } = await renderHook('sess-1');
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-composer-ssh-toggle]')!.click());
+    await flush();
+
+    const panel = document.querySelector('[data-composer-ssh-list] [data-composer-ssh-panel]')!;
+    const rows = panel.querySelector('[data-composer-ssh-host-scroll]')!;
+    expect(rows.querySelectorAll('[data-composer-ssh-host]')).toHaveLength(hosts.length);
+    expect(rows.matches('.overflow-y-auto')).toBe(true);
+    expect(panel.querySelectorAll('[data-composer-ssh-new], [data-composer-ssh-manage]')).toHaveLength(2);
+    expect(rows.querySelector('[data-composer-ssh-new], [data-composer-ssh-manage]')).toBeNull();
+  });
+
   it('combines SSH host count with pinned Mesh node and port tunnel count in the single capsule', async () => {
     connection.client.klient.rest = { ssh, mesh };
     ssh.sessionHosts.mockResolvedValue({

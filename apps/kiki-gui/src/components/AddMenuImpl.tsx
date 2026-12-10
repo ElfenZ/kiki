@@ -1287,9 +1287,7 @@ export function AddMenuImpl({
   ) : resolvedView === 'ssh' && ssh !== undefined ? (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {backRow(t('composer.addMenu.ssh'))}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {ssh.renderPanel(close)}
-      </div>
+      {ssh.renderPanel(close)}
     </div>
   ) : resolvedView === 'timing' && timing !== undefined ? (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1460,7 +1458,7 @@ export function AddMenuImpl({
                   [FLOATING_PORTAL_OWNERS_ATTRIBUTE]: resolveFloatingOwners(triggerRef.current, 'composer-add'),
                   [MODAL_ESCAPE_ATTRIBUTE]: owningModalId(triggerRef.current),
                 }}
-                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-80 flex-col overflow-hidden p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
+                className={`composer-floating-panel anim-enter flex max-h-[min(var(--available-height,420px),420px,calc(100dvh-120px))] w-80 max-w-[min(var(--available-width,100dvw),calc(100dvw-16px))] flex-col overflow-hidden p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
               >
                 {panelContent}
               </Popover.Popup>
