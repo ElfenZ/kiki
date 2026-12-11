@@ -316,8 +316,8 @@ describe('buildUnifiedInbox', () => {
     expect(model.active[0]?.unread).toBe(false);
     expect(model.active[0]?.snoozedUntil).toBeUndefined();
     expect(model.active[0]?.triageClass).toBe('active');
-    expect(model.unreadCount).toBe(1);
-    expect(model.total).toBe(1);
+    expect(model.unreadCount).toBe(0);
+    expect(model.total).toBe(0);
 
     expect(model.snoozed.map((item) => [item.sessionId, item.snoozedUntil])).toEqual([
       ['soon', 6000],
@@ -328,7 +328,6 @@ describe('buildUnifiedInbox', () => {
 
   it('pins the currently viewed clicked row in active until navigated away or triaged, without inflating counts', () => {
     const refViewed: ConversationRef = { spaceKey: 'main', kind: 'session', id: 'viewed' };
-    const refOther: ConversationRef = { spaceKey: 'main', kind: 'session', id: 'other-unread' };
     const viewedKey = keyOf(refViewed);
 
     const entries: UnifiedInboxEntry[] = [
@@ -345,10 +344,18 @@ describe('buildUnifiedInbox', () => {
     expect(pinned.unreadCount).toBe(1);
     expect(pinned.total).toBe(1);
 
-    // Navigating away drops the read row from active.
+    // Once the viewing pin is gone, only a pending mark keeps the read row active.
     const unpinned = buildUnifiedInbox(entries, seenMap, {}, 1000);
     expect(unpinned.active.map((item) => item.sessionId)).toEqual(['other-unread']);
-    expect(unpinned.total).toBe(1);
+    const pending = buildUnifiedInbox(entries, seenMap, {
+      [viewedKey]: { s: 'pending', epoch: 'e1', seq: 5, t: 500 },
+    }, 1000);
+    expect(pending.active.map((item) => [item.sessionId, item.unread])).toEqual([
+      ['viewed', false], ['other-unread', true],
+    ]);
+    expect(pending.unreadCount).toBe(1);
+    expect(pending.total).toBe(1);
+    expect(pending.active[0]?.triageClass).toBe('active');
 
     // Explicitly archiving while still viewing moves it out of active into archived.
     const triaged = buildUnifiedInbox(
@@ -361,19 +368,21 @@ describe('buildUnifiedInbox', () => {
     expect(triaged.active.map((item) => item.sessionId)).toEqual(['other-unread']);
     expect(triaged.archived.map((item) => item.sessionId)).toEqual(['viewed']);
 
-    // `viewedKeys` retains clicked-and-read rows across clicks during the current inbox session without badge inflation.
-    const held = buildUnifiedInbox(entries, seenMap, {}, 1000, { viewedKeys: new Set([viewedKey]) });
+    // Entering a different conversation does not remove the existing read pending row.
+    const held = buildUnifiedInbox(entries, seenMap, {
+      [viewedKey]: { s: 'pending', epoch: 'e1', seq: 5, t: 500 },
+    }, 1000, { activeConversationKey: keyOf({ ...refViewed, id: 'other-unread' }) });
     expect(held.active.map((item) => item.sessionId)).toEqual(['viewed', 'other-unread']);
     expect(held.unreadCount).toBe(1);
     expect(held.total).toBe(1);
 
-    // Settling removes a `viewedKeys` row immediately.
+    // Settling removes a pending row even if the viewing pin still points to it.
     const settled = buildUnifiedInbox(
       entries,
       seenMap,
       { [viewedKey]: { s: 'settled', epoch: 'e1', seq: 5, t: 500 } },
       1000,
-      { viewedKeys: new Set([viewedKey]) },
+      { pinnedViewingKey: viewedKey },
     );
     expect(settled.active.map((item) => item.sessionId)).toEqual(['other-unread']);
   });
@@ -536,7 +545,7 @@ describe('buildUnifiedInbox', () => {
     ];
     const flat = buildInboxModel(all, {});
     expect(flat.unread.map((item) => item.sessionId)).toEqual(['urgent-failed']);
-    expect(flat.needsYou.map((item) => item.sessionId).sort()).toEqual(['muted-approval', 'urgent-interrupted']);
+    expect(flat.needsYou.map((item) => item.sessionId).toSorted()).toEqual(['muted-approval', 'urgent-interrupted']);
     expect(flat.total).toBe(3);
 
     const unified = buildUnifiedInbox(
@@ -545,7 +554,7 @@ describe('buildUnifiedInbox', () => {
       {},
       Date.parse('2026-01-01T04:00:00.000Z'),
     );
-    expect(unified.active.map((item) => item.sessionId).sort()).toEqual([
+    expect(unified.active.map((item) => item.sessionId).toSorted()).toEqual([
       'muted-approval',
       'urgent-failed',
       'urgent-interrupted',
