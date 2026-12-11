@@ -73,6 +73,7 @@ export interface StepTiming {
  * replaces the whole header).
  */
 export interface StepRetry {
+  readonly phase?: 'backoff' | 'request';
   readonly failedAttempt: number;
   readonly nextAttempt: number;
   readonly maxAttempts: number;

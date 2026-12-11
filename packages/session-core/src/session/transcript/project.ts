@@ -4044,6 +4044,7 @@ function turnRetryFromItem(
         readonly steps: readonly {
           readonly state?: string;
           readonly retry?: {
+            readonly phase?: TurnRetryInfo['phase'];
             readonly failedAttempt: number;
             readonly maxAttempts: number;
             readonly delayMs: number;
@@ -4059,6 +4060,7 @@ function turnRetryFromItem(
   const step = item.steps.at(-1);
   if (step?.state !== 'running' || step.retry === undefined) return undefined;
   return {
+    phase: step.retry.phase,
     failedAttempt: step.retry.failedAttempt,
     maxAttempts: step.retry.maxAttempts,
     delayMs: step.retry.delayMs,

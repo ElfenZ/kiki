@@ -156,6 +156,7 @@ export function bindSessionTranscript(
         },
         turn: (turnId) => store.getAgent(agentId)?.getTurn(turnId),
         turnDetails: (turnId) => store.getAgent(agentId)?.getTurn(turnId),
+        pendingRetryStep: (turnId) => wireAdapterFor(agentId).pendingRetryStep(turnId),
         task: (taskId) => store.getAgent(agentId)?.getTask(taskId),
         goal: () => store.getAgent(agentId)?.getMeta().goal,
       });

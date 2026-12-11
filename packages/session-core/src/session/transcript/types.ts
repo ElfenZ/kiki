@@ -835,6 +835,7 @@ export interface TurnExecutionInfo {
  * instead of showing minutes of unexplained silence.
  */
 export interface TurnRetryInfo {
+  readonly phase?: 'backoff' | 'request';
   readonly failedAttempt: number;
   readonly maxAttempts: number;
   readonly delayMs: number;
