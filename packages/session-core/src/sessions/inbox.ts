@@ -240,7 +240,7 @@ export function buildInboxModel(
     const rawTurns = session.usage?.turn_count;
     const turnCount = typeof rawTurns === 'number' && rawTurns > 0 ? rawTurns : undefined;
     const preview = session.last_prompt !== undefined && session.last_prompt.trim() !== ''
-      ? session.last_prompt.replace(/\s+/gu, ' ').trim()
+      ? session.last_prompt.replaceAll(/\s+/gu, ' ').trim()
       : undefined;
 
     const base = {
@@ -341,11 +341,11 @@ export function stepInboxCursor(
 ): string | undefined {
   if (items.length === 0) return undefined;
   if (currentSessionId === undefined) {
-    return delta > 0 ? items[0]?.sessionId : items[items.length - 1]?.sessionId;
+    return delta > 0 ? items[0]?.sessionId : items.at(-1)?.sessionId;
   }
   const index = items.findIndex((item) => item.sessionId === currentSessionId);
   if (index === -1) {
-    return delta > 0 ? items[0]?.sessionId : items[items.length - 1]?.sessionId;
+    return delta > 0 ? items[0]?.sessionId : items.at(-1)?.sessionId;
   }
   const nextIndex = Math.max(0, Math.min(items.length - 1, index + delta));
   return items[nextIndex]?.sessionId;
@@ -439,7 +439,7 @@ export interface UnifiedInboxModel {
   readonly archived: readonly UnifiedInboxItem[];
   /** Count of active `needsYou` items. */
   readonly needsYouCount: number;
-  /** Count of active non-`needsYou` actionable items (unread or woken snooze; excludes read viewing-pinned rows). */
+  /** Count of active unread items that are not `needsYou`. */
   readonly unreadCount: number;
   /** `needsYouCount + unreadCount`. */
   readonly total: number;
@@ -452,13 +452,6 @@ export interface UnifiedInboxOptions {
    * `snoozed` / `archived`), resumes work, or the user navigates away.
    */
   readonly pinnedViewingKey?: string;
-  /**
-   * Encoded conversation keys viewed during the current inbox viewing session.
-   * Keeps clicked-and-read rows in place inside `active` (with cleared unread
-   * dots and zero badge inflation) until settled, snoozed, archived, resumed,
-   * or exiting inbox mode.
-   */
-  readonly viewedKeys?: ReadonlySet<string>;
   /**
    * Encoded conversation key of the currently entered conversation route. Keeps
    * the currently viewed conversation (including while actively executing or
@@ -507,7 +500,7 @@ function compareSnoozed(left: UnifiedInboxItem, right: UnifiedInboxItem): number
 
 function normalizePreview(raw: string | undefined): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
-  return raw.replace(/\s+/gu, ' ').trim();
+  return raw.replaceAll(/\s+/gu, ' ').trim();
 }
 
 function activeSnoozeUntil(
@@ -537,7 +530,6 @@ export function buildUnifiedInbox(
   const archived: UnifiedInboxItem[] = [];
   const seenKeys = new Set<string>();
   const pinnedViewingKey = options.pinnedViewingKey;
-  const viewedKeys = options.viewedKeys;
   const activeConversationKey = options.activeConversationKey;
 
   const routeItem = (item: UnifiedInboxItem): void => {
@@ -570,8 +562,7 @@ export function buildUnifiedInbox(
           isAttentionCursorSame(item.attentionCursor, record);
         if (
           !settledAtCursor &&
-          ((pinnedViewingKey !== undefined && item.encodedKey === pinnedViewingKey) ||
-            (viewedKeys !== undefined && viewedKeys.has(item.encodedKey)))
+          pinnedViewingKey !== undefined && item.encodedKey === pinnedViewingKey
         ) {
           active.push(item);
         }
@@ -720,7 +711,7 @@ export function buildUnifiedInbox(
   for (const item of active) {
     if (item.triageClass !== 'active') continue;
     if (item.needsYou) needsYouCount += 1;
-    else unreadCount += 1;
+    else if (item.unread) unreadCount += 1;
   }
 
   return {
