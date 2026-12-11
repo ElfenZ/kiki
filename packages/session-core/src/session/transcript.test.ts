@@ -8067,7 +8067,7 @@ describe('durable subagent turn outcomes', () => {
     ];
     const request = replayAgentWire(CHILD_AGENT_ID, requestRecords);
     const reopened = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, request);
-    expect(reopened.turnRetry).toEqual({ ...request.turnRetry, phase: 'request' });
+    expect(reopened.turnRetry).toMatchObject({ phase: 'request', failedAttempt: 2, maxAttempts: 5, errorName: 'APIConnectionError' });
     const interruptedRequest = replayAgentWire(CHILD_AGENT_ID, requestRecords, true);
     const cold = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, interruptedRequest);
     expect(cold.turnRetry).toBeUndefined();

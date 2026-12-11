@@ -940,7 +940,7 @@ function PrimaryNav({
                 * header: a folded child must not sit above its own group. */}
               {secondaryItems.some(isItemActive) ? (
                 <ul data-sidebar-secondary-active className="space-y-px pl-3">
-                  {secondaryItems.filter(isItemActive).map(renderNavItem)}
+                  {secondaryItems.filter(isItemActive).map((item) => renderNavItem(item, true))}
                 </ul>
               ) : null}
             </>
