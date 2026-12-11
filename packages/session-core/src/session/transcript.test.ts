@@ -8051,6 +8051,7 @@ describe('durable subagent turn outcomes', () => {
     const active = replayAgentWire(CHILD_AGENT_ID, childRetryWireRecords);
     const live = projectAgentTranscriptView(createViewState('session_test'), CHILD_AGENT_ID, active);
     expect(live.turnRetry).toMatchObject({
+      phase: 'backoff',
       failedAttempt: 2,
       maxAttempts: 5,
       errorName: 'APIConnectionError',
@@ -8059,12 +8060,21 @@ describe('durable subagent turn outcomes', () => {
     const reset = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, active);
     expect(reset.turnRetry).toEqual(live.turnRetry);
     const interrupted = replayAgentWire(CHILD_AGENT_ID, childRetryWireRecords, true);
-    const cold = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, interrupted);
+
+    const requestRecords = [
+      ...childRetryWireRecords,
+      { type: 'context.append_loop_event', event: { type: 'step.begin', turnId: 0, step: 2, uuid: 'step-retry' }, time: Date.parse(FIXED_AT) + 7_000 },
+    ];
+    const request = replayAgentWire(CHILD_AGENT_ID, requestRecords);
+    const reopened = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, request);
+    expect(reopened.turnRetry).toEqual({ ...request.turnRetry, phase: 'request' });
+    const interruptedRequest = replayAgentWire(CHILD_AGENT_ID, requestRecords, true);
+    const cold = projectAgentTranscriptView(createViewState('session_reopened'), CHILD_AGENT_ID, interruptedRequest);
     expect(cold.turnRetry).toBeUndefined();
     expect(cold.busy).toBe(false);
-    expect(sessionAgentForestFromAgentSnapshots(new Map([[CHILD_AGENT_ID, interrupted]])).byId[CHILD_AGENT_ID])
+    expect(sessionAgentForestFromAgentSnapshots(new Map([[CHILD_AGENT_ID, interruptedRequest]])).byId[CHILD_AGENT_ID])
       .toMatchObject({ status: 'cancelled', busy: false });
-    expect(forestFor(interrupted).byId[CHILD_AGENT_ID]?.turnOutcome).toMatchObject({
+    expect(forestFor(interruptedRequest).byId[CHILD_AGENT_ID]?.turnOutcome).toMatchObject({
       state: 'cancelled', lastRetry: { failedAttempt: 2, maxAttempts: 5, errorMessage: 'Connection closed' },
     });
     expect(cold.blocks.find((block) => block.id === 'agent-turn-last-retry-t0')).toMatchObject({

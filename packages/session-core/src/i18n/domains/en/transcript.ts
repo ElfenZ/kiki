@@ -875,6 +875,7 @@ export const transcriptEn = {
   'transcript.toolCalls.other': '{count} tool calls',
   'transcript.ttft': 'TTFT {seconds}s',
   'transcript.turnRetrying': 'Provider error ({cause}) — retry {attempt}/{max} in {delay}',
+  'transcript.turnRetryingRequest': 'Provider error ({cause}) — retry {attempt}/{max} in progress',
   'transcript.turnStale': 'Updated while you were away · catching up',
   'transcript.turnWorking': 'Working',
   'transcript.you': 'You',

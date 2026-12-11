@@ -875,6 +875,7 @@ export const transcriptZh = {
   'transcript.toolCalls.other': '{count} 次工具调用',
   'transcript.ttft': '首 token {seconds} 秒',
   'transcript.turnRetrying': '模型请求失败（{cause}）· 第 {attempt}/{max} 次重试，等待 {delay}',
+  'transcript.turnRetryingRequest': '模型请求失败（{cause}）· 正在进行第 {attempt}/{max} 次重试',
   'transcript.turnStale': '离开期间这一轮有更新，正在同步',
   'transcript.turnWorking': '正在工作',
   'transcript.you': '你',

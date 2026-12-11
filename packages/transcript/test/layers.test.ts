@@ -2319,11 +2319,46 @@ describe('TranscriptWireAdapter', () => {
         failedAttempt, nextAttempt: failedAttempt + 1, maxAttempts: 5, delayMs: 100,
         errorName: 'APIConnectionError', errorMessage: 'Connection closed', time: 2_000 + failedAttempt }));
     }
-    expect(transcript.getTurn('t0')?.steps[0]).toMatchObject({ state: 'running', retry: { failedAttempt: 2 } });
+    expect(transcript.getTurn('t0')?.steps[0]).toMatchObject({
+      state: 'running', retry: { phase: 'backoff', failedAttempt: 2 },
+    });
     reducer.apply(adapter.finish());
     expect(transcript.getTurn('t0')).toMatchObject({ state: 'cancelled', cancellation: 'recovery' });
     expect(transcript.getTurn('t0')?.steps[0]).toMatchObject({ state: 'interrupted', retry: { failedAttempt: 2 } });
     expect(agentTranscriptSnapshotSchema.safeParse(transcript.snapshot()).success).toBe(true);
+  });
+
+  it('hands retries off to new wire steps across checkpoint restore and clears them on step end', () => {
+    const transcript = new AgentTranscript('child');
+    const reducer = new TranscriptFactReducer(transcript);
+    let adapter = new TranscriptWireAdapter('child');
+    const add = (record: TranscriptWireRecord) => reducer.apply(adapter.add(record));
+    const loop = (type: 'step.begin' | 'step.end', step: number, finishReason?: string) =>
+      add({ type: 'context.append_loop_event', event: { type, turnId: 0, step, uuid: `step-${step}`, finishReason } });
+    const last = () => transcript.getTurn('t0')?.steps.at(-1);
+    add({ type: 'turn.prompt', turnId: 0, origin: { kind: 'other' }, time: 1_000 });
+    loop('step.begin', 1);
+    for (const failedAttempt of [1, 2]) {
+      loop('step.end', failedAttempt, 'error');
+      expect(last()?.retry).toBeUndefined();
+      add({ type: 'turn.step.retrying', turnId: 0, step: failedAttempt, failedAttempt,
+        nextAttempt: failedAttempt + 1, maxAttempts: 5, delayMs: 100,
+        errorName: 'Error', errorMessage: 'retry', time: 2_000 + failedAttempt });
+      expect(last()).toMatchObject({ state: 'running', retry: { phase: 'backoff', failedAttempt } });
+      const checkpoint = adapter.checkpoint();
+      adapter = new TranscriptWireAdapter('child');
+      adapter.restore(checkpoint);
+      loop('step.begin', failedAttempt + 1);
+      expect(last()).toMatchObject({ stepId: `step-${failedAttempt + 1}`, state: 'running',
+        retry: { phase: 'request', failedAttempt, nextAttempt: failedAttempt + 1 },
+      });
+      expect(transcript.getTurn('t0')?.steps.at(-2)?.state).toBe('interrupted');
+    }
+    loop('step.end', 3, 'stop');
+    expect(last()?.state).toBe('completed');
+    expect(last()?.retry).toBeUndefined();
+    loop('step.begin', 4);
+    expect(last()?.retry).toBeUndefined();
   });
 
   it('restores durable step interruption reasons and clears superseded retry progress', () => {

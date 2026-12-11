@@ -3163,17 +3163,17 @@ const TurnStatusLine = memo(function TurnStatusLine({
     (elapsedMs: number) => (elapsedMs >= TURN_CLOCK_AFTER_MS ? formatWorkingDuration(elapsedMs, t) : ''),
     [t],
   );
-  // A provider retry names the wait: cause + attempt counter + backoff delay,
-  // in warn tone, so a failing relay reads as such instead of a stuck tool.
-  const retryText =
-    retry === undefined
-      ? undefined
-      : t('transcript.turnRetrying', {
-          cause: retry.statusCode !== undefined ? String(retry.statusCode) : (retry.errorName ?? '?'),
-          attempt: String(retry.failedAttempt),
-          max: String(retry.maxAttempts),
-          delay: time.formatDuration(retry.delayMs),
-        });
+  let retryText: string | undefined;
+  if (retry !== undefined) {
+    const values = {
+      cause: retry.statusCode !== undefined ? String(retry.statusCode) : (retry.errorName ?? '?'),
+      attempt: String(retry.failedAttempt),
+      max: String(retry.maxAttempts),
+    };
+    retryText = retry.phase === 'request'
+      ? t('transcript.turnRetryingRequest', values)
+      : t('transcript.turnRetrying', { ...values, delay: time.formatDuration(retry.delayMs) });
+  }
   return (
     <div
       role="status"

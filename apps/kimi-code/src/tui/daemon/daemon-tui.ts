@@ -1860,7 +1860,7 @@ export class DaemonTUI {
               errorName: view.turnRetry.errorName ?? 'Error',
               errorMessage: view.turnRetry.errorMessage ?? '',
               statusCode: view.turnRetry.statusCode,
-              phase: 'backoff',
+              phase: view.turnRetry.phase === 'request' ? 'attempt' : 'backoff',
             },
       sessionTitle: view.session?.title ?? null,
       goal: view.goal,

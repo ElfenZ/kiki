@@ -2655,7 +2655,10 @@ describe('DaemonTUI commands', () => {
     expect(advanceTip).toHaveBeenCalledTimes(2);
   });
 
-  it('projects retry, todo, task, and context state into TUI chrome', () => {
+  it.each([
+    { phase: undefined, label: 'Retrying (attempt 2 of 3) in 4s', tuiPhase: 'backoff' },
+    { phase: 'request', label: 'Retrying (attempt 2 of 3)', tuiPhase: 'attempt' },
+  ] as const)('projects retry, todo, task, and context state into TUI chrome ($tuiPhase)', ({ phase, label, tuiPhase }) => {
     const { tui, internal } = driver();
     internal.renderSession({
       sessionId: 'session-1',

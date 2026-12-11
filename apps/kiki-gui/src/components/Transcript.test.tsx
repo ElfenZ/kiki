@@ -2367,6 +2367,17 @@ describe('live and event chrome', () => {
     expect(/\d/.test(status?.textContent ?? '')).toBe(expectDigit);
   });
 
+  it('shows the delay only while backing off, not while the retry request runs', async () => {
+    const { root, container } = makeRoot();
+    const state = { ...transcriptState([]), busy: true };
+    const retry = { failedAttempt: 1, maxAttempts: 3, delayMs: 4_000, statusCode: 503 };
+    const status = () => container.querySelector('[data-turn-status]')?.textContent;
+    await renderSettled(root, transcriptEl({ ...state, turnRetry: retry }));
+    expect(status()).toContain('Provider error (503) — retry 1/3 in ');
+    await renderSettled(root, transcriptEl({ ...state, turnRetry: { ...retry, phase: 'request' } }));
+    expect(status()).toBe('Provider error (503) — retry 1/3 in progress');
+  });
+
   it('drops the working status as soon as busy clears (turn ended)', async () => {
     const { root, container } = makeRoot();
     const state = {

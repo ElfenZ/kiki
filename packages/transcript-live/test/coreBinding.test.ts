@@ -2172,6 +2172,37 @@ describe('bindSessionTranscript', () => {
     await binding.dispose();
   });
 
+  it.each([true, false])('keeps the retry across wire and live step starts (wire first: %s)', async (wireFirst) => {
+    const agents = new FakeAgents();
+    const main = agents.add('main');
+    const store = new TranscriptStore('s1');
+    const binding = bindSessionTranscript(store, fakeSession(new SessionInteractionService(new TestSessionStateService()), agents));
+    try {
+      const loop = (type: 'step.begin' | 'step.end', step: number, finishReason?: string) =>
+        main.bus.emit(ev({ type: 'context.append_loop_event', event: { type, turnId: 0, step, uuid: `step-${step}`, finishReason } }));
+      const lastStep = () => store.getAgent('main')?.getTurn('t0')?.steps.at(-1);
+      main.bus.emit(ev({ type: 'turn.started', turnId: 0, origin: { kind: 'user' } }));
+      loop('step.begin', 1);
+      loop('step.end', 1, 'error');
+      main.bus.emit(ev({ type: 'turn.step.retrying', turnId: 0, step: 1, stepId: 'step-1',
+        failedAttempt: 1, nextAttempt: 2, maxAttempts: 3, delayMs: 100, errorName: 'Error', errorMessage: 'retry',
+      }));
+      expect(lastStep()?.retry?.phase).toBe('backoff');
+      if (wireFirst) loop('step.begin', 2);
+      main.bus.emit(ev({ type: 'turn.step.started', turnId: 0, step: 2, stepId: 'step-2' }));
+      expect(lastStep()).toMatchObject({ stepId: 'step-2', state: 'running', retry: { phase: 'request' } });
+      if (!wireFirst) loop('step.begin', 2);
+      expect(lastStep()?.retry?.phase).toBe('request');
+      loop('step.end', 2, 'stop');
+      expect(lastStep()?.retry).toBeUndefined();
+      main.bus.emit(ev({ type: 'turn.step.started', turnId: 0, step: 2, stepId: 'step-2' }));
+      expect(lastStep()?.state).toBe('completed');
+      expect(lastStep()?.retry).toBeUndefined();
+    } finally {
+      await binding.dispose();
+    }
+  });
+
   it('routes task notifications and subagent lifecycle through one live owner', async () => {
     const agents = new FakeAgents();
     const main = agents.add('main');

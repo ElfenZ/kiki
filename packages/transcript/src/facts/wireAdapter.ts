@@ -104,6 +104,7 @@ export interface TranscriptWireAdapterCheckpoint {
   readonly steps: readonly [string, { readonly stepId: string; readonly ordinal: number }][];
   readonly turnIdByStepId: readonly [string, string][];
   readonly stepHeaders: readonly [string, StepHeader][];
+  readonly pendingRetrySteps?: readonly [string, string][];
   readonly stepIdsByTurn: readonly [string, readonly string[]][];
   readonly runningStepIdsByTurn: readonly [string, readonly string[]][];
   readonly tools: readonly [string, { readonly turnId: string; readonly stepId: string; readonly frame: ToolCallFrame }][];
@@ -158,6 +159,7 @@ export class TranscriptWireAdapter {
   readonly #steps = new Map<string, { stepId: string; ordinal: number }>();
   readonly #turnIdByStepId = new Map<string, string>();
   readonly #stepHeaders = new Map<string, StepHeader>();
+  readonly #pendingRetrySteps = new Map<string, string>();
   readonly #stepIdsByTurn = new Map<string, Set<string>>();
   readonly #runningStepIdsByTurn = new Map<string, Set<string>>();
   readonly #tools = new Map<string, { turnId: string; stepId: string; frame: ToolCallFrame }>();
@@ -229,6 +231,11 @@ export class TranscriptWireAdapter {
     return bytes;
   }
 
+  pendingRetryStep(turnId: string): StepHeader | undefined {
+    const stepId = this.#pendingRetrySteps.get(turnId);
+    return stepId === undefined ? undefined : this.#stepHeaders.get(stepId);
+  }
+
   checkpoint(): TranscriptWireAdapterCheckpoint {
     return {
       version: 2,
@@ -239,6 +246,7 @@ export class TranscriptWireAdapter {
       steps: [...this.#steps],
       turnIdByStepId: [...this.#turnIdByStepId],
       stepHeaders: [...this.#stepHeaders],
+      pendingRetrySteps: [...this.#pendingRetrySteps],
       stepIdsByTurn: [...this.#stepIdsByTurn].map(([key, value]) => [key, [...value]]),
       runningStepIdsByTurn: [...this.#runningStepIdsByTurn].map(([key, value]) => [key, [...value]]),
       tools: [...this.#tools],
@@ -321,6 +329,7 @@ export class TranscriptWireAdapter {
     replaceMap(this.#steps, checkpoint.steps);
     replaceMap(this.#turnIdByStepId, checkpoint.turnIdByStepId);
     replaceMap(this.#stepHeaders, checkpoint.stepHeaders);
+    replaceMap(this.#pendingRetrySteps, checkpoint.pendingRetrySteps ?? []);
     replaceSetMap(this.#stepIdsByTurn, checkpoint.stepIdsByTurn);
     replaceSetMap(this.#runningStepIdsByTurn, checkpoint.runningStepIdsByTurn);
     replaceMap(this.#tools, checkpoint.tools);
@@ -462,6 +471,9 @@ export class TranscriptWireAdapter {
       const frame: ToolCallFrame = { ...hit.frame, state: 'interrupted', endedAt };
       this.storeTool(toolCallId, { ...hit, frame });
       operations.push({ op: 'frame.upsert', turnId: hit.turnId, stepId: hit.stepId, frame });
+    }
+    for (const turnId of this.#pendingRetrySteps.keys()) {
+      if (!preserveOpenTurnIds?.has(turnId)) this.#pendingRetrySteps.delete(turnId);
     }
     for (const [stepId, previous] of this.#stepHeaders) {
       if (previous.state !== 'running' || preserveOpenTurnIds?.has(previous.turnId)) continue;
@@ -1564,6 +1576,7 @@ export class TranscriptWireAdapter {
       const stepOrdinal = numberOf(record['step']);
       const reason = stringOf(record['reason']);
       if (turnId === undefined || stepOrdinal === undefined || reason === undefined) return [];
+      this.#pendingRetrySteps.delete(turnId);
       const recordStepId = stringOf(record['stepId']);
       const existing =
         (recordStepId === undefined ? undefined : this.#stepHeaders.get(recordStepId)) ??
@@ -1610,9 +1623,10 @@ export class TranscriptWireAdapter {
         ordinal: stepOrdinal,
         state: 'running',
         startedAt: existing?.startedAt ?? isoOf(record.time),
-        retry: { failedAttempt, nextAttempt, maxAttempts, delayMs, errorName, errorMessage,
+        retry: { phase: 'backoff', failedAttempt, nextAttempt, maxAttempts, delayMs, errorName, errorMessage,
           statusCode: numberOf(record['statusCode']) },
       };
+      this.#pendingRetrySteps.set(turnId, stepId);
       this.storeStep(stepId, step);
       return [this.ensureTurn(turnId), { op: 'step.upsert', turnId, step }];
     }
@@ -1620,6 +1634,7 @@ export class TranscriptWireAdapter {
       const cancelTurnId = turnIdOf(record['turnId'], this.#currentTurnId);
       const userCancelled = record['reason'] === 'user_cancelled';
       if (cancelTurnId !== undefined) {
+        this.#pendingRetrySteps.delete(cancelTurnId);
         this.#cancelRequests.set(cancelTurnId, userCancelled ? 'user' : 'aborted');
       }
       return record['target'] === 'active' && userCancelled
@@ -2351,6 +2366,14 @@ export class TranscriptWireAdapter {
       if (turnId === undefined) return [];
       const stepId = stringOf(event['uuid']) ?? `${this.recordIdentity(ordinal)}:step`;
       const stepOrdinal = numberOf(event['step']) ?? 1;
+      const pendingStep = this.pendingRetryStep(turnId);
+      this.#pendingRetrySteps.delete(turnId);
+      const operations: TranscriptOperation[] = [this.ensureTurn(turnId)];
+      if (pendingStep !== undefined && pendingStep.stepId !== stepId) {
+        const failedStep: StepHeader = { ...pendingStep, state: 'interrupted', endedAt: pendingStep.endedAt ?? isoOf(time) };
+        this.storeStep(failedStep.stepId, failedStep);
+        operations.push({ op: 'step.upsert', turnId, step: failedStep });
+      }
       const step: StepHeader = {
         kind: 'step',
         stepId,
@@ -2358,11 +2381,12 @@ export class TranscriptWireAdapter {
         ordinal: stepOrdinal,
         state: 'running',
         startedAt: isoOf(time),
+        retry: pendingStep?.retry === undefined ? undefined : { ...pendingStep.retry, phase: 'request' },
       };
       this.#steps.set(turnId, { stepId, ordinal: stepOrdinal });
       this.storeStep(stepId, step);
       return [
-        this.ensureTurn(turnId),
+        ...operations,
         { op: 'step.upsert', turnId, step },
         ...this.takePendingSteers(turnId, stepId),
         ...this.takePendingTaskNotifications(turnId, stepId),
@@ -2383,6 +2407,7 @@ export class TranscriptWireAdapter {
     const stepId = stringOf(event['uuid']);
     const turnId = turnIdOf(event['turnId'], undefined) ?? this.turnForStep(stepId);
     if (turnId === undefined || stepId === undefined) return [];
+    this.#pendingRetrySteps.delete(turnId);
     const ordinal = numberOf(event['step']) ?? this.#steps.get(turnId)?.ordinal ?? 1;
     const usage = usageOf(event['usage']);
     if (usage !== undefined) {
@@ -2712,6 +2737,7 @@ export class TranscriptWireAdapter {
     const n = numberOf(record['turnId']);
     if (n === undefined) return [];
     const turnId = `t${n}`;
+    this.#pendingRetrySteps.delete(turnId);
     this.#pendingTaskNotifications.delete(turnId);
     const previous = this.#turnHeaders.get(turnId) ?? this.lookups?.turn?.(turnId);
     if (previous === undefined && !this.#turnIds.has(turnId)) return [];
@@ -2731,7 +2757,12 @@ export class TranscriptWireAdapter {
       if (!runningStepIds?.has(stepId)) continue;
       const previousStep = this.#stepHeaders.get(stepId);
       if (previousStep === undefined) continue;
-      const step: StepHeader = { ...previousStep, state: 'interrupted', endedAt };
+      const step: StepHeader = {
+        ...previousStep,
+        state: 'interrupted',
+        endedAt,
+        retry: previousStep.retry?.phase === 'request' ? undefined : previousStep.retry,
+      };
       this.storeStep(stepId, step);
       operations.push({ op: 'step.upsert', turnId, step });
     }
@@ -3086,6 +3117,7 @@ export class TranscriptWireAdapter {
       this.#stepUsages.delete(turnId);
       this.#pendingSteers.delete(turnId);
       this.#pendingTaskNotifications.delete(turnId);
+      this.#pendingRetrySteps.delete(turnId);
       this.#cancelRequests.delete(turnId);
       this.#unpairedSteerCredits.delete(turnId);
       for (const stepId of this.#stepIdsByTurn.get(turnId) ?? []) {

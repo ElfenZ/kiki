@@ -238,6 +238,7 @@ export interface LiveAdapterLookups {
   readonly stepOrdinal?: LiveAdapterStepOrdinalLookup;
   readonly turn?: LiveAdapterTurnLookup;
   readonly turnDetails?: LiveAdapterTurnDetailsLookup;
+  readonly pendingRetryStep?: (turnId: string) => StepHeader | undefined;
   readonly task?: (taskId: string) => TranscriptTask | undefined;
   readonly goal?: () => GoalMeta | undefined;
 }
@@ -569,9 +570,12 @@ export class AgentTranscriptLiveAdapter {
       for (const frame of frames) {
         if (frame.kind === 'tool') closeFrame({ turnId, stepId: persistedStep.stepId, frame });
       }
+      closedSteps.add(persistedStep.stepId);
       if (persistedStep.state !== 'running') continue;
-      const step: StepHeader = { ...previous, state: 'interrupted', endedAt };
-      closedSteps.add(step.stepId);
+      const step: StepHeader = {
+        ...previous, state: 'interrupted', endedAt,
+        retry: previous.retry?.phase === 'request' ? undefined : previous.retry,
+      };
       ops.push({ op: 'step.upsert', turnId, step });
     }
     for (const hit of this.toolFrames.values()) {
@@ -580,9 +584,13 @@ export class AgentTranscriptLiveAdapter {
     if (
       this.currentStep !== undefined &&
       this.currentStep.state === 'running' &&
+      this.currentStep.turnId === turnId &&
       !closedSteps.has(this.currentStep.stepId)
     ) {
-      const step: StepHeader = { ...this.currentStep, state: 'interrupted', endedAt };
+      const step: StepHeader = {
+        ...this.currentStep, state: 'interrupted', endedAt,
+        retry: this.currentStep.retry?.phase === 'request' ? undefined : this.currentStep.retry,
+      };
       ops.push({ op: 'step.upsert', turnId: step.turnId, step });
     }
     const prev =
@@ -658,6 +666,12 @@ export class AgentTranscriptLiveAdapter {
     const turnId = `t${event.turnId}`;
     const stepId = event.stepId ?? `${turnId}.${event.step}`;
     const persisted = this.lookups?.turnDetails?.(turnId)?.steps.find((step) => step.stepId === stepId);
+    const previous = this.lookups?.pendingRetryStep === undefined
+      ? this.currentStep
+      : this.lookups.pendingRetryStep(turnId);
+    const backoff = previous?.turnId === turnId && previous.ordinal < event.step &&
+      previous.state === 'running' && previous.retry?.phase === 'backoff' ? previous : undefined;
+    const startedAt = persisted?.startedAt ?? (event.time === undefined ? nowIso() : epochMsToIso(event.time));
     this.stepOrdinals.set(turnId, event.step);
     this.currentStep = {
       kind: 'step',
@@ -665,14 +679,23 @@ export class AgentTranscriptLiveAdapter {
       turnId,
       ordinal: event.step,
       state: persisted?.state ?? 'running',
-      startedAt: persisted?.startedAt ?? (event.time === undefined ? nowIso() : epochMsToIso(event.time)),
+      startedAt,
       endedAt: persisted?.endedAt,
       providerResponseId: persisted?.providerResponseId,
+      retry: persisted === undefined && backoff?.retry !== undefined
+        ? { ...backoff.retry, phase: 'request' }
+        : persisted?.state === 'running' ? persisted.retry : undefined,
     };
     this.frameOrdinal = 0;
     this.openText = undefined;
     this.openThinking = undefined;
-    const operations: TranscriptOperation[] = [{ op: 'step.upsert', turnId, step: this.currentStep }];
+    const operations: TranscriptOperation[] = [];
+    if (backoff !== undefined) {
+      operations.push({ op: 'step.upsert', turnId, step: {
+        ...backoff, state: 'interrupted', endedAt: backoff.endedAt ?? startedAt,
+      } });
+    }
+    operations.push({ op: 'step.upsert', turnId, step: this.currentStep });
     for (const notification of this.pendingTaskNotifications.splice(0)) {
       operations.push(this.taskNotificationOp(notification, turnId, stepId));
     }
@@ -767,6 +790,65 @@ export class AgentTranscriptLiveAdapter {
       timing: persisted?.timing ?? prev?.timing,
       endReason: persisted?.endReason ?? event.reason,
       endMessage: event.message ?? persisted?.endMessage,
+    };
+    ops.push({ op: 'step.upsert', turnId, step: this.currentStep });
+    return ops;
+  }
+
+  /**
+   * The failed step carries the backoff until the next step starts the retry request.
+   */
+  private onStepRetrying(event: {
+    turnId: number;
+    step: number;
+    stepId?: string;
+    failedAttempt: number;
+    nextAttempt: number;
+    maxAttempts: number;
+    delayMs: number;
+    errorName: string;
+    errorMessage: string;
+    statusCode?: number;
+  }): TranscriptOperation[] {
+    const ops: TranscriptOperation[] = [];
+    const turnId = `t${event.turnId}`;
+    const steps = this.lookups?.turnDetails?.(turnId)?.steps;
+    const persisted =
+      (event.stepId === undefined ? undefined : steps?.find((step) => step.stepId === event.stepId)) ??
+      steps?.findLast((step) => step.ordinal === event.step);
+    const matchingCurrent =
+      this.currentStep !== undefined &&
+      this.currentStep.turnId === turnId &&
+      (event.stepId !== undefined ? this.currentStep.stepId === event.stepId : this.currentStep.ordinal === event.step)
+        ? this.currentStep
+        : undefined;
+    const stepId = event.stepId ?? persisted?.stepId ?? matchingCurrent?.stepId ?? `${turnId}.${event.step}`;
+    const prev = matchingCurrent?.stepId === stepId ? matchingCurrent : undefined;
+    let persistedHeader: StepHeader | undefined;
+    if (persisted !== undefined) {
+      const { frames: _frames, ...header } = persisted;
+      void _frames;
+      persistedHeader = header;
+    }
+    this.currentStep = {
+      ...persistedHeader,
+      ...prev,
+      kind: 'step',
+      stepId,
+      turnId,
+      ordinal: event.step,
+      state: 'running',
+      startedAt: persisted?.startedAt ?? prev?.startedAt,
+      retry: {
+        phase: 'backoff',
+        failedAttempt: event.failedAttempt,
+        nextAttempt: event.nextAttempt,
+        maxAttempts: event.maxAttempts,
+        delayMs: event.delayMs,
+        errorName: event.errorName,
+        errorMessage: event.errorMessage,
+        statusCode: event.statusCode,
+      },
     };
     ops.push({ op: 'step.upsert', turnId, step: this.currentStep });
     return ops;
