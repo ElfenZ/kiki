@@ -27,7 +27,7 @@ import {
   type Locale,
   type PluralBase,
 } from '@kiki/session-core/i18n';
-import { formatDuration, formatTokens, relativeTime, timeUntil } from '@kiki/session-core/util';
+import { formatDuration, formatTokens, relativeTime, relativeTimeCompact, timeUntil } from '@kiki/session-core/util';
 
 export type { Locale } from '@kiki/session-core/i18n';
 
@@ -42,6 +42,7 @@ function fill(text: string, params?: I18nParams): string {
 
 export interface TimeFormatters {
   readonly relativeTime: (iso: string) => string;
+  readonly relativeTimeCompact: (iso: string) => string;
   readonly timeUntil: (iso: string) => string;
   readonly formatDuration: (ms: number) => string;
   readonly formatTokens: (count: number) => string;
@@ -172,6 +173,7 @@ export function I18nProvider({
     const absoluteCache = new Map<string, string>();
     return {
       relativeTime: (iso) => relativeTime(iso, locale),
+      relativeTimeCompact: (iso) => relativeTimeCompact(iso, locale),
       timeUntil: (iso) => timeUntil(iso, locale),
       formatDuration: (ms) => formatDuration(ms, locale),
       formatTokens,

@@ -5869,7 +5869,7 @@ const SessionRow = memo(function SessionRow({
               className="sidebar-row-time shrink-0 whitespace-nowrap text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums"
             >
               {/* The row's own activity — not the family aggregate that ordered it. */}
-              <RelativeTime at={session.own_updated_at ?? session.updated_at} />
+              <RelativeTime compact at={session.own_updated_at ?? session.updated_at} />
             </span>
           </span>
           {hasFacts ? (
@@ -6124,7 +6124,7 @@ const RoomConversationRow = memo(function RoomConversationRow({
               data-room-time
               className="sidebar-row-time shrink-0 whitespace-nowrap text-right text-[12px] leading-4 font-normal text-ink-faint tabular-nums"
             >
-              <RelativeTime at={item.updated_at} />
+              <RelativeTime compact at={item.updated_at} />
             </span>
           </span>
           {hasFacts ? (
