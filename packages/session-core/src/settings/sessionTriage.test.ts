@@ -13,6 +13,7 @@ import {
   isAttentionCursorSame,
   nextSnoozeExpiryMs,
   resetConversationTriage,
+  retainPendingConversations,
   settleConversation,
   snoozeConversation,
   subscribeConversationTriage,
@@ -106,14 +107,18 @@ describe('classifyConversationTriage', () => {
     }
   });
 
-  it('keeps read idle items hidden unless actively snoozed or archived at the same cursor', () => {
+  it('keeps read idle items active only with same-cursor pending or a woken snooze', () => {
+    const pending: TriageRecord = { s: 'pending', epoch: 'ep-1', seq: 10, t: 100 };
     const settled: TriageRecord = { s: 'settled', epoch: 'ep-1', seq: 10, t: 100 };
     const archived: TriageRecord = { s: 'archived', epoch: 'ep-1', seq: 10, t: 100 };
+    const read = { needsYou: false, busy: false, unread: false, cursor };
 
-    expect(classifyConversationTriage({ needsYou: false, busy: false, unread: false, cursor }, undefined, 1000)).toBe('hidden');
-    expect(classifyConversationTriage({ needsYou: false, busy: false, unread: false, cursor }, settled, 1000)).toBe('hidden');
-    expect(classifyConversationTriage({ needsYou: false, busy: false, unread: false, cursor }, archived, 1000)).toBe('archived');
-    expect(classifyConversationTriage({ needsYou: false, busy: false, unread: false, cursor: nextCursor }, archived, 1000)).toBe('hidden');
+    expect(classifyConversationTriage(read, undefined, 1000)).toBe('hidden');
+    expect(classifyConversationTriage(read, pending, 1000)).toBe('active');
+    expect(classifyConversationTriage(read, settled, 1000)).toBe('hidden');
+    expect(classifyConversationTriage(read, archived, 1000)).toBe('archived');
+    expect(classifyConversationTriage({ ...read, cursor: nextCursor }, pending, 1000)).toBe('hidden');
+    expect(classifyConversationTriage({ ...read, cursor: nextCursor }, archived, 1000)).toBe('hidden');
   });
 });
 
@@ -185,7 +190,7 @@ describe('conversationTriage store', () => {
     expect(conversationTriageSnapshot()[keyB]).toMatchObject({ s: 'snoozed', u: 9000 });
   });
 
-  it('clears only marks whose cursors changed and computes the earliest future snooze expiry', () => {
+  it('clears only marks whose cursors advanced and computes the earliest future snooze expiry', () => {
     snoozeConversation(refA, { epoch: 'ep-1', seq: 5 }, 4000, 'completed', 1000);
     snoozeConversation(refB, { seq: 2 }, 9000, 'failed', 1000);
 
@@ -195,14 +200,14 @@ describe('conversationTriage store', () => {
 
     const cleared = clearChangedTriageMarks([
       { ref: refA, cursor: { epoch: 'ep-1', seq: 6 } },
-      { ref: refB, cursor: { seq: 2 } },
+      { ref: refB, cursor: { seq: 1 } },
     ]);
     expect(cleared).toBe(1);
     expect(conversationTriageSnapshot()[keyA]).toBeUndefined();
     expect(conversationTriageSnapshot()[keyB]).toBeDefined();
   });
 
-  it('prunes entries older than 30 days while retaining active future snoozes and marks past 300 sessions', () => {
+  it('prunes entries older than 30 days but keeps pending, active future snoozes and marks past 300 sessions', () => {
     const DAY = 24 * 60 * 60 * 1000;
     const base = 1_700_000_000_000;
     const seeded: Record<string, TriageRecord> = {};
@@ -217,13 +222,18 @@ describe('conversationTriage store', () => {
 
     localStorage.setItem('kiki.conversationTriage.v1', JSON.stringify(seeded));
 
-    settleConversation(refA, { seq: 1 }, 'completed', base + 400_000);
+    retainPendingConversations([
+      { ref: refA, cursor: { epoch: 'ep-1', seq: 3 }, reason: 'completed' },
+      { ref: { spaceKey: 'main', kind: 'session', id: 's-0' }, cursor: { seq: 1 } },
+    ], base - 31 * DAY);
+    // The next transaction re-reads storage and prunes other old marks.
+    settleConversation(refB, { seq: 1 }, 'completed', base + 400_000);
     const snap = conversationTriageSnapshot();
-    expect(Object.keys(snap)).toHaveLength(312);
+    expect(Object.keys(snap)).toHaveLength(313);
     expect(snap[staleKey]).toBeUndefined();
     expect(snap[futureSnoozeKey]).toBeDefined();
-    expect(snap[keyA]).toBeDefined();
-    expect(snap[encodeConversationRef({ spaceKey: 'main', kind: 'session', id: 's-0' })]).toBeDefined();
+    expect(snap[keyA]).toEqual({ s: 'pending', epoch: 'ep-1', seq: 3, reason: 'completed', t: base - 31 * DAY });
+    expect(snap[encodeConversationRef({ spaceKey: 'main', kind: 'session', id: 's-0' })]?.s).toBe('settled');
     expect(snap[encodeConversationRef({ spaceKey: 'main', kind: 'session', id: 's-309' })]).toBeDefined();
   });
 });

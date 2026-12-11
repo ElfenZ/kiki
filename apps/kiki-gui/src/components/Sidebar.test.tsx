@@ -24,6 +24,7 @@ import { ApiError } from '@kiki/session-core/transport';
 import {
   DEFAULT_PINNED_NAV_ITEMS,
   DEFAULT_SESSION_LIST_FILTERS,
+  markConversationSeen,
   markSessionSeen,
   readLayoutPreferences,
   resetConversationSeen,
@@ -35,7 +36,7 @@ import {
 import { HostProvider, browserHost, type HostAdapter } from '../host';
 import { I18nProvider } from '../i18n';
 import type { SearchMessageHit, SearchMessagesResponse } from '../lib/client';
-import { resetPendingConversationOpens } from '../lib/conversationOpen';
+import { commitPendingConversationOpen, resetPendingConversationOpens } from '../lib/conversationOpen';
 import { registerScopeNavigation } from '../lib/navScope';
 import { clearToasts, getToasts } from '../lib/toasts';
 import {
@@ -4634,38 +4635,75 @@ describe('Sidebar Vibe42 Inbox-Zero, zero-jank pin, triage, 72h cold fold & opti
     expect(stored['sidebarMode']).toBeUndefined();
   });
 
-  it('holds a clicked unread done row in place (zero-jank viewing pin) with cleared dot until settled, busy, or navigated away', async () => {
-    const s1 = { ...session('s-1'), title: 'First done', last_turn_reason: 'completed' as const, last_seq: 8, updated_at: '2026-10-06T11:00:00Z' };
-    const s2 = { ...session('s-2'), title: 'Second done', last_turn_reason: 'completed' as const, last_seq: 6, updated_at: '2026-10-06T10:00:00Z' };
-    const mounted = await mount({
-      sidebarMode: 'inbox',
-      sessions: [s1, s2],
-      sessionGroups: [{ key: 'today', label: 'Today', items: [s1, s2] }],
-      nowMs: FIXTURE_NOW_MS,
-    });
-    const row1 = mounted.container.querySelector<HTMLElement>('[data-inbox-row="s-1"]')!;
-    expect(row1.dataset['inboxUnread']).toBe('true');
+  it('keeps a clicked done row in the inbox after refresh, without relighting its dot on undo', async () => {
+    const cursor = { epoch: 'e1', seq: 8 };
+    const done = { ...session('s-done'), last_turn_reason: 'completed' as const, last_seq: 8, attention_cursor: cursor };
+    const ref = { spaceKey: 'main', kind: 'session' as const, id: done.id };
+    const props = { sidebarMode: 'inbox' as const, sessions: [done], nowMs: FIXTURE_NOW_MS };
+    const selectRow = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-inbox-active-list] [data-inbox-row="s-done"]');
+    const mounted = await mount(props);
+    expect(selectRow(mounted.container)?.dataset['inboxUnread']).toBe('true');
 
-    // Click s-1: unread dot clears synchronously AND row stays pinned in active stream.
-    await act(async () => {
-      row1.querySelector<HTMLButtonElement>('button')!.click();
-    });
-    const pinnedRow = mounted.container.querySelector<HTMLElement>('[data-inbox-row="s-1"]');
-    expect(pinnedRow).not.toBeNull();
-    expect(pinnedRow!.dataset['inboxUnread']).toBe('false');
+    await act(async () => { selectRow(mounted.container)!.querySelector('button')!.click(); });
+    expect(selectRow(mounted.container)?.dataset['inboxUnread']).toBe('false');
+    expect(selectRow(mounted.container)?.querySelector('[data-sidebar-dot]')).toBeNull();
+    expect(mounted.container.querySelector('[data-activity-badge]')).toBeNull();
+    await act(async () => { commitPendingConversationOpen(ref, cursor, true); });
+    await mounted.render({ ...props, sidebarMode: 'sessions', activeSessionId: 'another-session' });
+    await mounted.render({ ...props, activeSessionId: 'another-session' });
+    expect(selectRow(mounted.container)?.dataset['inboxUnread']).toBe('false');
+    await act(async () => { mounted.root.unmount(); });
+    // Re-read the persisted store instead of reusing its module-level cache.
+    window.dispatchEvent(new StorageEvent('storage', { key: 'kiki.conversationTriage.v1', storageArea: localStorage }));
+    const reloaded = await mount(props);
+    expect(selectRow(reloaded.container)?.dataset['inboxUnread']).toBe('false');
 
-    // Settle via ✓ button (or e): row disappears from active stream immediately.
-    await act(async () => {
-      pinnedRow?.querySelector<HTMLButtonElement>('[data-inbox-action="settle"]')!.click();
-    });
-    expect(mounted.container.querySelector('[data-inbox-row="s-1"]')).toBeNull();
-    expect(mounted.container.querySelector('[data-inbox-row="s-2"]')).not.toBeNull();
+    const finish = () => {
+      selectRow(reloaded.container)!.querySelector<HTMLButtonElement>('[data-inbox-action="settle"]')!.click();
+    };
+    await act(async () => { finish(); });
+    expect(selectRow(reloaded.container)).toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u' })); });
+    expect(selectRow(reloaded.container)?.dataset['inboxUnread']).toBe('false');
 
-    // Press u (undo): s-1 returns cleanly to active stream!
+    await act(async () => { finish(); });
+    await reloaded.render({ ...props, sessions: [{ ...done, attention_cursor: { ...cursor, seq: 9 }, last_seq: 9 }] });
+    expect(selectRow(reloaded.container)?.dataset['inboxUnread']).toBe('true');
+
     await act(async () => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u' }));
+      reloaded.container.querySelector<HTMLButtonElement>('[data-sidebar-inbox-mark-all-read]')!.click();
     });
-    expect(mounted.container.querySelector('[data-inbox-row="s-1"]')).not.toBeNull();
+    expect(selectRow(reloaded.container)?.dataset['inboxUnread']).toBe('false');
+    expect(reloaded.container.querySelector('[data-sidebar-inbox-count]')).toBeNull();
+  });
+
+  it('keeps a run that finished while being viewed pending after leaving, until snoozed or archived', async () => {
+    const running = { ...session('s-run'), busy: true, executing: true, last_seq: 3 };
+    const done = { ...running, busy: false, executing: false, last_seq: 4, last_turn_reason: 'completed' as const };
+    const props = { sidebarMode: 'inbox' as const, nowMs: FIXTURE_NOW_MS };
+    const { container, render } = await mount({ ...props, activeSessionId: running.id, sessions: [running] });
+    const selectRow = () => container.querySelector<HTMLElement>('[data-inbox-active-list] [data-inbox-row="s-run"]');
+    expect(selectRow()?.querySelector('[data-sidebar-dot="working"]')).not.toBeNull();
+
+    // The conversation view can record the new cursor before the sidebar sees the run end.
+    await act(async () => { markConversationSeen({ spaceKey: 'main', kind: 'session', id: done.id }, { seq: 4 }); });
+    await render({ ...props, activeSessionId: done.id, sessions: [done] });
+    await render({ ...props, activeSessionId: 'another-session', sessions: [done] });
+    expect(selectRow()?.dataset['inboxUnread']).toBe('false');
+    expect(container.querySelector('[data-activity-badge]')).toBeNull();
+
+    await act(async () => { selectRow()!.querySelector<HTMLButtonElement>('[data-inbox-action="snooze"]')!.click(); });
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-snooze-preset="1h"]')!.click(); });
+    expect(selectRow()).toBeNull();
+    expect(container.querySelector('[data-inbox-drawer="snoozed"]')).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u' })); });
+    expect(selectRow()?.dataset['inboxUnread']).toBe('false');
+
+    await act(async () => { selectRow()!.querySelector<HTMLButtonElement>('[data-inbox-action="archive"]')!.click(); });
+    expect(selectRow()).toBeNull();
+    expect(container.querySelector('[data-inbox-drawer="archived"]')).not.toBeNull();
+    await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u' })); });
+    expect(selectRow()?.dataset['inboxUnread']).toBe('false');
   });
 
   it('supports snooze (with wake-now), reversible inbox archive (with restore), omits settle on needsYou, and shows All clear when empty', async () => {

@@ -1787,7 +1787,7 @@ export function Sidebar({
     for (const item of active) {
       if (item.triageClass !== 'active') continue;
       if (item.needsYou) needsYouCount += 1;
-      else unreadCount += 1;
+      else if (item.unread) unreadCount += 1;
     }
     return {
       active,
@@ -1949,7 +1949,7 @@ export function Sidebar({
     const rollback = () => {
       handle.cancel();
       if (options?.pinItem !== undefined && !opensSeparateWindow) {
-        inboxTriage.clearViewingPin(options.pinItem.encodedKey);
+        inboxTriage.clearViewingPin();
       }
     };
     const opensInSpaChildPlace =
