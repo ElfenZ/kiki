@@ -42,6 +42,7 @@ import type {
   ShellStarted,
 } from '@kiki/agent-core-v2/agent/shellCommand/shellCommandService';
 import type { SkillActivated } from '@kiki/agent-core-v2/agent/skill/skillOps';
+import type { TurnStepRetrying } from '@kiki/agent-core-v2/agent/stepRetry/stepRetryService';
 import type {
   TaskNotified,
   TaskStarted,
@@ -156,6 +157,7 @@ export type LiveAdapterBusEvent =
   | ({ readonly type: 'turn.step.started' } & TurnStepStarted)
   | ({ readonly type: 'turn.step.completed' } & TurnStepCompleted)
   | ({ readonly type: 'turn.step.interrupted' } & TurnStepInterrupted)
+  | ({ readonly type: 'turn.step.retrying' } & TurnStepRetrying)
   | ({ readonly type: 'assistant.delta' } & AssistantDelta)
   | ({ readonly type: 'thinking.delta' } & ThinkingDelta)
   | ({ readonly type: 'response.attempt.discarded' } & ResponseAttemptDiscarded)
@@ -377,6 +379,8 @@ export class AgentTranscriptLiveAdapter {
         return this.onStepCompleted(event);
       case 'turn.step.interrupted':
         return this.onStepFinished(event);
+      case 'turn.step.retrying':
+        return this.onStepRetrying(event);
       case 'assistant.delta':
         return this.onTextDelta(event, 'assistant');
       case 'thinking.delta':
