@@ -12,7 +12,7 @@ import {
   type I18nKey,
 } from './locale';
 import { ApiError } from '../transport';
-import { formatDuration, relativeTime, timeUntil } from '../util/time';
+import { formatDuration, relativeTime, relativeTimeCompact, timeUntil } from '../util/time';
 
 describe('detectLocale', () => {
   it('honors a stored explicit choice over the browser language', () => {
@@ -321,6 +321,16 @@ describe('localized time', () => {
     expect(relativeTime(iso(-45_000), 'zh')).toBe('45 秒前');
     expect(relativeTime(iso(-3_600_000 * 5), 'zh')).toBe('5 小时前');
     expect(relativeTime(iso(-3_600_000 * 24 * 3), 'zh')).toBe('3 天前');
+  });
+
+  it.each([
+    [-59_000, 'now', '刚刚'],
+    [-60_000, '1m', '1分'],
+    [-3_600_000, '1h', '1时'],
+    [-86_400_000, '1d', '1天'],
+  ] as const)('renders compact relative time at offset %i in both locales', (offset, en, zh) => {
+    expect(relativeTimeCompact(iso(offset), 'en')).toBe(en);
+    expect(relativeTimeCompact(iso(offset), 'zh')).toBe(zh);
   });
 
   it('renders countdown phrasing per locale', () => {
