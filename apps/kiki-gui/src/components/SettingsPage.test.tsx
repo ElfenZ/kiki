@@ -448,6 +448,9 @@ describe('SettingsPage panel scopes', () => {
 
   it('says nothing about where changes go while connected to the local server', async () => {
     const general = await renderSettings('/settings/general');
+    const column = general.querySelector('[data-settings-scroll] > .mx-auto');
+    expect(column?.classList).toContain('max-w-[max(720px,var(--kiki-chat-content-width,760px))]');
+    expect(column?.classList).toContain('has-[[data-detail-split=open]]:max-w-[max(1180px,var(--kiki-chat-content-width,760px))]');
     // Device cards on a device page carry no repeated tag.
     expect(general.querySelector('#st-card-composer [data-settings-panel-scope]')?.className).toContain('sr-only');
     for (const page of [general, await renderSettings('/settings/permissions')]) {
