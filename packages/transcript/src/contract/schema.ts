@@ -115,6 +115,7 @@ export const stepTimingSchema = z.object({
 });
 
 export const stepRetrySchema = z.object({
+  phase: z.enum(['backoff', 'request']).optional(),
   failedAttempt: z.number(),
   nextAttempt: z.number(),
   maxAttempts: z.number(),
