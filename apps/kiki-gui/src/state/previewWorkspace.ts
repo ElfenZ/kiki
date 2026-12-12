@@ -66,14 +66,18 @@ export interface PreviewTabsState {
 
 export const EMPTY_PREVIEW_TABS: PreviewTabsState = { tabs: [], active: null };
 
-export function hostFileResource(rawPath: string, cwd?: string): PreviewResource {
+export function isRelativePreviewPath(path: string): boolean {
+  return path !== '' && !/^(?:[\\/]|~[\\/]|[A-Za-z]:|file:\/\/)/iu.test(path);
+}
+
+export function hostFileResource(rawPath: string, cwd?: string, searchName?: string): PreviewResource {
   const trimmed = rawPath.trim();
   const path = /^file:\/\//iu.test(trimmed)
     ? normalizeHostFilePath(trimmed, cwd)
     : resolveHostPath(trimmed, cwd);
   const name = basenameOf(path);
   return {
-    source: { kind: 'host-file', path },
+    source: { kind: 'host-file', path, searchName: searchName ?? (isRelativePreviewPath(trimmed) ? name : undefined) },
     origin: { path, trusted: true },
     type: classifyResource({ name }),
     name,
@@ -172,7 +176,7 @@ export function normalizeTabInput(input: string | PreviewTab, cwd?: string): Pre
         ...input,
         resource: {
           ...input.resource,
-          source: { kind: 'host-file', path: resolvedPath },
+          source: { ...input.resource.source, path: resolvedPath, searchName: input.resource.source.searchName ?? basenameOf(resolvedPath) },
           origin:
             input.resource.origin !== undefined
               ? { ...input.resource.origin, path: resolveHostPath(input.resource.origin.path, cwd) }
@@ -207,6 +211,13 @@ export function openPreviewTab(
     ) {
       const updated = [...state.tabs];
       updated[existingIndex] = tab;
+      return { tabs: updated, active: key };
+    }
+    if (tab.kind === 'resource' && tab.resource.source.kind === 'host-file' &&
+        existing?.kind === 'resource' && existing.resource.source.kind === 'host-file' &&
+        tab.resource.source.searchName !== existing.resource.source.searchName) {
+      const updated = [...state.tabs];
+      updated[existingIndex] = { ...existing, resource: { ...existing.resource, source: { ...existing.resource.source, searchName: tab.resource.source.searchName } } };
       return { tabs: updated, active: key };
     }
     return state.active === key ? state : { ...state, active: key };

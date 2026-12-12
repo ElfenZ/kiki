@@ -2903,7 +2903,7 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
           return Promise.resolve({ text: '\uFFFD\uFFFD', truncated: false, lossless: false });
         }
         if (path === '/work/elf-bin') {
-          return Promise.resolve({ text: '\x7FELF\uFFFD', truncated: false, lossless: false });
+          return Promise.resolve({ text: '\u007FELF\uFFFD', truncated: false, lossless: false });
         }
         if (path === '/work/Makefile') {
           return Promise.resolve({ text: 'all:\n\techo ok\n', truncated: false, lossless: true });
@@ -3019,6 +3019,51 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
 
     const remotePanel = probe.container.querySelector<HTMLElement>('[data-preview-tabpanel="/work/remote-only.ts"]')!;
     expect(remotePanel.querySelector('[data-copy-path]')?.textContent).toContain('复制路径');
+  });
+
+  it.each([0, 1, 2])('recovers a missing relative path with %i same-name files', async (count) => {
+    const filename = '设计方案.md';
+    const matches = ['设计', '归档'].slice(0, count).map((folder) => ({
+      path: `/work/${folder}/${filename}`, name: filename, kind: 'file', score: 1, match_positions: [],
+    }));
+    const fsSearch = vi.fn(async () => ({ items: matches, truncated: false, sort_scope: 'page' }));
+    connectionMock.activeClient = {
+      ...(connectionMock.defaultClient as Record<string, unknown>),
+      fsSearch,
+      previewHostFile: async (path: string) => {
+        if (path === `/work/${filename}`) throw Object.assign(new Error('FS_PATH_NOT_FOUND'), { code: 40409, status: 404 });
+        return { text: 'Recovered file', truncated: false, lossless: true };
+      },
+    };
+    const probe = makeRoot();
+    await renderSettled(probe.root,
+      <MediaPreviewProvider cwd="/work" sessionId="sess-recover-file">
+        {count === 1 ? <Markdown text={`[引用文件](${filename})`} /> : <OpenButton path={filename} />}
+      </MediaPreviewProvider>,
+    );
+    if (count === 1) {
+      const link = [...probe.container.querySelectorAll('a')].find((anchor) => anchor.textContent === '引用文件');
+      expect(link).toBeDefined();
+      await act(async () => { link!.click(); });
+    } else {
+      await openFile(probe.container, filename);
+    }
+    await settle();
+    expect(fsSearch.mock.calls).toHaveLength(1);
+    const candidates = probe.container.querySelector('[data-preview-file-candidates]');
+    if (count === 0) {
+      expect(probe.container.querySelector('[data-preview-read-state="missing"]')).not.toBeNull();
+      expect(candidates).toBeNull();
+      return;
+    }
+    if (count === 2) {
+      const options = candidates!.querySelectorAll('button');
+      expect(options).toHaveLength(2);
+      await act(async () => { options[0]!.click(); });
+      await settle();
+    }
+    expect(probe.container.textContent).toContain('Recovered file');
+    expect(probe.container.querySelector('[data-preview-read-state="missing"]')).toBeNull();
   });
 
   it('shows 磁盘上的文件已更改。 with Reload when ETag changes on re-activation, and shows nothing on 304 (#32)', async () => {

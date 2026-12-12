@@ -205,7 +205,8 @@ export async function renderOfficeDocument(core: Scope, request: OfficePreviewRe
       throw new DocumentPreviewRequestError('page_out_of_range', `Page ${request.page} is outside 1-${pageCount}.`);
     }
   }
-  const range = extension === 'xlsx' ? sheetRange(request.sheet, request.range) : undefined;
+  const sheet = request.sheet ?? sheets?.[0];
+  const range = extension === 'xlsx' ? sheetRange(sheet, request.range) : undefined;
   const rendered = await runOfficeCli(binary, officeScreenshotArgs({
     path: request.path,
     out,
@@ -229,7 +230,7 @@ export async function renderOfficeDocument(core: Scope, request: OfficePreviewRe
     mime: 'image/png',
     page: extension === 'xlsx' ? undefined : request.page,
     pageCount,
-    sheet: request.sheet ?? sheets?.[0],
+    sheet,
     sheets,
     sheetCount: sheets?.length,
   };

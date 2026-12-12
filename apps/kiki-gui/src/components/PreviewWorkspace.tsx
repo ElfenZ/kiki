@@ -15,6 +15,7 @@ import { basenameOf, resolveHostPath, type FileReference } from '@kiki/session-c
 import type { AgentForest, SessionController, SessionViewState } from '@kiki/session-core/session';
 import { useHost } from '#/host';
 import { useI18n } from '#/i18n';
+import { fsSearchRequestBody, normalizeFsSearchPage } from '#/lib/fsSearchFeed';
 import { usePaneResize, usePhoneMode } from '#/lib/layoutHooks';
 import { anyOverlayOpen } from '#/lib/uiBusy';
 import { cssZoomFactor, unzoomedViewport } from '#/lib/uiZoom';
@@ -756,6 +757,7 @@ function PreviewResourceTabView({
   return (
     <HostFileResourceTabView
       path={resource.source.path}
+      searchName={resource.source.searchName}
       resourceType={resource.type}
       workspaceRoot={workspaceRoot}
       visible={visible}
@@ -776,6 +778,7 @@ function PreviewResourceTabView({
 
 function HostFileResourceTabView({
   path,
+  searchName,
   resourceType,
   workspaceRoot,
   visible,
@@ -792,6 +795,7 @@ function HostFileResourceTabView({
   sessionId,
 }: {
   readonly path: string;
+  readonly searchName?: string;
   readonly resourceType: PreviewResource['type'];
   readonly workspaceRoot?: string;
   readonly visible: boolean;
@@ -809,7 +813,20 @@ function HostFileResourceTabView({
 }) {
   const filePath = resolveHostPath(path, workspaceRoot);
   const host = useHost();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const preview = useMediaPreview();
+  const openRecoveredFile = (candidate: string) => {
+    if (preview === null) return;
+    preview.openFile({ ...navigation, path: candidate });
+    onCloseTab?.();
+  };
+  const openRecoveredRef = useRef(openRecoveredFile);
+  openRecoveredRef.current = openRecoveredFile;
+  const autoOpenRecovered = searchName !== undefined;
+  const recoverName = searchName ?? basenameOf(filePath);
+  const canRecover = preview !== null && recoverName !== '' && sessionId !== undefined;
+  const [missing, setMissing] = useState(false);
+  const [candidates, setCandidates] = useState<readonly string[]>([]);
   const connection = useOptionalConnection();
   const localKikiComputer = isLocalKikiComputer(connection);
   const openers = useFileOpeners();
@@ -832,14 +849,40 @@ function HostFileResourceTabView({
   const isDirectory = explicitDir || latchedDirPath === filePath;
   const handleChildReadStateChange = useCallback(
     (state: PreviewReadState) => {
+      if (canRecover) setMissing(state.status === 'failed' && state.failureReason === 'missing');
       if (canBrowse && state.status === 'failed' && state.failureReason === 'folder') {
         setLatchedDirPath(filePath);
         return;
       }
       onReadStateChange?.(state);
     },
-    [canBrowse, filePath, onReadStateChange],
+    [canBrowse, canRecover, filePath, onReadStateChange],
   );
+  const client = connection?.client;
+  useEffect(() => {
+    if (!canRecover || !visible || !missing || isDirectory || client === undefined || sessionId === undefined) return;
+    const abort = new AbortController();
+    setCandidates([]);
+    const recover = async () => {
+      const matches = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = normalizeFsSearchPage(await client.fsSearch(sessionId, fsSearchRequestBody(recoverName, { cursor }), abort.signal));
+        if (abort.signal.aborted) return;
+        for (const hit of page.items) {
+          if (hit.kind !== 'file' || hit.name !== recoverName) continue;
+          const match = resolveHostPath(hit.path, workspaceRoot);
+          if (match !== filePath) matches.add(match);
+        }
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+      const paths = [...matches].toSorted();
+      if (paths.length === 1 && autoOpenRecovered) openRecoveredRef.current(paths[0]!);
+      else setCandidates(paths);
+    };
+    void recover().catch(() => {});
+    return () => { abort.abort(); };
+  }, [autoOpenRecovered, canRecover, client, filePath, isDirectory, missing, recoverName, sessionId, visible, workspaceRoot]);
   const handleDetectDirectory = useCallback(() => {
     setLatchedDirPath(filePath);
   }, [filePath]);
@@ -916,15 +959,9 @@ function HostFileResourceTabView({
           fileWriteEpoch={fileWriteEpoch}
           externalReloadNonce={externalReloadNonce}
           onReadStateChange={
-            onReadStateChange === undefined
-              ? undefined
-              : (status) => {
-                  onReadStateChange({
-                    status,
-                    readableFromDevice: status !== 'failed',
-                    originalReadable: status !== 'failed',
-                  });
-                }
+            (status, failureReason) => {
+              handleChildReadStateChange({ status, failureReason, readableFromDevice: status !== 'failed', originalReadable: status !== 'failed' });
+            }
           }
           onOpenLocally={openers?.open === undefined ? undefined : () => { openers.open!(filePath); }}
           onDownload={() => {
@@ -962,6 +999,20 @@ function HostFileResourceTabView({
           onReadingReady={onReadingReady}
         />
       )}
+      {canRecover && missing && candidates.length > 0 ? (
+        <div className="max-h-[40%] overflow-auto border-t border-hairline p-4 text-xs" data-preview-file-candidates>
+          <p className="mb-2 text-ink-soft">{candidates.length > 1
+            ? (locale === 'zh' ? '找到多个同名文件，请选择：' : 'Several files have this name. Choose one:')
+            : (locale === 'zh' ? '工作区里有同名文件，是这个吗？' : 'A file with this name exists in the workspace. Open it?')}</p>
+          <ul className="space-y-1">
+            {candidates.map((candidate) => (
+              <li key={candidate}><button type="button" className="break-all text-left underline" onClick={() => { openRecoveredFile(candidate); }}>
+                {relativeToCwd(candidate, workspaceRoot)}
+              </button></li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </div>
   );
 }
