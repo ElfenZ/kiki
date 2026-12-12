@@ -3,6 +3,7 @@ import { Popover } from '@base-ui/react/popover';
 import {
   resolvePluginLocalizedText,
   selectComposerToolbarSlots,
+  selectInspectorTabSlots,
   type PluginComposerToolbarSlotContribution,
 } from '@kiki/session-core';
 
@@ -22,10 +23,13 @@ export function WorkspacePanelsControl({
   className,
   sessionId,
   workspaceId,
+  railTabsShown = false,
 }: {
   className?: string;
   sessionId?: string;
   workspaceId?: string;
+  /** The inspector rail is on screen, so a panel it already carries as a tab is not offered a second time here. */
+  railTabsShown?: boolean;
 }) {
   const { t, locale } = useI18n();
   const preview = useMediaPreview();
@@ -44,13 +48,16 @@ export function WorkspacePanelsControl({
   const { slots } = usePluginGuiSlots({ sessionId, workspaceId });
   const { execute, busyKey } = useExecutePluginSlotAction();
 
-  const panelSlots = useMemo(
-    () =>
-      selectComposerToolbarSlots(slots).filter(
-        (slot) => slot.action.kind === 'open_plugin_panel',
-      ),
-    [slots],
-  );
+  const panelSlots = useMemo(() => {
+    const inRail = railTabsShown
+      ? new Set(selectInspectorTabSlots(slots).map((slot) => `${slot.pluginId}:${slot.panelId}`))
+      : undefined;
+    return selectComposerToolbarSlots(slots).filter(
+      (slot) =>
+        slot.action.kind === 'open_plugin_panel' &&
+        inRail?.has(`${slot.pluginId}:${slot.action.panelId}`) !== true,
+    );
+  }, [slots, railTabsShown]);
   const activePluginIds = useMemo(() => {
     const ids = new Set<string>();
     for (const slot of slots) {

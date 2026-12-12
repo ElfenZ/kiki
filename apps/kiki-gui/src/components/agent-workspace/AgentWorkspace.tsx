@@ -706,7 +706,7 @@ function AgentWorkspaceHeader({
               : t('transcript.branch.foldAction')}
           </button>
         ) : null}
-        {showPreviewToggle ? <PreviewToggleButton sessionId={target.sessionId} workspaceId={workspaceId} /> : null}
+        {showPreviewToggle ? <PreviewToggleButton sessionId={target.sessionId} workspaceId={workspaceId} railTabsShown={railOpen && railAvailable} /> : null}
         {hasActionsMenu ? (
           <div className={`relative shrink-0${hasDesktopMenuActions ? '' : ' @[560px]/center:hidden'}`} data-agent-actions>
             <button

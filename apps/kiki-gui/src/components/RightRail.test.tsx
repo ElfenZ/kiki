@@ -54,6 +54,12 @@ vi.mock('./plugins/PluginComposerSlots', async (importOriginal) => ({
   usePluginGuiSlots: () => ({ slots: pluginSlotsHolder.current }),
 }));
 
+vi.mock('./capabilities/PluginPanelHost', () => ({
+  PluginPanelHost: ({ pluginId, panelId, sessionId, visible }: { pluginId: string; panelId: string; sessionId?: string; visible?: boolean }) => (
+    <div data-plugin-host-stub={`${pluginId}:${panelId}`} data-session={sessionId} data-visible={String(visible)} />
+  ),
+}));
+
 const registryHolder: { current: any } = { current: null };
 const connectionHolder: { current: any } = { current: null };
 vi.mock('../state/connection', async (importOriginal) => {
@@ -281,11 +287,41 @@ it('treats a historical running card as unknown when the session says nothing is
 });
 
 describe('RightRail Run | Config tabs and decluttered layout', () => {
-  async function selectTab(rail: Element, tab: 'run' | 'config') {
+  async function selectTab(rail: Element, tab: string) {
     await act(async () => {
       rail.querySelector<HTMLButtonElement>(`[data-rail-tab="${tab}"]`)!.click();
     });
   }
+
+  it('adds a plugin-declared inspector tab after Config, and keeps it mounted once opened', async () => {
+    pluginSlotsHolder.current = [{
+      slot: 'inspector-tab',
+      pluginId: 'kiki-filetree',
+      id: 'filetree-inspector',
+      title: { default: 'File Tree', zh: '目录树' },
+      panelId: 'filetree',
+      bridge: 'kiki.panel.v1',
+      order: 10,
+    }];
+    const rail = await renderRail();
+    const tabKey = 'plugin:kiki-filetree:filetree-inspector';
+    const keys = Array.from(rail.querySelectorAll<HTMLElement>('[data-rail-pinned] [data-rail-tab]')).map((tab) => tab.dataset.railTab);
+    expect(keys).toEqual(['run', 'config', tabKey]);
+    expect(rail.querySelector('[data-rail-plugin-panel]')).toBeNull();
+
+    await selectTab(rail, tabKey);
+    const panel = rail.querySelector<HTMLElement>('[data-rail-plugin-panel="kiki-filetree:filetree"]')!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.querySelector('[data-plugin-host-stub]')!.getAttribute('data-session')).toBe('sess-1');
+    expect(rail.querySelector('[data-rail-panel="run"]')).toBeNull();
+    expect(rail.querySelector('[data-rail-panel="config"]')).toBeNull();
+
+    await selectTab(rail, 'run');
+    const kept = rail.querySelector<HTMLElement>('[data-rail-plugin-panel="kiki-filetree:filetree"]')!;
+    expect(kept.hidden).toBe(true);
+    expect(kept.querySelector('[data-plugin-host-stub]')!.getAttribute('data-visible')).toBe('false');
+    expect(rail.querySelector('[data-rail-panel="run"]')).not.toBeNull();
+  });
 
   it('renders Run | Config hairline tabs in h-12 without cockpit switch and keeps Run reading order', async () => {
     const rail = await renderRail({ sessionPending: [pendingApproval] });
