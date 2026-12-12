@@ -1793,7 +1793,8 @@ async function scenarioApprovalsGallery() {
   const probeRow = page.locator('[data-tray-item]', { hasText: 'ProbeTool' });
   if ((await probeRow.count()) > 0) await probeRow.first().click();
   await page.locator('[data-tray-current] [data-approval-id]').waitFor({ timeout: 5000 });
-  await page.locator(`[data-tray-current] button:has-text("${S.approve}")`).first().click();
+  // The decisions live beside "Back to input" now, not inside the scroll area.
+  await page.locator(`[data-needs-you-back-row] button:has-text("${S.approve}")`).first().click();
   await page.waitForTimeout(600);
   await shot('approvals-gallery-resolved');
   // Narrow width: the tray still sits above the composer, inside the viewport.

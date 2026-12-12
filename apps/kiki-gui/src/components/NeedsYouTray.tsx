@@ -88,6 +88,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   const rootRef = useRef<HTMLElement>(null);
   const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
+  const [noteSlot, setNoteSlot] = useState<HTMLElement | null>(null);
   // Questions the user put off: they drop to the collapsed rows until
   // picked again. Approvals always stay first — they block the turn.
   const [later, setLater] = useState<ReadonlySet<string>>(new Set());
@@ -125,7 +126,9 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
       window.requestAnimationFrame(() => {
         const first = rootRef.current?.querySelector<HTMLElement>('[data-tray-current]');
         first?.scrollIntoView({ block: 'nearest' });
-        first?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus();
+        const control = first?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')
+          ?? rootRef.current?.querySelector<HTMLElement>('[data-approval-decisions] button:not(:disabled)');
+        control?.focus();
       });
     },
   }), []);
@@ -198,7 +201,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   const headAction =
     'inline-flex min-h-6 shrink-0 items-center rounded-md px-1.5 py-0.5 text-[12px] pointer-coarse:min-h-11 font-normal text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none';
   const askEveryStep = onChangePermissionMode === undefined ? undefined : () => { onChangePermissionMode('manual'); };
-  const questionUsesFooter = placement === 'card' && footer !== undefined;
+  const usesFooter = placement === 'card' && footer !== undefined;
   const currentCard = current.kind === 'approval' ? (
     <ApprovalCard
       key={currentId}
@@ -206,6 +209,8 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
       originAgentName={originName(current)}
       showShortcutHints
       stickyDecisions
+      actionsSlot={usesFooter ? actionsSlot : undefined}
+      noteSlot={usesFooter ? noteSlot : undefined}
       permissionMode={permissionMode}
       onAskEveryStep={askEveryStep}
       onResolve={(decision, scope, selectedOptionId, review) =>
@@ -219,7 +224,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
       originAgentName={originName(current)}
       stickyActions
       headSlot={headSlot}
-      actionsSlot={questionUsesFooter ? actionsSlot : undefined}
+      actionsSlot={usesFooter ? actionsSlot : undefined}
       onAnswer={(answers) => onAnswerQuestion(currentId, answers)}
       onDismiss={() => onDismissQuestion(currentId)}
     />
@@ -260,7 +265,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
               </button>
             </span>
           ) : null}
-          {current.kind === 'question' && !questionUsesFooter ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
+          {current.kind === 'question' && !usesFooter ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink-faint max-sm:hidden empty:hidden">
             {current.kind === 'question' || originName(current) === undefined ? '' : t('tray.from', { name: originName(current)! })}
           </span>
@@ -280,15 +285,30 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
           {currentCard}
         </div>
         {footer === undefined ? null : (
-          <div data-needs-you-back-row className={`flex items-center border-t border-hairline ${current.kind === 'question' ? 'gap-1 [&>[data-needs-you-back]]:w-auto [&>[data-needs-you-back]]:max-w-[45%] [&>[data-needs-you-back]]:shrink-0 [&>[data-needs-you-back]]:border-t-0 [&>[data-needs-you-back]]:px-2' : ''}`}>
-            {footer}
-            {current.kind === 'question' ? (
-              <>
-                <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center px-1" />
-                <div ref={setActionsSlot} className="flex shrink-0 items-center pr-2" />
-              </>
+          <>
+            {current.kind === 'approval' ? (
+              <div ref={setNoteSlot} data-approval-note-host className="border-t border-hairline bg-ink/[0.03] px-3 py-2 empty:hidden" />
             ) : null}
-          </div>
+            <div
+              data-needs-you-back-row
+              className={current.kind === 'approval'
+                // Narrow: the decisions take their own full-width block above a
+                // full-width Back row — four controls never fit beside it. From
+                // `sm` up they share one line, decisions right-aligned.
+                ? 'flex flex-wrap items-center gap-1 border-t border-hairline [&>[data-needs-you-back]]:w-full [&>[data-needs-you-back]]:shrink-0 [&>[data-needs-you-back]]:border-t-0 [&>[data-needs-you-back]]:px-3 sm:flex-nowrap sm:[&>[data-needs-you-back]]:w-auto sm:[&>[data-needs-you-back]]:max-w-[45%]'
+                : 'flex items-center gap-1 border-t border-hairline [&>[data-needs-you-back]]:w-auto [&>[data-needs-you-back]]:max-w-[45%] [&>[data-needs-you-back]]:shrink-0 [&>[data-needs-you-back]]:border-t-0 [&>[data-needs-you-back]]:px-2'}
+            >
+              {footer}
+              {current.kind === 'question' ? (
+                <>
+                  <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center px-1" />
+                  <div ref={setActionsSlot} className="flex shrink-0 items-center pr-2" />
+                </>
+              ) : (
+                <div ref={setActionsSlot} className="order-first w-full min-w-0 px-2 py-1.5 empty:hidden sm:order-none sm:w-auto sm:flex-1 sm:py-0 sm:pr-2" />
+              )}
+            </div>
+          </>
         )}
       </section>
     );
