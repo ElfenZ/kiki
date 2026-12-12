@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { DocumentPreviewResponse } from '@kiki/protocol';
 import { basenameOf } from '@kiki/session-core/composer/media';
 
+import type { PreviewReadFailureReason } from '../../state/previewResource';
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
 import { usePhoneMode } from '../../lib/layoutHooks';
@@ -22,6 +23,7 @@ import { SearchableSelect } from '../SearchableSelect';
 import { SECONDARY_BUTTON } from '../ui';
 import { documentSourceFor, sheetsOf, useDocumentPreview, type DocumentPreviewController } from './documentPreview';
 import { PreviewAssetImage } from './PreviewAssetImage';
+import { officePageResponse, useOfficePages } from './officePages';
 import { RendererInstall } from './RendererInstall';
 import { PdfPageView } from './PdfPageView';
 import { PreviewHeaderActionsPortal, usePreviewHeaderSlot } from './PreviewHeaderSlot';
@@ -62,7 +64,7 @@ export interface DocumentTabViewProps {
   /** Extra header controls (such as copy badge / open current file / more menu). */
   readonly headerSubtitle?: ReactNode;
   readonly headerActions?: ReactNode;
-  readonly onReadStateChange?: (status: 'loading' | 'ready' | 'failed') => void;
+  readonly onReadStateChange?: (status: 'loading' | 'ready' | 'failed', failureReason?: PreviewReadFailureReason) => void;
   readonly fileWriteEpoch?: number;
   readonly externalReloadNonce?: number;
   /** False while the tab is hidden. An in-flight render is cancelled; a finished page stays. */
@@ -261,9 +263,11 @@ export function DocumentTabView({
   useEffect(() => {
     if (externalReloadNonce !== undefined && externalReloadNonce > 0) handleReload();
   }, [externalReloadNonce, handleReload]);
+  const failureReason = state.kind === 'failed' ? state.failureReason : undefined;
   useEffect(() => {
-    onReadStateChange?.(state.kind);
-  }, [state.kind, onReadStateChange]);
+    if (failureReason === undefined) onReadStateChange?.(state.kind);
+    else onReadStateChange?.(state.kind, failureReason);
+  }, [failureReason, state.kind, onReadStateChange]);
 
   const isRenderedReady = state.kind === 'ready' && state.response.kind === 'ready';
   useEffect(() => {
@@ -289,7 +293,30 @@ export function DocumentTabView({
     : (state.kind === 'ready' ? state.response.source.name : undefined) ?? source.name ?? basenameOf(source.fileId);
   const path = source.kind === 'workspace' ? source.path : name;
 
-  const readyNav = state.kind === 'ready' && state.response.kind === 'ready'
+  const office = state.kind === 'ready' ? officePageResponse(state.response) : undefined;
+  const officePages = useOfficePages(client, sessionId, documentSource, office, active, scrollContainerRef, zoomPercent);
+  const readyNav = office !== undefined ? (
+    <span className="flex items-center gap-1 text-[11px] text-ink-soft" data-preview-page-control>
+      <button type="button" aria-label={t('preview.previousPage')} className="h-6 w-6 disabled:opacity-30"
+        disabled={officePages.current <= 1} onClick={() => { officePages.goTo(officePages.current - 1); }}>
+        <Icon name="chevron" size={14} className="mx-auto rotate-180" />
+      </button>
+      <form onSubmit={(event) => {
+        event.preventDefault();
+        const page = Number(new FormData(event.currentTarget).get('page'));
+        if (Number.isSafeInteger(page) && page > 0) officePages.goTo(page);
+      }} className="flex items-center gap-1 font-mono">
+        <input key={officePages.current} name="page" type="number" min={1} max={officePages.slots}
+          aria-label={locale === 'zh' ? '跳转到页码' : 'Go to page'} defaultValue={officePages.current}
+          className="w-12 rounded-sm border border-hairline bg-paper pl-1 text-center text-ink" />
+        <span>/ {officePages.count ?? '…'}</span>
+      </form>
+      <button type="button" aria-label={t('preview.nextPage')} className="h-6 w-6 disabled:opacity-30"
+        disabled={officePages.current >= officePages.slots} onClick={() => { officePages.goTo(officePages.current + 1); }}>
+        <Icon name="chevron" size={14} className="mx-auto" />
+      </button>
+    </span>
+  ) : state.kind === 'ready' && state.response.kind === 'ready'
     ? <PageControl controller={controller} response={state.response} />
     : null;
   const zoomControls = isRenderedReady && !phoneMode
@@ -403,6 +430,43 @@ export function DocumentTabView({
   const response = state.response;
 
   if (response.kind === 'ready') {
+    if (office !== undefined) {
+      const cover = office.assets[0];
+      const ratio = cover?.width && cover.height ? `${cover.width} / ${cover.height}` : office.format === 'pptx' ? '16 / 9' : '210 / 297';
+      return (
+        <>
+          {header}
+          {changedOnDisk ? <ChangedOnDiskStrip onReload={handleReload} /> : null}
+          <div ref={scrollContainerRef} className="relative min-h-0 flex-1 overflow-auto bg-canvas px-4 py-5 [scrollbar-gutter:stable]"
+            data-preview-document data-fidelity={office.fidelity} data-format={office.format}
+            data-renderer={office.renderer} data-zoom-percent={zoomPercent}>
+            <div className="mx-auto flex flex-col gap-4" data-office-pages style={{ width: `${zoomPercent}%`, maxWidth: `${9 * zoomPercent}px` }}>
+              {Array.from({ length: officePages.slots }, (_, index) => {
+                const page = index + 1;
+                const entry = officePages.pages.get(page);
+                const label = t('preview.pageAlt', { name, page: String(page) });
+                return (
+                  <div key={page} data-office-page={page} data-office-page-state={entry?.kind ?? 'loading'}
+                    className="grid w-full place-items-center overflow-hidden rounded-[3px] bg-paper shadow-[var(--kiki-sheet-shadow)]"
+                    style={{ aspectRatio: ratio }}>
+                    {entry?.kind === 'ready' ? (
+                      <img src={entry.url} alt={label} className="h-full w-full object-contain" data-preview-asset />
+                    ) : entry?.kind === 'failed' ? (
+                      <div className="space-y-2 p-3 text-center text-xs text-danger">
+                        <p>{label}: {entry.message}</p>
+                        <button type="button" className={SECONDARY_BUTTON} onClick={() => { officePages.retry(page); }}>
+                          {t('preview.tryAgain')}
+                        </button>
+                      </div>
+                    ) : <p className="p-3 text-center text-xs text-ink-soft">{label} · {t('preview.rendering')}</p>}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      );
+    }
     // A PDF the server did not rasterize is rendered here from the asset it
     // returned. The bytes are read through the client, so an attached PDF and
     // a PDF in the workspace take one authenticated path and neither falls

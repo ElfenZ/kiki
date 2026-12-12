@@ -49,6 +49,7 @@ const containers: HTMLDivElement[] = [];
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   applyTheme('light');
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   getMermaidSpy.mockClear();
   mermaidRenderSpy.mockClear();
   if (typeof URL.createObjectURL !== 'function') {
@@ -75,6 +76,7 @@ afterEach(async () => {
     container.remove();
   }
   applyTheme('light');
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -332,12 +334,54 @@ describe('P1-4 & P1-5: MediaTabView parity, fileWriteEpoch, and background pause
 });
 
 describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF clamping', () => {
+  it('loads only nearby pages, cancels departed work, and retries a failed page independently', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300);
+    vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return (Number(this.dataset['officePage'] ?? '1') - 1) * 316;
+    });
+    const response = (page: number) => ({
+      kind: 'ready', format: 'pptx', fidelity: 'rendered', renderer: 'officecli',
+      source: { kind: 'workspace', name: 'deck.pptx', size: 10 },
+      navigation: { kind: 'page', page, page_count: 12 },
+      assets: [{ asset_id: String(page), mime: 'image/png', url: `/pages/${page}` }], read_only: true,
+    });
+    const pending = new Map<number, { signal: AbortSignal; resolve: () => void; fail: () => void }>();
+    const documentPreview = vi.fn(async (_session: string, request: { page?: number }, signal: AbortSignal) => {
+      const page = request.page ?? 1;
+      if (page === 1) return response(page);
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => { reject(signal.reason); }, { once: true });
+        pending.set(page, { signal, resolve: () => { resolve(response(page)); }, fail: () => { reject(new Error('page failed')); } });
+      });
+    });
+    const client = { documentPreview, readDocumentPreviewAsset: async () => ({ bytes: Uint8Array.of(1), mime: 'image/png' }) } as never;
+    const { container } = mount(<I18nProvider><HostProvider host={browserHost}>
+      <DocumentTabView source={{ kind: 'workspace', path: '/work/deck.pptx' }} sessionId="s1" client={client} />
+    </HostProvider></I18nProvider>);
+    await flush();
+    expect(container.querySelectorAll('[data-office-page]')).toHaveLength(12);
+    expect([...pending.keys()]).toEqual([2]);
+    const input = container.querySelector<HTMLInputElement>('input[name="page"]')!;
+    input.value = '8';
+    await act(async () => { input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(pending.get(2)?.signal.aborted).toBe(true);
+    expect([...pending.keys()]).toEqual([2, 8, 7]);
+    expect(container.querySelector<HTMLInputElement>('input[name="page"]')?.value).toBe('8');
+    await act(async () => { pending.get(8)!.fail(); pending.get(7)!.resolve(); });
+    expect(container.querySelector('[data-office-page="7"] img')).not.toBeNull();
+    expect(pending.has(9)).toBe(true);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-office-page="8"] button')!.click(); });
+    await act(async () => { pending.get(8)!.resolve(); });
+    expect(container.querySelector('[data-office-page="8"] img')).not.toBeNull();
+    expect(container.querySelector('[data-office-page="1"] img')).not.toBeNull();
+  });
   it('supports zoom controls, fileWriteEpoch reload notice, and clamps Office EOF page turns', async () => {
     const documentPreview = vi.fn(async (_sessionId: string, req: { page?: number }) => {
       if ((req.page ?? 1) > 1) {
         throw new ApiError({
           code: API_CODES.REQUEST_INVALID,
-          msg: 'The document page could not be rendered.',
+          msg: `Page ${req.page} is outside 1-1.`,
           data: null,
           source: 'server',
         });
@@ -353,7 +397,7 @@ describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF cl
           media_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           size: 2048,
         },
-        navigation: { kind: 'page', page: 1 },
+        navigation: { kind: 'page', page: 1, page_count: 3 },
         assets: [{ asset_id: 'a1', mime: 'image/png', url: '/api/sessions/s1/document-preview/assets/a1', width: 800, height: 1000 }],
         read_only: true,
       };
@@ -393,11 +437,9 @@ describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF cl
     act(() => { zoomReset!.click(); });
     expect(zoomReset?.textContent).toBe('100%');
 
-    // Office EOF page turn clamps count and disables Next
+    // The lookahead rejects the estimated second page and collapses the remaining placeholders.
     const nextBtn = container.querySelector<HTMLButtonElement>('[data-preview-page-control] button:last-child');
-    expect(nextBtn?.disabled).toBe(false);
-    await act(async () => { nextBtn!.click(); });
-    await flush();
+    expect(container.querySelectorAll('[data-office-page]')).toHaveLength(1);
     expect(nextBtn?.disabled).toBe(true);
 
     // fileWriteEpoch triggers ChangedOnDiskStrip

@@ -17,7 +17,7 @@ import { openExternalUrl } from '../host/external';
 import { useI18n } from '../i18n';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useOptionalConnection } from '../state/connection';
-import { hostFileResource } from '../state/previewWorkspace';
+import { hostFileResource, isRelativePreviewPath } from '../state/previewWorkspace';
 import { sourceTextVersion, type TimelineAnnotation } from '@kiki/session-core/composer';
 import {
   resolveFileReference,
@@ -446,6 +446,12 @@ function MarkdownAnchor({ href, children, documentDirectory, documentPath, rootR
 
   if (filePath !== undefined && preview !== null && target !== undefined) {
     const resource = hostFileResource(filePath, documentDirectory ?? preview.cwd);
+    const searchName = !sameDocument && isRelativePreviewPath(target) ? resource.name : undefined;
+    const openPreview = () => {
+      const reference = fileReference ?? filePath;
+      if (searchName === undefined) preview.openFile(reference);
+      else preview.openFile(reference, searchName);
+    };
     const entries = buildResourceMenuEntries({
       resource,
       rawPath: target,
@@ -456,7 +462,7 @@ function MarkdownAnchor({ href, children, documentDirectory, documentPath, rootR
       host,
       client: connection?.client,
       t,
-      onOpenPreview: () => { preview.openFile(fileReference ?? filePath); },
+      onOpenPreview: openPreview,
     });
     return (
       <>
@@ -465,7 +471,7 @@ function MarkdownAnchor({ href, children, documentDirectory, documentPath, rootR
           title={filePath}
           onClick={(event) => {
             event.preventDefault();
-            preview.openFile(fileReference ?? filePath);
+            openPreview();
           }}
           onContextMenu={openMenu}
         >

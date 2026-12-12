@@ -20,7 +20,7 @@ export type PreviewResourceType =
   | 'unsupported';
 
 export type PreviewResourceSource =
-  | { readonly kind: 'host-file'; readonly path: string }
+  | { readonly kind: 'host-file'; readonly path: string; readonly searchName?: string }
   | {
       readonly kind: 'session-copy';
       readonly sessionId: string;

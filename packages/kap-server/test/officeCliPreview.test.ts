@@ -48,8 +48,8 @@ describe('office preview command', () => {
       'view', 'C:/docs/deck.pptx', 'screenshot', '--out', 'C:/tmp/preview.png', '--render', 'html', '--page', '2',
     ]);
     expect(officeScreenshotArgs({ path: 'C:/docs/note.docx', out: 'C:/tmp/preview.png', extension: 'docx', page: 1 })).toContain('--render');
-    const sheet = officeScreenshotArgs({ path: 'C:/docs/book.xlsx', out: 'C:/tmp/preview.png', extension: 'xlsx', page: 1, range: 'Sheet2!A1:Z50' });
-    expect(sheet).toEqual(['view', 'C:/docs/book.xlsx', 'screenshot', '--out', 'C:/tmp/preview.png', '--range', 'Sheet2!A1:Z50']);
+    const sheet = officeScreenshotArgs({ path: 'C:/docs/book.xlsx', out: 'C:/tmp/preview.png', extension: 'xlsx', page: 1, range: '项目 排期!A1:Z50' });
+    expect(sheet).toEqual(['view', 'C:/docs/book.xlsx', 'screenshot', '--out', 'C:/tmp/preview.png', '--range', '项目 排期!A1:Z50']);
     expect(sheet).not.toContain('--render');
   });
 

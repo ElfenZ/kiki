@@ -37,7 +37,7 @@ export interface MediaPreviewApi {
    * are never URI-decoded or stripped of citation suffixes. Citation entrances
    * resolve text or hrefs to FileReference first; navigation never enters a
    * filesystem request, and every new reference repositions the existing tab. */
-  readonly openFile: (reference: string | FileReference) => void;
+  readonly openFile: (reference: string | FileReference, searchName?: string) => void;
   /** Open a subagent panel tab in the preview workspace. */
   readonly openAgentPanel: (agentId: string, title?: string) => void;
   /** Open a read-only built-in skill in the preview workspace. */

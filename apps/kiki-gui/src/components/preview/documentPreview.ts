@@ -27,10 +27,12 @@ import { API_CODES, ApiError } from '@kiki/session-core/transport';
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
 import { pushToast } from '../../lib/toasts';
+import { classifyHostFileReadError } from '../../state/hostFileEditor';
+import type { PreviewReadFailureReason } from '../../state/previewResource';
 
 export type DocumentPreviewState =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'failed'; readonly message: string }
+  | { readonly kind: 'failed'; readonly message: string; readonly failureReason?: PreviewReadFailureReason }
   | { readonly kind: 'ready'; readonly response: DocumentPreviewResponse };
 
 /**
@@ -99,11 +101,11 @@ export interface DocumentPreviewController {
  * the document's length it says so (`Page 9 is outside 1-4.`); an Office file
  * whose length it could not count only fails to render the page past the end.
  */
-function isPageRejection(error: unknown): error is ApiError {
+export function isPageRejection(error: unknown): error is ApiError {
   return error instanceof ApiError && error.source === 'server' && error.code === API_CODES.REQUEST_INVALID;
 }
 
-function rejectedPageCount(error: ApiError): number | undefined {
+export function rejectedPageCount(error: ApiError): number | undefined {
   const match = /\boutside 1-(\d+)\./u.exec(error.message);
   if (match === null) return undefined;
   const count = Number(match[1]);
@@ -193,7 +195,9 @@ export function useDocumentPreview(
           pushToast({ tone: 'error', text: errorText(locale, error) });
         }
       }
-      setState((current) => current.kind === 'ready' ? current : { kind: 'failed', message: errorText(locale, error) });
+      setState((current) => current.kind === 'ready' ? current : {
+        kind: 'failed', message: errorText(locale, error), failureReason: classifyHostFileReadError(error),
+      });
     });
     return () => { abort.abort(); };
   }, [active, attempt, client, cursor.offset, cursor.page, cursor.range, cursor.sheet, locale, sessionId, sourceKey, stableSource, setState]);

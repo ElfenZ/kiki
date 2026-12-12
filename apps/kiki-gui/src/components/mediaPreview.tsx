@@ -625,14 +625,14 @@ export function MediaPreviewProvider({
   }, [cwd, revealPreview]);
 
   const openFile = useCallback(
-    (input: string | FileReference) => {
+    (input: string | FileReference, searchName?: string) => {
       const raw = typeof input === 'string' ? { path: input } : input;
       const trimmedPath = raw.path.trim();
       if (/^https?:\/\//iu.test(trimmedPath)) {
         openWeb(trimmedPath);
         return;
       }
-      const resource = hostFileResource(raw.path, cwd);
+      const resource = hostFileResource(raw.path, cwd, searchName);
       const resolvedPath = resource.source.kind === 'host-file' ? resource.source.path : resolveHostPath(raw.path, cwd);
       const isDirectory = raw.isDirectory ?? (/[\\/]$/.test(trimmedPath) ? true : undefined);
       openResource(

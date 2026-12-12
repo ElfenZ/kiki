@@ -58,25 +58,25 @@ describe('office document render', () => {
     expect(wire).toMatchObject({ kind: 'ready', navigation: { kind: 'page', page: 1, page_count: 3 } });
   });
 
-  it('lists worksheet names and does not force the html renderer on a sheet', async () => {
+  it.each([
+    { sheet: undefined, selected: '实施排期' },
+    { sheet: 'Totals', selected: 'Totals' },
+  ])('renders worksheet $selected and lists worksheet names', async ({ sheet, selected }) => {
     runOfficeCli.mockImplementation(async (_binary: string, args: readonly string[]) => {
-      if (args.includes('outline')) return { code: 0, stdout: '├── "Sheet1" (1 rows × 1 cols)\n└── "Totals" (1 rows × 1 cols)\n', stderr: '' };
+      if (args.includes('outline')) return { code: 0, stdout: '├── "实施排期" (1 rows × 1 cols)\n└── "Totals" (1 rows × 1 cols)\n', stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
     });
-    const rendered = await renderOfficeDocument(core, { path: 'C:/docs/book.xlsx', page: 1, sheet: 'Totals', signal });
-    expect(rendered.sheets).toEqual(['Sheet1', 'Totals']);
-    const screenshot = runOfficeCli.mock.calls.find((call) => (call[1] as readonly string[]).includes('screenshot'))?.[1] as readonly string[];
-    expect(screenshot).toContain('--range');
-    expect(screenshot).toContain('Totals!A1:Z50');
-    expect(screenshot).not.toContain('--render');
+    const rendered = await renderOfficeDocument(core, { path: 'C:/docs/book.xlsx', page: 1, sheet, signal });
+    const screenshot = runOfficeCli.mock.calls.find((call) => (call[1] as readonly string[]).includes('screenshot'))?.[1];
+    expect(screenshot).toEqual(['view', 'C:/docs/book.xlsx', 'screenshot', '--out', expect.stringMatching(/preview\.png$/u), '--range', `${selected}!A1:Z50`]);
     const wire = documentPreviewResponseSchema.parse(toWireResponse({
       kind: 'ready', format: 'xlsx', fidelity: 'rendered', renderer: 'officecli',
       source: { kind: 'workspace', name: 'book.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 4 },
-      navigation: { kind: 'sheet', sheet: 'Totals', sheets: rendered.sheets, sheetCount: rendered.sheetCount },
+      navigation: { kind: 'sheet', sheet: rendered.sheet, sheets: rendered.sheets, sheetCount: rendered.sheetCount },
       assets: [{ assetId: 'asset', bytes: png, mime: 'image/png' }],
       readOnly: true,
     }, 'session'));
-    expect(wire).toMatchObject({ navigation: { kind: 'sheet', sheet: 'Totals', sheets: ['Sheet1', 'Totals'], sheet_count: 2 } });
+    expect(wire).toMatchObject({ navigation: { kind: 'sheet', sheet: selected, sheets: ['实施排期', 'Totals'], sheet_count: 2 } });
   });
 
   it('reports a missing binary instead of rendering, and rejects a page past the slide count', async () => {
