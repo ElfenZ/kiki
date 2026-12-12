@@ -73,6 +73,7 @@ export interface PreviewWorkspaceSurfaceProps {
   readonly reportPosition: (key: string, position: { top: number; left?: number }) => void;
   readonly cwd?: string;
   readonly sessionId?: string;
+  readonly workspaceId?: string;
   readonly renderDesktopPortal?: (panel: ReactNode) => ReactNode;
 }
 
@@ -117,6 +118,7 @@ export function PreviewWorkspaceSurface({
   reportPosition,
   cwd,
   sessionId,
+  workspaceId,
   renderDesktopPortal,
 }: PreviewWorkspaceSurfaceProps) {
   const { t } = useI18n();
@@ -175,6 +177,7 @@ export function PreviewWorkspaceSurface({
           overlay={panelOverlay}
           cwd={cwd}
           sessionId={sessionId}
+          workspaceId={workspaceId}
         />
       </Suspense>
     </PreviewLoadBoundary>
@@ -326,6 +329,7 @@ export function MediaPreviewOverlays({
   reportPosition,
   cwd,
   sessionId,
+  workspaceId,
   renderDesktopPortal,
   renderWorkspacePanel = true,
   confirmClose,
@@ -377,6 +381,7 @@ export function MediaPreviewOverlays({
           reportPosition={reportPosition}
           cwd={cwd}
           sessionId={sessionId}
+          workspaceId={workspaceId}
           renderDesktopPortal={renderDesktopPortal}
         />
       ) : null}

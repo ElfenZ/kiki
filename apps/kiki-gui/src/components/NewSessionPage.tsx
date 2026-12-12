@@ -631,6 +631,7 @@ function NewSessionPageContent({
       <MediaPreviewProvider
         key={mentionScopeKey}
         cwd={cwd !== '' ? cwd : state.effectiveWorkspace?.root}
+        workspaceId={cwd === '' ? state.effectiveWorkspace?.id : undefined}
         registerSessionOpener={false}
       >
         <PreviewSeat seat={seat} />

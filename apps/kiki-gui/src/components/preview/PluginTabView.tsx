@@ -22,6 +22,7 @@ export function PreviewPluginView({
   panelId,
   title,
   sessionId,
+  workspaceId,
   visible,
   isFullscreen = false,
   onToggleFullscreen,
@@ -34,6 +35,8 @@ export function PreviewPluginView({
   readonly panelId: string;
   readonly title?: string;
   readonly sessionId?: string;
+  /** Pins the panel to a workspace while there is no session (a new-conversation draft). */
+  readonly workspaceId?: string;
   readonly visible: boolean;
   readonly isFullscreen?: boolean;
   readonly onToggleFullscreen?: () => void;
@@ -145,7 +148,7 @@ export function PreviewPluginView({
           panelId={panelId}
           title={title ?? panelId}
           sessionId={sessionId}
-          workspaceId={undefined}
+          workspaceId={sessionId === undefined ? workspaceId : undefined}
           variant="workspace"
           visible={visible}
         />

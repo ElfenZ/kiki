@@ -219,6 +219,7 @@ function sameGallerySequence(a: readonly GalleryImage[], b: readonly GalleryImag
 
 export function MediaPreviewProvider({
   cwd,
+  workspaceId,
   sessionId,
   sessionViewState,
   agentForest,
@@ -237,6 +238,8 @@ export function MediaPreviewProvider({
   children,
 }: {
   cwd?: string;
+  /** Registered workspace of a new-conversation draft; lets plugin panels follow the draft's workspace. */
+  workspaceId?: string;
   sessionId?: string;
   sessionViewState?: SessionViewState;
   agentForest?: AgentForest;
@@ -936,6 +939,7 @@ export function MediaPreviewProvider({
         reportPosition,
         cwd,
         sessionId,
+        workspaceId,
       },
       api,
       activeDraftKey,
@@ -973,6 +977,7 @@ export function MediaPreviewProvider({
     reportPosition,
     cwd,
     sessionId,
+    workspaceId,
     api,
     activeDraftKey,
   ]);
@@ -1087,6 +1092,7 @@ export function MediaPreviewProvider({
             reportPosition={reportPosition}
             cwd={cwd}
             sessionId={sessionId}
+            workspaceId={workspaceId}
             renderDesktopPortal={(panel) =>
               shell?.slots.preview !== null && shell?.slots.preview !== undefined
                 ? createPortal(panel, shell.slots.preview)

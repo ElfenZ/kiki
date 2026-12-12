@@ -129,6 +129,8 @@ export interface PreviewWorkspaceProps {
   readonly cwd?: string;
   /** Owning session — the @-mention target composer. Absent without a session. */
   readonly sessionId?: string;
+  /** Registered workspace of a new-conversation draft; plugin panels use it while there is no session. */
+  readonly workspaceId?: string;
 }
 
 export function PreviewWorkspace({
@@ -163,6 +165,7 @@ export function PreviewWorkspace({
   onExitFullscreen,
   cwd,
   sessionId,
+  workspaceId,
 }: PreviewWorkspaceProps) {
   const { t } = useI18n();
   const workspaceRef = useRef<HTMLElement | null>(null);
@@ -585,6 +588,7 @@ export function PreviewWorkspace({
             panelId={tab.panelId}
             title={tab.title}
             sessionId={sessionId}
+            workspaceId={workspaceId}
             visible={isTabActive && !effectiveHidden}
             isFullscreen={effectiveFullscreen}
             onToggleFullscreen={toggleFullscreen}
