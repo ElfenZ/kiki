@@ -203,6 +203,13 @@ describe('PluginPanelHost document source', () => {
     expect(post).toHaveBeenLastCalledWith({ channel: 'kiki.panel.v1', kind: 'init', sessionId: null, visible: true }, '*');
   });
 
+  it('tells the panel which workspace it is pinned to even without file preview support', async () => {
+    const frame = await renderPanel({ html: '<p>panel</p>', url: '/plugin-panel/grant' }, { workspaceId: 'draft-ws' });
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await act(async () => { frame.dispatchEvent(new Event('load')); });
+    expect(post).toHaveBeenLastCalledWith({ channel: 'kiki.panel.v1', kind: 'init', sessionId: null, visible: true, workspaceId: 'draft-ws' }, '*');
+  });
+
   it('keeps using srcDoc when the server document has no URL', async () => {
     const html = '<!doctype html><html><body><p>legacy panel</p></body></html>';
     const frame = await renderPanel({ html });

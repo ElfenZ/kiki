@@ -175,7 +175,11 @@ export function PluginPanelHost({
   useEffect(() => {
     if (loadSeq === 0) return;
     const init = { channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, visible: visibleRef.current };
-    post(supportsFilePreview ? { ...init, workspaceId: streamWorkspaceId ?? null, capabilities: ['plugin.openFile'] } : init);
+    post({
+      ...init,
+      ...(supportsFilePreview || streamWorkspaceId !== undefined ? { workspaceId: streamWorkspaceId ?? null } : {}),
+      ...(supportsFilePreview ? { capabilities: ['plugin.openFile'] } : {}),
+    });
   }, [loadSeq, sessionId, streamWorkspaceId, previewSessionId, post, supportsFilePreview]);
 
   // Notify an already-loaded panel whenever host tab/workspace visibility changes.
