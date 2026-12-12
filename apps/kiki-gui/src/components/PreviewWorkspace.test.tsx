@@ -4678,7 +4678,7 @@ describe('WorkspacePanelsControl direct 1-click inline buttons', () => {
     order: 10,
   });
 
-  async function mountWithSlots(slots: readonly PluginGuiSlotContribution[]) {
+  async function mountWithSlots(slots: readonly PluginGuiSlotContribution[], railTabsShown = false) {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ code: 0, data: { slots } }), {
         status: 200,
@@ -4695,7 +4695,7 @@ describe('WorkspacePanelsControl direct 1-click inline buttons', () => {
           <MemoryRouter>
             <I18nProvider>
               <MediaPreviewProvider cwd="/work">
-                <PreviewToggleButton sessionId="sess-panels" />
+                <PreviewToggleButton sessionId="sess-panels" railTabsShown={railTabsShown} />
                 <OpenButton path="/work/src/server.ts" />
               </MediaPreviewProvider>
             </I18nProvider>
@@ -4756,6 +4756,36 @@ describe('WorkspacePanelsControl direct 1-click inline buttons', () => {
       expect(phoneBtn.getAttribute('aria-pressed')).toBe('false');
     } finally {
       cleanup();
+    }
+  });
+
+  it('hides a toolbar panel the inspector rail already carries as a tab, only while the rail is shown', async () => {
+    const inspectorTab: PluginGuiSlotContribution = {
+      slot: 'inspector-tab',
+      pluginId: 'kiki-filetree',
+      id: 'filetree-inspector',
+      title: { default: 'File Tree' },
+      panelId: 'filetree',
+      bridge: 'kiki.panel.v1',
+      order: 10,
+    };
+    const slots = [
+      makePanelSlot('kiki-filetree', 'filetree-open', 'File Tree', 'filetree'),
+      makePanelSlot('kiki-phone', 'screen', 'Phone', 'screen'),
+      inspectorTab,
+    ];
+    const withRail = await mountWithSlots(slots, true);
+    try {
+      expect(withRail.probe.container.querySelector('[data-workspace-panel-item="kiki-filetree:filetree-open"]')).toBeNull();
+      expect(withRail.probe.container.querySelector('[data-workspace-panel-item="kiki-phone:screen"]')).not.toBeNull();
+    } finally {
+      withRail.cleanup();
+    }
+    const withoutRail = await mountWithSlots(slots, false);
+    try {
+      expect(withoutRail.probe.container.querySelector('[data-workspace-panel-item="kiki-filetree:filetree-open"]')).not.toBeNull();
+    } finally {
+      withoutRail.cleanup();
     }
   });
 

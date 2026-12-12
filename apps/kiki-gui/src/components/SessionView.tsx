@@ -755,7 +755,7 @@ const Header = memo(function Header({
       ) : (
         <span className="flex-1" />
       )}
-      <PreviewToggleButton sessionId={session?.id} workspaceId={session?.workspace_id} />
+      <PreviewToggleButton sessionId={session?.id} workspaceId={session?.workspace_id} railTabsShown={railOpen && railAvailable} />
       {railAvailable && railToggleVisible ? (() => {
         const attentionLabel = waiting > 0
           ? tp('inspector.waiting', waiting)

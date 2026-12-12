@@ -19,6 +19,7 @@ import { QueryClient, QueryClientContext, useQuery } from '@tanstack/react-query
 import { useNavigate } from 'react-router-dom';
 
 import type { Task } from '@kiki/protocol';
+import { resolvePluginLocalizedText, selectInspectorTabSlots, type PluginInspectorTabSlotContribution } from '@kiki/session-core';
 
 import {
   MAIN_AGENT_ID,
@@ -42,6 +43,8 @@ import { usePromoteAgent } from '../../lib/usePromoteAgent';
 import { usageSessionDeepLink } from '../../lib/usageV2';
 import { useOptionalConnection } from '../../state/connection';
 import { AgentPanelContainer } from '../AgentPanelContainer';
+import { PluginPanelHost } from '../capabilities/PluginPanelHost';
+import { usePluginGuiSlots } from '../plugins/PluginComposerSlots';
 import { InspectorComms } from '../comms/InspectorComms';
 import { AgentRoster, RAIL_MARK, RailCrumbs } from '../agent-panel/InspectorAgents';
 import {
@@ -73,7 +76,11 @@ import { useResolvedRailSession } from './useResolvedRailSession';
 import { SessionChannelsRail } from '../im/SessionChannelsRail';
 import { PersonaSettingsUpdate } from '../persona/PersonaSettingsUpdate';
 
-export type RailTab = 'run' | 'config';
+export type RailTab = 'run' | 'config' | `plugin:${string}`;
+
+function pluginTabKey(slot: PluginInspectorTabSlotContribution): RailTab {
+  return `plugin:${slot.pluginId}:${slot.id}`;
+}
 
 const FALLBACK_QUERY_CLIENT = new QueryClient({
   defaultOptions: { queries: { retry: false } },
@@ -303,11 +310,21 @@ export const Rail = memo(function Rail({
   onClose,
   className,
 }: RailProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const connection = useOptionalConnection();
   const queryClient = useContext(QueryClientContext);
-  const [activeTab, setActiveTab] = useState<RailTab>('run');
+  const [requestedTab, setActiveTab] = useState<RailTab>('run');
+  const { slots: guiSlots } = usePluginGuiSlots({ sessionId: state.sessionId === '' ? undefined : state.sessionId });
+  const pluginTabSlots = useMemo(() => selectInspectorTabSlots(guiSlots), [guiSlots]);
+  const activePluginSlot = pluginTabSlots.find((slot) => pluginTabKey(slot) === requestedTab);
+  const activeTab: RailTab = requestedTab.startsWith('plugin:') && activePluginSlot === undefined ? 'run' : requestedTab;
+  const pluginTabActive = activePluginSlot !== undefined;
+  // A plugin tab stays mounted once opened so its own state (open folders, scroll) survives switching tabs.
+  const [visitedPluginTabs, setVisitedPluginTabs] = useState<ReadonlySet<string>>(() => new Set());
+  if (activePluginSlot !== undefined && !visitedPluginTabs.has(requestedTab)) {
+    setVisitedPluginTabs(new Set(visitedPluginTabs).add(requestedTab));
+  }
   const railTabIdPrefix = useId();
   const session = useResolvedRailSession(state.sessionId, state.session);
   const [detailTask, setDetailTask] = useState<Task | null>(null);
@@ -849,6 +866,14 @@ export const Rail = memo(function Rail({
   const railTabId = (tab: RailTab) => `${railTabIdPrefix}-tab-${tab}`;
   const railPanelId = (tab: RailTab) => `${railTabIdPrefix}-panel-${tab}`;
 
+  const railTabs: readonly RailTab[] = ['run', 'config', ...pluginTabSlots.map(pluginTabKey)];
+  const railTabLabel = (tab: RailTab): string => {
+    if (tab === 'run') return t('rail.tab.run');
+    if (tab === 'config') return t('rail.tab.config');
+    const slot = pluginTabSlots.find((candidate) => pluginTabKey(candidate) === tab);
+    return slot === undefined ? tab : resolvePluginLocalizedText(slot.title, locale);
+  };
+
   const renderTabStrip = (heightClass: string) => (
     <div
       role="tablist"
@@ -856,9 +881,8 @@ export const Rail = memo(function Rail({
       data-rail-tabs=""
       className={`flex ${heightClass} min-w-0 items-stretch gap-4`}
     >
-      {(['run', 'config'] as const).map((tab) => {
+      {railTabs.map((tab) => {
         const selected = activeTab === tab;
-        const otherTab: RailTab = tab === 'run' ? 'config' : 'run';
         return (
           <button
             key={tab}
@@ -871,21 +895,24 @@ export const Rail = memo(function Rail({
             data-rail-tab={tab}
             onClick={() => { setActiveTab(tab); }}
             onKeyDown={(event) => {
+              const index = railTabs.indexOf(tab);
               let next: RailTab | undefined;
-              if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') next = otherTab;
-              else if (event.key === 'Home') next = 'run';
-              else if (event.key === 'End') next = 'config';
+              if (event.key === 'ArrowRight') next = railTabs[(index + 1) % railTabs.length];
+              else if (event.key === 'ArrowLeft') next = railTabs[(index - 1 + railTabs.length) % railTabs.length];
+              else if (event.key === 'Home') next = railTabs[0];
+              else if (event.key === 'End') next = railTabs.at(-1);
               if (next === undefined) return;
               event.preventDefault();
               setActiveTab(next);
-              const nextEl = event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-rail-tab="${next}"]`);
+              const nextEl = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[data-rail-tab]') ?? [])
+                .find((candidate) => candidate.dataset['railTab'] === next);
               nextEl?.focus();
             }}
             className={`relative flex h-full shrink-0 cursor-pointer items-center gap-1.5 text-[13px] font-normal transition-colors outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink ${
               selected ? 'text-ink' : 'text-ink-faint hover:text-ink-soft'
             }`}
           >
-            <span>{t(tab === 'run' ? 'rail.tab.run' : 'rail.tab.config')}</span>
+            <span>{railTabLabel(tab)}</span>
             {tab === 'config' && hasConfigAttention ? (
               <span
                 aria-hidden
@@ -968,9 +995,13 @@ export const Rail = memo(function Rail({
           if (event.relatedTarget !== null && !event.currentTarget.contains(event.relatedTarget as Node)) focusInRail.current = false;
         }}
       >
-        <div ref={railScrollRef} data-agent-panel-scroll className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 [contain:layout_style]">
+        <div
+          ref={railScrollRef}
+          data-agent-panel-scroll
+          className={`min-h-0 flex-1 px-4 pb-6 [contain:layout_style] ${pluginTabActive ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}`}
+        >
           {/* Strict h-12 sticky bar aligning across all 3 panes. */}
-          <div data-rail-pinned className="sticky top-0 z-20 -mx-4 flex h-12 items-center justify-between gap-2 border-b border-hairline bg-panel px-4">
+          <div data-rail-pinned className="sticky top-0 z-20 -mx-4 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-panel px-4">
             {sameAsCenter ? (
               <div data-rail-owner className="flex h-full min-w-0 flex-1 items-center justify-between gap-2">
                 <h2
@@ -1082,7 +1113,7 @@ export const Rail = memo(function Rail({
                 <Fragment key={key}>{section}</Fragment>
               ))}
             </div>
-          ) : (
+          ) : activeTab === 'config' ? (
             <div
               key={`config:${focusedAgentId}`}
               id={railPanelId('config')}
@@ -1189,7 +1220,33 @@ export const Rail = memo(function Rail({
                 ) : null}
               </div>
             </div>
-          )}
+          ) : null}
+
+          {pluginTabSlots.filter((slot) => visitedPluginTabs.has(pluginTabKey(slot))).map((slot) => {
+            const key = pluginTabKey(slot);
+            const selected = activeTab === key;
+            return (
+              <div
+                key={key}
+                id={railPanelId(key)}
+                role="tabpanel"
+                aria-labelledby={railTabId(key)}
+                data-rail-panel="plugin"
+                data-rail-plugin-panel={`${slot.pluginId}:${slot.panelId}`}
+                hidden={!selected}
+                className={selected ? '-mx-4 -mb-6 flex min-h-0 flex-1 flex-col' : 'hidden'}
+              >
+                <PluginPanelHost
+                  pluginId={slot.pluginId}
+                  panelId={slot.panelId}
+                  title={resolvePluginLocalizedText(slot.title, locale)}
+                  sessionId={state.sessionId === '' ? undefined : state.sessionId}
+                  variant="workspace"
+                  visible={selected}
+                />
+              </div>
+            );
+          })}
         </div>
 
         {detailTask !== null && session !== undefined ? (
