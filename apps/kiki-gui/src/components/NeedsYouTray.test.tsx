@@ -88,7 +88,7 @@ describe('NeedsYouTray card placement', () => {
     expect(current()).toBe('a3');
   });
 
-  it('pins the approval decision bar to the bottom of the tray scroll area and shows its top hairline only while scrolled under', async () => {
+  async function renderApprovalWithFooter() {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -99,31 +99,37 @@ describe('NeedsYouTray card placement', () => {
           <MemoryRouter>
             <NeedsYouTray
               placement="card"
-              items={[approval('a1', Array.from({ length: 40 }, (_, i) => `echo line ${i + 1}`).join('\n'))]}
+              items={[approval('a1', 'pnpm test')]}
               agentNames={new Map()}
               onResolveApproval={async () => {}}
               onAnswerQuestion={async () => {}}
               onDismissQuestion={async () => {}}
+              footer={<button type="button" data-needs-you-back>Back to input</button>}
             />
           </MemoryRouter>
         </I18nProvider>,
       );
     });
-    const scroller = container.querySelector<HTMLElement>('[data-tray-current]')!;
-    const bar = container.querySelector<HTMLElement>('[data-approval-decision-bar]')!;
-    expect(bar.className).toContain('sticky');
-    expect(bar.className).toContain('bottom-0');
+    await act(async () => { await new Promise<void>((resolve) => { requestAnimationFrame(() => { resolve(); }); }); });
+    return container;
+  }
 
-    Object.defineProperty(scroller, 'scrollHeight', { value: 640, configurable: true });
-    Object.defineProperty(scroller, 'clientHeight', { value: 320, configurable: true });
-    Object.defineProperty(scroller, 'scrollTop', { value: 0, writable: true, configurable: true });
-    await act(async () => { scroller.dispatchEvent(new Event('scroll')); });
-    expect(bar.hasAttribute('data-scrolled-under')).toBe(true);
-    expect(bar.className).toContain('border-t');
+  it('renders approval decisions beside Back to input instead of in the tray scroll area', async () => {
+    const container = await renderApprovalWithFooter();
+    const backRow = container.querySelector('[data-needs-you-back-row]')!;
+    const scroller = container.querySelector('[data-tray-current]')!;
+    expect(backRow.querySelector('[data-approval-decisions]')).not.toBeNull();
+    expect(scroller.querySelector('[data-approval-decision-bar]')).toBeNull();
+  });
 
-    scroller.scrollTop = 320;
-    await act(async () => { scroller.dispatchEvent(new Event('scroll')); });
-    expect(bar.hasAttribute('data-scrolled-under')).toBe(false);
+  it('opens the rejection note above the back row with an enabled submit button', async () => {
+    const container = await renderApprovalWithFooter();
+    const toggle = container.querySelector<HTMLButtonElement>('[data-approval-decisions] [data-approval-reject-note]')!;
+    await act(async () => { toggle.click(); });
+
+    const host = container.querySelector('[data-approval-note-host]')!;
+    expect(host.querySelector('[data-approval-note]')).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-approval-reject-send]')?.disabled).toBe(false);
   });
 });
 

@@ -17,7 +17,7 @@
  *     back to labeled raw JSON instead of a misleading pseudo-title.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -218,6 +218,8 @@ export function ApprovalCard({
   permissionMode,
   onAskEveryStep,
   stickyDecisions = false,
+  actionsSlot,
+  noteSlot,
 }: {
   block: ApprovalBlock;
   onResolve: (decision: ApprovalDecision, scope?: 'session', selectedOptionId?: string, review?: PlanReviewResponse) => Promise<void>;
@@ -234,6 +236,8 @@ export function ApprovalCard({
   onAskEveryStep?: () => void;
   /** True when rendered inside NeedsYouTray's bounded scroll area. */
   stickyDecisions?: boolean;
+  actionsSlot?: HTMLElement | null;
+  noteSlot?: HTMLElement | null;
 }) {
   const { t, time } = useI18n();
   const connection = useOptionalConnection();
@@ -454,10 +458,116 @@ export function ApprovalCard({
     </p>
   ) : null;
 
+  const actionsInSlot = external === undefined && actionsSlot !== undefined;
+  const noteInSlot = external === undefined && noteSlot !== undefined;
+  const decisionRow = (
+    <div
+      data-approval-decisions={actionsInSlot || undefined}
+      className={actionsInSlot
+        ? 'flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5 max-sm:justify-start [&>label]:min-w-0 [&>label]:wrap-anywhere [&>label>input]:shrink-0'
+        : `${stickyDecisions ? '' : 'mt-2 '}flex flex-wrap items-center gap-x-2 ${noteOpen ? 'gap-y-1.5' : 'gap-y-2'}`}
+      aria-busy={submitting !== null}
+    >
+      <button
+        type="button"
+        disabled={submitting !== null}
+        onClick={() => { submit('approved'); }}
+        className={PRIMARY_BUTTON}
+      >
+        {submitting === 'allow-once' || submitting === 'allow-always'
+          ? t('ia.approving')
+          : t('ia.approve')}{' '}
+        {showShortcutHints ? (
+          <kbd className="ml-1 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd>
+        ) : null}
+      </button>
+      {approvalRule !== undefined ? (
+        // On a phone the three decisions keep the first row; this one
+        // follows them.
+        <button
+          type="button"
+          data-approval-always-allow
+          disabled={submitting !== null}
+          onClick={allowAlways}
+          title={t('ia.alwaysAllow.title', { rule: approvalRule })}
+          className={`${SECONDARY_BUTTON} max-sm:order-1 ${noteOpen ? 'max-sm:hidden' : ''}`}
+        >
+          {submitting === 'allow-rule'
+            ? savedRule === null ? t('ia.alwaysAllow.saving') : t('ia.approving')
+            : t('ia.alwaysAllow')}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        disabled={submitting !== null}
+        onClick={() => { submit('rejected'); }}
+        className={SECONDARY_BUTTON}
+      >
+        {submitting === 'reject-once' && !noteOpen ? t('ia.rejecting') : t('ia.reject')}{' '}
+        {showShortcutHints ? (
+          <kbd className="ml-1 rounded-[4px] bg-ink/[0.07] px-1 font-mono text-[11px] text-ink-soft pointer-coarse:hidden">n</kbd>
+        ) : null}
+      </button>
+      <button
+        type="button"
+        data-approval-reject-note
+        aria-expanded={noteOpen}
+        disabled={submitting !== null}
+        onClick={() => { setNoteOpen((open) => !open); }}
+        className={SECONDARY_BUTTON}
+      >
+        {t('ia.rejectWithNote')}
+      </button>
+      {/* Its own row on a phone, under the three decisions. */}
+      <label className={`ml-1 flex min-h-8 pointer-coarse:min-h-10 cursor-pointer items-center gap-1.5 text-[12px] text-ink-soft max-sm:order-2 max-sm:ml-0 max-sm:basis-full ${noteOpen ? 'max-sm:hidden' : ''}`}>
+        <input
+          type="checkbox"
+          checked={forSession}
+          disabled={submitting !== null}
+          onChange={(event) => { setForSession(event.target.checked); }}
+          className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4 accent-[var(--color-selected-ink)]"
+        />
+        {t('ia.remember', { tool: block.request.tool_name })}
+      </label>
+    </div>
+  );
+  const noteRow = noteOpen ? (
+    <div data-approval-note-row className={`flex items-center gap-2 ${noteInSlot ? '' : 'mt-2'}`}>
+      <input
+        data-approval-note
+        // Opened by the user's own tap on "Reject with a note", so
+        // taking focus (and with it a phone's keyboard) is what they
+        // asked for.
+        autoFocus
+        value={note}
+        disabled={submitting !== null}
+        aria-label={t('ia.rejectNote.placeholder')}
+        placeholder={t('ia.rejectNote.placeholder')}
+        onChange={(event) => { setNote(event.target.value); }}
+        onKeyDown={(event) => {
+          // Enter that commits an IME candidate is not a send.
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          rejectWithNote();
+        }}
+        className="min-h-8 w-full min-w-0 flex-1 rounded-md border border-hairline bg-paper px-3 text-[13px] text-ink outline-none placeholder:text-ink-faint focus:border-selected-ink disabled:opacity-60 pointer-coarse:min-h-10"
+      />
+      <button
+        type="button"
+        data-approval-reject-send
+        disabled={submitting !== null}
+        onClick={rejectWithNote}
+        className={`${SECONDARY_BUTTON} shrink-0 hover:text-danger`}
+      >
+        {submitting === 'reject-once' ? t('ia.rejecting') : t('ia.rejectNote.send')}
+      </button>
+    </div>
+  ) : null;
+
   return (
     <div
       data-approval-id={approvalId}
-      className={stickyDecisions ? 'anim-enter border-l-2 border-accent pt-2 pr-3 pl-3' : STRIP_CLASS}
+      className={stickyDecisions ? `anim-enter border-l-2 border-accent pt-2 pr-3 pl-3${actionsInSlot ? ' pb-2' : ''}` : STRIP_CLASS}
     >
       {/* Provenance line: what kind of decision, who asked, time left. */}
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[12px]">
@@ -572,110 +682,20 @@ export function ApprovalCard({
 
       {answered === null ? (
         external === undefined ? (
-          <TrayDecisionFooter pinned={stickyDecisions}>
-            <div className={`${stickyDecisions ? '' : 'mt-2 '}flex flex-wrap items-center gap-x-2 ${noteOpen ? 'gap-y-1.5' : 'gap-y-2'}`} aria-busy={submitting !== null}>
-              <button
-                type="button"
-                disabled={submitting !== null}
-                onClick={() => { submit('approved'); }}
-                className={PRIMARY_BUTTON}
-              >
-                {submitting === 'allow-once' || submitting === 'allow-always'
-                  ? t('ia.approving')
-                  : t('ia.approve')}{' '}
-                {showShortcutHints ? (
-                  <kbd className="ml-1 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd>
-                ) : null}
-              </button>
-              {approvalRule !== undefined ? (
-                // On a phone the three decisions keep the first row; this one
-                // follows them.
-                <button
-                  type="button"
-                  data-approval-always-allow
-                  disabled={submitting !== null}
-                  onClick={allowAlways}
-                  title={t('ia.alwaysAllow.title', { rule: approvalRule })}
-                  className={`${SECONDARY_BUTTON} max-sm:order-1 ${noteOpen ? 'max-sm:hidden' : ''}`}
-                >
-                  {submitting === 'allow-rule'
-                    ? savedRule === null ? t('ia.alwaysAllow.saving') : t('ia.approving')
-                    : t('ia.alwaysAllow')}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                disabled={submitting !== null}
-                onClick={() => { submit('rejected'); }}
-                className={SECONDARY_BUTTON}
-              >
-                {submitting === 'reject-once' && !noteOpen ? t('ia.rejecting') : t('ia.reject')}{' '}
-                {showShortcutHints ? (
-                  <kbd className="ml-1 rounded-[4px] bg-ink/[0.07] px-1 font-mono text-[11px] text-ink-soft pointer-coarse:hidden">n</kbd>
-                ) : null}
-              </button>
-              <button
-                type="button"
-                data-approval-reject-note
-                aria-expanded={noteOpen}
-                disabled={submitting !== null}
-                onClick={() => { setNoteOpen((open) => !open); }}
-                className={SECONDARY_BUTTON}
-              >
-                {t('ia.rejectWithNote')}
-              </button>
-              {/* Its own row on a phone, under the three decisions. */}
-              <label className={`ml-1 flex min-h-8 pointer-coarse:min-h-10 cursor-pointer items-center gap-1.5 text-[12px] text-ink-soft max-sm:order-2 max-sm:ml-0 max-sm:basis-full ${noteOpen ? 'max-sm:hidden' : ''}`}>
-                <input
-                  type="checkbox"
-                  checked={forSession}
-                  disabled={submitting !== null}
-                  onChange={(event) => { setForSession(event.target.checked); }}
-                  className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4 accent-[var(--color-selected-ink)]"
-                />
-                {t('ia.remember', { tool: block.request.tool_name })}
-              </label>
-            </div>
-            {noteOpen ? (
-              <div data-approval-note-row className="mt-2 flex items-center gap-2">
-                <input
-                  data-approval-note
-                  // Opened by the user's own tap on "Reject with a note", so
-                  // taking focus (and with it a phone's keyboard) is what they
-                  // asked for.
-                  autoFocus
-                  value={note}
-                  disabled={submitting !== null}
-                  aria-label={t('ia.rejectNote.placeholder')}
-                  placeholder={t('ia.rejectNote.placeholder')}
-                  onChange={(event) => { setNote(event.target.value); }}
-                  onKeyDown={(event) => {
-                    // Enter that commits an IME candidate is not a send.
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    event.preventDefault();
-                    rejectWithNote();
-                  }}
-                  className="min-h-8 w-full min-w-0 flex-1 rounded-md border border-hairline bg-paper px-3 text-[13px] text-ink outline-none placeholder:text-ink-faint focus:border-selected-ink disabled:opacity-60 pointer-coarse:min-h-10"
-                />
-                <button
-                  type="button"
-                  data-approval-reject-send
-                  disabled={submitting !== null}
-                  onClick={rejectWithNote}
-                  className={`${SECONDARY_BUTTON} shrink-0 hover:text-danger`}
-                >
-                  {submitting === 'reject-once' ? t('ia.rejecting') : t('ia.rejectNote.send')}
-                </button>
-              </div>
-            ) : null}
-            {ruleFailed ? (
-              <p role="alert" className="mt-2 text-[12px] text-danger">
-                {t('ia.alwaysAllow.failed')}
-              </p>
-            ) : null}
-            {savedRule !== null ? <SavedRuleNote rule={savedRule} /> : null}
-            {sendFailed}
-          </TrayDecisionFooter>
+          <>
+            {actionsInSlot ? (
+              <>
+                {actionsSlot === null ? null : createPortal(decisionRow, actionsSlot)}
+                {noteInSlot ? null : noteRow}
+              </>
+            ) : (
+              <TrayDecisionFooter pinned={stickyDecisions}>
+                {decisionRow}
+                {noteInSlot ? null : noteRow}
+              </TrayDecisionFooter>
+            )}
+            {noteInSlot && noteSlot !== null ? createPortal(noteRow, noteSlot) : null}
+          </>
         ) : external.ok ? (
           <TrayDecisionFooter pinned={stickyDecisions}>
             <div
@@ -707,10 +727,22 @@ export function ApprovalCard({
             {sendFailed}
           </TrayDecisionFooter>
         )
-      ) : (
+      ) : null}
+      {external === undefined ? (
+        <>
+          {ruleFailed ? (
+            <p role="alert" className="mt-2 text-[12px] text-danger">
+              {t('ia.alwaysAllow.failed')}
+            </p>
+          ) : null}
+          {savedRule !== null ? <SavedRuleNote rule={savedRule} /> : null}
+          {sendFailed}
+        </>
+      ) : null}
+      {answered !== null ? (
         <p
           role="status"
-          className={`mt-2 flex items-center gap-1.5 text-[13px] font-normal ${stickyDecisions ? 'pb-2 ' : ''}${
+          className={`mt-2 flex items-center gap-1.5 text-[13px] font-normal ${stickyDecisions && !actionsInSlot ? 'pb-2 ' : ''}${
             answered === 'approved' || answered === 'cancelled' ? 'text-ink-soft' : 'text-danger'
           }`}
         >
@@ -721,8 +753,7 @@ export function ApprovalCard({
               ? t('ia.resolution.cancelled')
               : t('ia.resolution.rejected')}
         </p>
-      )}
-      {answered !== null && savedRule !== null ? <SavedRuleNote rule={savedRule} /> : null}
+      ) : null}
     </div>
   );
 }
