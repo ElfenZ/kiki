@@ -73,7 +73,7 @@ function cellAddress(reference: string): [number, number] | undefined {
   const match = /^\$?([A-Z]{1,3})\$?([1-9][0-9]{0,6})$/i.exec(reference);
   if (!match) return undefined;
   let col = 0;
-  for (const letter of match[1]!.toUpperCase()) col = col * 26 + letter.codePointAt(0) - 64;
+  for (const letter of match[1]!.toUpperCase()) col = col * 26 + letter.codePointAt(0)! - 64;
   const row = Number(match[2]);
   return row <= 1_048_576 && col <= 16_384 ? [row - 1, col - 1] : undefined;
 }
