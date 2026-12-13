@@ -58,6 +58,7 @@ import { REQUEST_IDENTITY_QUERY_KEY, useCustomIdentityChoices } from './identity
 import { SearchableSelect, type SearchableSelectOption } from '../SearchableSelect';
 import { ModelPicker } from '../ModelPicker';
 import { useRequestGovernance } from '../../lib/useRequestGovernance';
+import { LocalHeavyTasksSettings } from './LocalHeavyTasksSettings';
 import { ConcurrencyRulesEditor } from '../usage/ConcurrencyRulesEditor';
 import { DANGER_GHOST_BUTTON, INPUT, PRIMARY_BUTTON, SECONDARY_BUTTON, SMALL_INPUT } from '../ui';
 import { SectionCard } from './SectionCard';
@@ -1355,6 +1356,7 @@ export function ConcurrencyCard() {
   return (
     <SectionCard id="st-card-concurrency" title={t('usage.governance.limitsTitle')}>
       <ConcurrencyRulesEditor rules={snapshot?.rules ?? []} showHeading={false} />
+      <LocalHeavyTasksSettings />
     </SectionCard>
   );
 }

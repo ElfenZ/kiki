@@ -557,7 +557,7 @@ export interface AgentTranscriptStepUsage {
 export interface AgentTranscriptTask {
   readonly taskId: string;
   readonly kind: 'shell' | 'subagent' | 'tool' | 'other';
-  readonly state: 'running' | 'completed' | 'failed' | 'timed_out' | 'killed' | 'lost';
+  readonly state: 'queued' | 'running' | 'completed' | 'failed' | 'timed_out' | 'killed' | 'lost';
   readonly detached: boolean;
   readonly lifetime?: 'finite' | 'service';
   readonly name?: string;
@@ -580,6 +580,8 @@ export interface AgentTranscriptTask {
   readonly outputTail: string;
   /** Present when `outputTail` is truncated; the full task is read by reference. */
   readonly detailRef?: { readonly kind: 'task'; readonly taskId: string };
+  readonly queuedAt?: string;
+  readonly heavyReason?: 'builtin' | 'agent' | 'rule';
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly resultSummary?: string;

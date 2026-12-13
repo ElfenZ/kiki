@@ -52,6 +52,7 @@ import { useConnection } from '../state/connection';
 import { Icon } from './icons';
 import { lazyPage } from './LazyPage';
 import { PAGE_WIDTH, PageHeader, PageMoreMenu } from './PageChrome';
+import { LocalHeavyTasksStatus } from './LocalHeavyTasksStatus';
 import { RequestGovernanceView } from './RequestGovernanceView';
 import { ThreadTitle } from './ThreadTitle';
 import { SECONDARY_BUTTON } from './ui';
@@ -1158,7 +1159,10 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
           ) : panel === 'quota' ? (
             <ProviderQuotaPanel />
           ) : panel !== 'history' ? (
-            <RequestGovernanceView view={rawPanel === 'limits' ? 'limits' : 'realtime'} />
+            <>
+              {rawPanel !== 'limits' ? <LocalHeavyTasksStatus sessionId={new URLSearchParams(location.search).get('session_id') || undefined} /> : null}
+              <RequestGovernanceView view={rawPanel === 'limits' ? 'limits' : 'realtime'} />
+            </>
           ) : <>
             <UsageFilterBar
               filters={filters}

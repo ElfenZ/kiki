@@ -1138,6 +1138,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/usage/realtime/local-heavy-tasks",
+    ],
+    [
+      "GET",
       "/api/usage/rescan",
     ],
     [

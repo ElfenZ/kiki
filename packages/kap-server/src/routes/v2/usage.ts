@@ -1,7 +1,13 @@
-import { ErrorCodes, IRequestGovernance, ISessionIndex, IRetainedUsageService, isError2, type ImportedUsageSourceSummary, type Scope } from '@kiki/agent-core-v2';
+import {
+  ErrorCodes, IAgentLifecycleService, IAgentTaskService, ILocalHeavyTaskService,
+  IRequestGovernance, IRetainedUsageService, ISessionContext, ISessionIndex, ISessionManager, ISessionMetadata,
+  isError2, type ImportedUsageSourceSummary, type Scope,
+} from '@kiki/agent-core-v2';
+import { isDelegationSeatSession } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import {
   agentActivitySnapshotSchema,
   requestGovernanceSnapshotSchema,
+  localHeavyTaskSnapshotSchema,
   usageAccountingSnapshotSchema,
   usageQuerySchema,
   usageResponseSchema,
@@ -29,6 +35,7 @@ import { mountRoute, type RouteHost } from '../../middleware/routeHost';
 import { UsagePageTokenMismatchError } from '../../usage/usageAggregationService';
 import { usageRuntime } from '../../usage/usageRuntime';
 import { withReplyCloseSignal } from '../../procedures/requestSignal';
+import { peerAudience } from '../../services/connections/audience';
 
 const detailsSchema = z.array(z.object({ path: z.string(), message: z.string() }));
 
@@ -69,6 +76,41 @@ export function registerV2UsageRoutes(app: RouteHost, core: Scope, transfer: Usa
     reply.send(okEnvelope(core.accessor.get(IRequestGovernance).snapshot(), req.id));
   });
   mountRoute(app, realtime);
+  const heavyTasks = defineRoute({
+    method: 'GET', path: '/usage/realtime/local-heavy-tasks',
+    querystring: z.object({ session_id: z.string().min(1).optional() }),
+    success: { data: localHeavyTaskSnapshotSchema }, operationId: 'getLocalHeavyTasks', tags: ['usage'],
+  }, (req, reply) => {
+    const { items, ...counts } = core.accessor.get(ILocalHeavyTaskService).snapshot();
+    const manager = core.accessor.get(ISessionManager);
+    const peer = peerAudience(req);
+    const canControl = peer === undefined || peer.meshCapabilities?.includes('execute') === true;
+    const visible = items.flatMap((item) => {
+      if (req.query.session_id !== undefined && item.sessionId !== req.query.session_id) return [];
+      const live = manager.get(item.sessionId);
+      if (live === undefined) return [];
+      const context = live.accessor.get(ISessionContext);
+      const metadata = live.accessor.get(ISessionMetadata).snapshot();
+      const contextPrivate = context.isPrivate?.();
+      if (req.query.session_id === undefined && (
+        context.ephemeral !== false || manager.isEphemeral(item.sessionId) || isDelegationSeatSession(metadata) ||
+        contextPrivate === true || metadata.private === true ||
+        (contextPrivate !== false && metadata.private !== false)
+      )) return [];
+      const tasks = live.accessor.get(IAgentLifecycleService).get(item.agentId)?.accessor.get(IAgentTaskService);
+      const task = tasks?.getTask(item.taskId);
+      const canRetryCleanup = canControl && item.phase === 'cleaning' && task?.cleanupPending === true;
+      return [{
+        ...item,
+        sessionTitle: metadata.title,
+        canCancel: canControl && item.phase === 'queued' && task?.status === 'queued' ? true as const : undefined,
+        canRetryCleanup: canRetryCleanup ? true as const : undefined,
+      }];
+    });
+    reply.header('Cache-Control', 'private, no-store');
+    reply.send(okEnvelope({ ...counts, items: visible }, req.id));
+  });
+  mountRoute(app, heavyTasks);
   const agents = defineRoute({
     method: 'GET', path: '/usage/realtime/agents', success: { data: agentActivitySnapshotSchema },
     operationId: 'getAgentActivity', tags: ['usage'],

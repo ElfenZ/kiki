@@ -3,6 +3,8 @@ import {
   ConfigChanged,
   ConfigTarget,
   IBootstrapService,
+  LOCAL_HEAVY_TASKS_SECTION,
+  LocalHeavyTasksConfigSchema,
   FAST_MODEL_SECTION,
   IBrowserControlService,
   IConfigService,
@@ -343,7 +345,7 @@ export function registerConfigRoutes(app: RouteHost, core: Scope): void {
           (field) => field !== 'replace_domains',
         );
         core.accessor.get(IEventService).publish(
-          new ConfigChanged({ payload: { changedFields, config: response } }),
+          new ConfigChanged({ payload: { changedFields, config: configEventProjection(response) } }),
         );
         requestLog(req)?.info({ changedFields }, 'config updated');
         reply.send(okEnvelope(response, req.id));
@@ -374,7 +376,7 @@ export function registerConfigRoutes(app: RouteHost, core: Scope): void {
       const domain = snakeToCamel(req.body.domain);
       await config.removeOverride(domain, req.body.key_path);
       const response = toConfigResponse(config.getAll(), config, config.origins(COMPUTER_CONFIG_SECTION)['usagePreference'], controlProjection(core), capabilityWire(core), core.accessor.get(IModelCatalog));
-      core.accessor.get(IEventService).publish(new ConfigChanged({ payload: { changedFields: [req.body.domain], config: response } }));
+      core.accessor.get(IEventService).publish(new ConfigChanged({ payload: { changedFields: [req.body.domain], config: configEventProjection(response) } }));
       reply.send(okEnvelope(response, req.id));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -553,6 +555,8 @@ function toConfigResponse(resolved: Record<string, unknown>, config?: IConfigSer
     } else if (domain === AGENT_EXECUTOR_INSTANCES_SECTION && isPlainObject(value)) {
       wire['agent_executor_instances'] = Object.fromEntries(Object.entries(value)
         .map(([id, instance]) => [id, publicExecutorInstance(instance as ExecutorInstanceConfig)]));
+    } else if (domain === LOCAL_HEAVY_TASKS_SECTION) {
+      continue;
     } else if (domain === MODEL_SWITCH_SECTION) {
       wire['model_switch'] = modelSwitchPreferencesToToml(value, {});
     } else if (domain === MODEL_ALIASES_SECTION) {
@@ -593,6 +597,12 @@ function toConfigResponse(resolved: Record<string, unknown>, config?: IConfigSer
       if (publicValue !== undefined) wire[camelToSnake(domain)] = publicValue;
     }
   }
+  const localHeavyTasks = LocalHeavyTasksConfigSchema.parse(resolved[LOCAL_HEAVY_TASKS_SECTION] ?? {});
+  wire['local_heavy_tasks'] = {
+    enabled: localHeavyTasks.enabled,
+    max_concurrent: localHeavyTasks.maxConcurrent,
+    rules: localHeavyTasks.rules.map(({ workspaceId, argv }) => ({ workspace_id: workspaceId, argv })),
+  };
   const raw = isPlainObject(wire['raw']) ? { ...wire['raw'] } : {};
   if (wire['agent_executor_instances'] !== undefined) raw['agent_executor_instances'] = wire['agent_executor_instances'];
   if (wire['agent_executor_overrides'] !== undefined) raw['agent_executor_overrides'] = agentExecutorOverridesToToml(wire['agent_executor_overrides']);
@@ -648,6 +658,11 @@ function toConfigResponse(resolved: Record<string, unknown>, config?: IConfigSer
     toolsApplyOn: 'next-step' as const,
   };
   return configResponseWireSchema.parse(wire);
+}
+
+function configEventProjection(response: ConfigResponse): Omit<ConfigResponse, 'local_heavy_tasks'> {
+  const { local_heavy_tasks: _localHeavyTasks, ...publicResponse } = response;
+  return publicResponse;
 }
 
 function toProviderResponses(value: unknown): Record<string, ProviderResponse> {

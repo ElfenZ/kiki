@@ -56,6 +56,15 @@ export class TaskOutputTool implements ITaskOutputTool {
       return { isError: true, output: `Task not found: ${args.task_id}` };
     }
 
+    if (current.status === 'queued' && current.cleanupPending !== true) {
+      return { isError: false, output: formatPlainObject({
+        retrievalStatus: 'not_ready',
+        ...current,
+        fullOutputAvailable: false,
+        reason: 'Local heavy task accepted; process start has not been confirmed.',
+      }) };
+    }
+
     const paging = args.offset !== undefined || args.max_bytes !== undefined;
     const page = paging
       ? await this.tasks.getOutputPage(args.task_id, args.offset ?? 0, args.max_bytes ?? 16 * 1024)

@@ -36,6 +36,7 @@ Kiki 在运行时监听 `config.toml` 和 `credentials/credentials.toml`。保�
 | [`session_access`](#session-access) | 立即生效；`enabled = false` 会撤销所有现有令牌并停用交接路由；`terminal_handoff = false` 会清除待兑换票据、撤销 `terminal` 渠道会话访问令牌并拒绝票据签发与兑换，不影响 `owner` 渠道会话访问令牌；`terminal_control = false` 会撤销持有 `interact` 或 `control` 的在线终端令牌，并将后续终端兑换缩窄为 `read`、`prompt`、`abort` |
 | [`cpu_workers`](#cpu-workers) | 下次启动进程；创建 App 服务时读取本节配置 |
 | [`session_residency`](#session-residency) | 下一次恢复或回收决策；修改恢复限额会唤醒排队中的恢复，但不会中断正在恢复的会话。回收 sweep 的定时器间隔在服务启动时设置 |
+| [`local_heavy_tasks`](#local-heavy-tasks) | 立即生效；调高 `max_concurrent` 会放出排队中的命令，调低不会中断正在运行的命令 |
 | [`transcript_memory`](#transcript-memory) | 下一次缓存准入、淘汰或驻留维护；不会取消已经开始的读取 |
 | `default_model`、`default_permission_mode`、`default_plan_mode` 等会话默认值 | 新会话；已有会话保留自己的选择 |
 | [`identity`](#identity) | 下次启动进程 |
@@ -303,6 +304,7 @@ api_key = "YOUR_API_KEY"
 | `token_counting` | `table` | — | 对外上报哪种上下文 token 计数 → [`token_counting`](#token-counting) |
 | `transcript_memory` | `table` | — | 服务端转录历史的内存预算 → [`transcript_memory`](#transcript-memory) |
 | `background` | `table` | — | 后台任务运行参数 → [`background`](#background) |
+| `local_heavy_tasks` | `table` | 关闭 | 本地构建与测试的并发上限 → [`local_heavy_tasks`](#local-heavy-tasks) |
 | `subagent` | `table` | — | subagent 运行默认值与限额 → [`subagent`](#subagent) |
 | `agents` | `table` | — | 委派说明默认值 → [`agents`](#agents) |
 | `thread_communication` | `table` | 不写 | 允许 peer thread 工具，默认关闭 → [`thread_communication`](#thread-communication) |
@@ -781,6 +783,40 @@ backoff = 15000
 `keep_alive_on_exit` 可被环境变量 `KIKI_BACKGROUND_KEEP_ALIVE_ON_EXIT` 覆盖，`max_running_tasks` 可被 `KIKI_BACKGROUND_MAX_RUNNING_TASKS` 覆盖，优先级均高于配置文件。
 
 在 print 模式（`kiki -p "<prompt>"`）下，只要还有未决的后台任务，Kiki 在 main agent 的 turn 结束后不会退出：每个任务完成都会以合成 user 消息回馈给 main agent，steer 出新的 turn（默认 `print_background_mode = "steer"`），直到某 turn 结束时没有任何未决任务才退出。该循环受 `print_wait_ceiling_s` 与 `print_max_turns` 约束，默认值都近似不设限。print 模式下后台工作也不会被墙钟超时杀掉：后台 `Bash` 任务默认无超时（`bash_task_timeout_s = 0`），subagent 默认无超时（`[subagent] timeout_ms = 0`），只有模型自己能停止任务。将 `print_background_mode` 设为 `"drain"` 可等待任务结束但不回馈结果，设为 `"exit"` 则在 main agent 结束后立即退出。
+
+## `local_heavy_tasks`
+
+`local_heavy_tasks` 限制一个 Kiki 服务进程内同时运行多少个本地构建和测试。限额属于承载会话的那个服务进程：同一服务上的所有会话共用它，另一个 Kiki 进程（另一条 CLI 或另一台电脑）各算各的。默认关闭：`enabled = false` 时既不识别也不排队，本来会在这里等待的命令改走原有的执行路径。
+
+| 字段 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | `false` | 是否启用本地重任务准入 |
+| `max_concurrent` | 正整数 | `2` | 本服务内同时可运行多少个命中命令 |
+| `rules` | `array<table>` | `[]` | 项目级匹配规则，用 `[[local_heavy_tasks.rules]]` 编写；每项必须包含 `workspace_id` 和非空 `argv` 数组 |
+
+```toml
+[local_heavy_tasks]
+enabled = true
+max_concurrent = 2
+
+[[local_heavy_tasks.rules]]
+workspace_id = "wd_example_000000000000"
+argv = ["python", "scripts/build.py"]
+```
+
+规则按命令开头逐项匹配：`argv` 必须依次等于程序名及其开头的参数，所以 `["python", "scripts/build.py"]` 命中 `python scripts/build.py --fast`，不命中 `echo "python scripts/build.py"`。`workspace_id` 可从设置页的项目列表或 `GET /api/workspaces` 取得。规则只对保存之后发出的命令生效；已经在排队或运行的任务保留准入时的判断。
+
+只考虑本地运行时上的有限命令。SSH 主机上的命令，以及声明 `lifetime = "service"` 的服务器、监听器或 watch 调用，都不会被命中，因为它们本来就要一直运行。
+
+识别只读取命令文本，不执行它，并会穿透 `env`、`npx`、`bunx` 和 `<manager> exec` 包装。包管理器的 `build`、`test`、`typecheck`、`lint` 脚本、`dotnet build`/`test`/`publish`、`vite build`、`next build`、`playwright test`、`jest`、`tsc`、`webpack`、`pytest`、`make`、`ninja`、`cmake --build`、`cargo build`/`test`、`go build`/`test` 以及 `vitest --run` 按重任务处理。服务类命令不动：`dev`、`serve`、`start`、`watch` 脚本，直接调用的 `vite`、`vite preview`、`vitest`，`next dev`、`tsc -w`、`dotnet watch`，以及任何 `--watch` 参数。帮助、版本、列举和试运行参数（`--help`、`-h`、`--version`、`--list`、`--list-tests`、`--listTests`、`--dry-run`）从不命中，写在引号里的命令（例如 `echo "dotnet build"`）也不算。识别不到的命令可在 `Bash` 调用里传 `heavy: true` 入队；`heavy: false` 不能撤销已有识别，两个值也都不会覆盖服务、watch 类命令或被忽略的形式。
+
+命中的命令变成带任务 ID、会话和识别来源的 `queued` 任务，名额空出后自动启动。`max_concurrent = 2` 时，前两条命中命令运行，第三条要等其中一条结束。最多 128 条命令同时排队；再多会直接拒绝（The local heavy-task queue is full; command was not started.），不会启动。后台调用立即返回 `queued` 任务 ID；前台调用像普通前台命令一样让当前轮次等着。排队期间不消耗超时，预算从离开队列时开始计算，所以排队中的任务还没有开始时间，也没有 PID。用队列里的**取消排队**或 `TaskStop` 停止排队任务，不会拉起任何进程。排队中的命令保留准入时的授权：权限模式、规则、工具策略、工作区或工作目录有变化时，它会在启动前被取消。主机重启打断的排队任务记为 `lost`，不会重放。
+
+一个名额对应一条受管命令。Kiki 确认这条命令的清理完成后才释放名额；这覆盖的是 Kiki 启动的那条命令，不能保证它拉起的每个后代进程都已退出。清理无法确认时，任务继续占用名额并显示为清理中；对它用界面上的**重试清理**，或对同一任务 ID 重试 `TaskStop`，再启动替代工作。
+
+修改无需重启。调高 `max_concurrent` 会立刻放出排队的命令；调低不影响正在运行的命令。关闭 `enabled` 会停止识别与准入，但保留已经在运行或排队中的命令：排队任务通过原有执行检查后即可启动，因此设置页在关闭前会先询问。设置页 **模型与智能体 → 模型 → 默认值 → 并发限制** 编辑同一组值。
+
+会话的**运行**面板只列出本会话的命令，每条带已等时间和**取消排队**。**在运行页查看**不带会话参数，打开的是整个服务的**运行 → 实时**，其中私密、临时（ephemeral）、委派席位或已卸载会话里的命令只计数、不列出。在这个地址上再加 `session_id=<id>` 就按会话过滤：私密会话此时会列出，已不再加载的会话仍然没有条目。
 
 ## `cron`
 
@@ -1351,7 +1387,7 @@ terminal_control = true
 
 ## `[request_governance]`
 
-`request_governance` 可限制原生模型请求（`resource = "model_request"`）或正在执行的 Agent（`resource = "agent_execution"`）。没有规则时不限制并发；现有未写 `resource` 的规则仍按模型请求计数。GUI 的「用量 → 实时」显示运行与排队请求，同页「并发限制」可新增、编辑、暂停或删除规则。「历史」标签显示 Token 用量与估算费用，默认打开的是「实时」。诊断流程见[用量](../guides/settings.md#usage)。
+`request_governance` 可限制原生模型请求（`resource = "model_request"`）或正在执行的 Agent（`resource = "agent_execution"`）。没有规则时不限制并发；现有未写 `resource` 的规则仍按模型请求计数。GUI 中在**模型 → 默认值 → 并发限制**新增、编辑、暂停或删除这些规则。「运行 → 实时」显示这些规则所管的运行与排队请求，页脚的**管理并发规则**也能就地展开同一编辑器。「历史」标签显示 Token 用量与估算费用，默认打开的是「实时」。诊断流程见[用量](../guides/settings.md#usage)。
 
 `global` 规则让同一个 Kiki 服务进程内的会话共享容量；`each_session` 按会话分别计数。这些限制不跨独立 Kiki 进程，也不设置每分钟请求数、Token 或金额预算。搜索与抓取调用用 [`nb_search.execution`](#nb-search) 限制。
 

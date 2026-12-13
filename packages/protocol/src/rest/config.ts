@@ -20,6 +20,7 @@ import { interactionConfigSchema, askUserQuestionGuardWireSchema } from '../ques
 import { hooksConfigSchema } from './hooksConfig';
 import { nbSearchConfigPatchSchema, nbSearchSourceConfigSchema } from './nbSearch';
 import { requestGovernanceConfigPatchSchema } from './requestGovernance';
+import { localHeavyTasksConfigSchema, localHeavyTasksConfigPatchSchema } from './localHeavyTasks';
 import { spaceUiConfigSchema, spaceUiConfigPatchSchema } from './space';
 import { executorInstancesPatchSchema, executorInstancesResponseSchema } from './executor';
 
@@ -447,6 +448,7 @@ export const configResponseSchema = /* @__PURE__ */ z.object({
   agent_executor_display: agentExecutorDisplayConfigSchema.optional(),
   agent_executor_instances: executorInstancesResponseSchema.optional(),
   model_switch: modelSwitchConfigSchema.optional(),
+  local_heavy_tasks: localHeavyTasksConfigSchema.optional(),
   space_ui: spaceUiConfigSchema.optional(),
   providers: z.record(z.string(), providerConfigResponseSchema).default({}),
   default_provider: z.string().optional(),
@@ -562,6 +564,7 @@ export const patchConfigRequestSchema = /* @__PURE__ */ z.object({
   agent_executor_overrides: z.record(z.string(), z.unknown()).optional(),
   agent_executor_instances: executorInstancesPatchSchema.optional(),
   request_governance: requestGovernanceConfigPatchSchema.optional(),
+  local_heavy_tasks: localHeavyTasksConfigPatchSchema.optional(),
   retry: retryConfigSchema.optional(),
   plugins: z.object({ marketplace_url: z.string().optional() }).optional(),
   optional_capabilities: optionalCapabilitiesPatchSchema.optional(),

@@ -97,6 +97,7 @@ REST auth: GET /auth
 REST configRead: GET /config
 REST usage: GET /usage
 REST requestGovernance: GET /usage/realtime
+REST localHeavyTasks: GET /usage/realtime/local-heavy-tasks
 REST agentActivity: GET /usage/realtime/agents
 REST usagePricing: GET /usage/pricing
 REST usageRescanStatus: GET /usage/rescan

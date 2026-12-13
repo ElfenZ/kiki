@@ -1703,7 +1703,7 @@ export interface AgentStateSnapshot {
       } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'task';
         readonly taskId: string;
-        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
         readonly notificationId: string;
       } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'cron_job';
@@ -2102,7 +2102,7 @@ export interface AgentStateSnapshot {
     } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
       readonly kind: 'task';
       readonly taskId: string;
-      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
       readonly notificationId: string;
     } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
       readonly kind: 'cron_job';
@@ -2429,7 +2429,7 @@ export interface AgentStateSnapshot {
       } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'task';
         readonly taskId: string;
-        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
         readonly notificationId: string;
       } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'cron_job';
@@ -2896,7 +2896,7 @@ export interface AgentStateSnapshot {
     } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
       readonly kind: 'task';
       readonly taskId: string;
-      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+      readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
       readonly notificationId: string;
     } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
       readonly kind: 'cron_job';
@@ -4410,6 +4410,7 @@ export interface AgentStateSnapshot {
     readonly providerConfig: /* ProviderConfig — packages/agent-core-v2/src/kosong/provider/provider.ts */ {
       modelSource?: 'static' | 'discover' | 'oauth-catalog';
       enabled?: boolean;
+      pickerEnabled?: boolean;
       trustTier?: 'trusted_paid' | 'shared_lab' | 'untrusted_ephemeral';
       baseUrl?: string;
       decisionEndpoint?: string;
@@ -5480,6 +5481,7 @@ export interface AgentStateSnapshot {
             readonly timeout?: number;
             readonly ownedProcessTree?: boolean;
             readonly ownedProcessLifetime?: 'owner' | 'process';
+            readonly confirmLaunchCleanup?: true;
             readonly signal?: AbortSignal;
           }) => Promise</* IHostProcess — packages/agent-core-v2/src/os/interface/hostProcess.ts */ {
             readonly _serviceBrand: undefined;
@@ -9115,7 +9117,7 @@ export interface AgentStateSnapshot {
   'promptRetryReceipt': /* PromptRetryState — packages/agent-core-v2/src/agent/prompt/promptOps.ts */ Map<string, /* PromptRetryEntry — packages/agent-core-v2/src/agent/prompt/promptOps.ts */ {
     readonly fingerprint: string;
     readonly receipt: {
-      status: 'running' | 'blocked' | 'queued';
+      status: 'running' | 'queued' | 'blocked';
       createdAt: string;
       appendTiming: 'subagents_done' | 'tasks_done' | 'agent_idle';
       revision: number;
@@ -9475,7 +9477,7 @@ export interface AgentStateSnapshot {
         } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
           readonly kind: 'task';
           readonly taskId: string;
-          readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+          readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
           readonly notificationId: string;
         } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
           readonly kind: 'cron_job';
@@ -10212,11 +10214,11 @@ export interface AgentStateSnapshot {
     readonly executorProtocol?: string;
     readonly collaborationTaskName?: string;
     readonly collaborationAgentType?: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10242,11 +10244,11 @@ export interface AgentStateSnapshot {
     readonly kind: 'question';
     readonly questionCount: number;
     readonly toolCallId?: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10271,11 +10273,11 @@ export interface AgentStateSnapshot {
   } | /* MediaTaskInfo — packages/agent-core-v2/src/agent/task/types.ts */ {
     readonly kind: 'media';
     readonly jobId: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10300,13 +10302,16 @@ export interface AgentStateSnapshot {
   } | /* ProcessTaskInfo — packages/agent-core-v2/src/agent/task/types.ts */ {
     readonly kind: 'process';
     readonly command: string;
-    readonly pid: number;
+    readonly pid?: number;
+    readonly queuedAt?: number;
+    readonly heavyReason?: 'agent' | 'builtin' | 'rule';
+    readonly toolCallId?: string;
     readonly exitCode: number | null;
+    readonly startedAt?: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10360,11 +10365,11 @@ export interface AgentStateSnapshot {
     readonly executorProtocol?: string;
     readonly collaborationTaskName?: string;
     readonly collaborationAgentType?: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10390,11 +10395,11 @@ export interface AgentStateSnapshot {
     readonly kind: 'question';
     readonly questionCount: number;
     readonly toolCallId?: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10419,11 +10424,11 @@ export interface AgentStateSnapshot {
   } | /* MediaTaskInfo — packages/agent-core-v2/src/agent/task/types.ts */ {
     readonly kind: 'media';
     readonly jobId: string;
+    readonly startedAt: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';
@@ -10448,13 +10453,16 @@ export interface AgentStateSnapshot {
   } | /* ProcessTaskInfo — packages/agent-core-v2/src/agent/task/types.ts */ {
     readonly kind: 'process';
     readonly command: string;
-    readonly pid: number;
+    readonly pid?: number;
+    readonly queuedAt?: number;
+    readonly heavyReason?: 'agent' | 'builtin' | 'rule';
+    readonly toolCallId?: string;
     readonly exitCode: number | null;
+    readonly startedAt?: number;
     readonly taskId: string;
     readonly description: string;
-    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+    readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
     readonly detached?: boolean;
-    readonly startedAt: number;
     readonly endedAt: number | null;
     readonly stopReason?: string;
     readonly stopSource?: 'user' | 'session_close';

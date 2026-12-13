@@ -9,7 +9,10 @@ import type {
   AgentTask,
   AgentTaskInfo,
   AgentTaskInfoBase,
+  AgentTaskSink,
   AgentTaskStatus,
+  AgentTaskTerminalStatus,
+  QueuedProcessTask,
   TaskLifetime,
 } from './types';
 
@@ -70,6 +73,20 @@ export interface RegisterAgentTaskOptions {
   readonly deferVisibility?: boolean;
 }
 
+export interface QueuedProcessTaskControl {
+  reserve(): void;
+  started(): number;
+  unconfirmedCleanup(error: unknown): Promise<void>;
+  confirmedCleanup(): void;
+}
+
+export interface QueueProcessTaskOptions extends RegisterAgentTaskOptions {
+  readonly taskId: string;
+  readonly queuedAt: number;
+  readonly skipSteerBeforeStart: boolean;
+  readonly steerDetachable: boolean;
+}
+
 export type ForegroundTaskReleaseReason = 'detached' | 'timeout_detached' | 'terminal';
 
 export interface AgentTaskTrackOptions {
@@ -127,8 +144,9 @@ export interface IAgentTaskService {
   track(handle: ITaskHandle, options: AgentTaskTrackOptions): IAgentTaskEntry;
   allocateTaskId?(idPrefix: string): string;
   registerTask(task: AgentTask, options?: RegisterAgentTaskOptions): string;
+  queueProcessTask?(task: QueuedProcessTask, options: QueueProcessTaskOptions, launch: (sink: AgentTaskSink, control: QueuedProcessTaskControl) => Promise<void>): Promise<void>;
   /** Persist and notify an already settled result without admitting new background work. */
-  recordCompletedTask(info: AgentTaskInfo & { readonly status: Exclude<AgentTaskStatus, 'running'> }, finalOutput: string): Promise<void>;
+  recordCompletedTask(info: AgentTaskInfo & { readonly status: AgentTaskTerminalStatus }, finalOutput: string): Promise<void>;
   registerMediaRecovery?(handler: (info: MediaTaskInfo) => Promise<AgentTask | undefined>): IDisposable;
   resumeRestoration?(): Promise<void>;
   commitTaskRegistration?(taskId: string): void;

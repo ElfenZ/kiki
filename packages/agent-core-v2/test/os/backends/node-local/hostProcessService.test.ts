@@ -379,6 +379,7 @@ describe.skipIf(process.platform !== 'win32')('Windows owned process tree', () =
   let helper: string;
   let failingKillHelper: string;
   let failingReleaseHelper: string;
+  let uncertainLaunchHelper: string;
   let legacyHelper: string;
   let previousProtocolHelper: string;
   let unknownReleaseExitHelper: string;
@@ -434,6 +435,10 @@ describe.skipIf(process.platform !== 'win32')('Windows owned process tree', () =
     previousProtocolHelper = await compileFixture('previous-protocol', canonical.replace(' + ":release-exit-v2"', '').replace('return releaseCompleted ? 0 : UnreleasedExit;', 'return 0;'));
     unknownReleaseExitHelper = await compileFixture('unknown-release-exit', canonical.replace('return releaseCompleted ? 0 : UnreleasedExit;', 'return 1;'));
     deadPipeReleaseHelper = await compileFixture('dead-pipe-release', canonical.replace('Send(writer, "released")', 'throw new IOException("injected release ack failure")'));
+    uncertainLaunchHelper = await compileFixture('uncertain-launch', canonical
+      .replace('Thread waiter = null;', 'Thread waiter = null; int failures = 1;')
+      .replace('(ownerLifetime ? ":owner-v1" : "")', '""')
+      .replace('Check(TerminateJobObject(job, 1), "TerminateJobObject");', 'if (failures-- > 0) throw new Win32Exception(5, "Injected termination failure"); Check(TerminateJobObject(job, 1), "TerminateJobObject");'));
     await writeFile(join(directory, 'owner.mjs'), `
       import { HostProcessService } from ${JSON.stringify(new URL('../../../../src/os/backends/node-local/hostProcessService.ts', import.meta.url).href)};
       const service = new HostProcessService();
@@ -773,6 +778,15 @@ describe.skipIf(process.platform !== 'win32')('Windows owned process tree', () =
     const rejected = expect(pending).rejects.toMatchObject({ code: 'os.process.spawn_failed', details: { phase: 'owner' } });
     await (svc as HostProcessService).dispose();
     await rejected;
+  });
+
+  it('retains a native cleanup callback when an owned launch rejects and termination is unconfirmed', async () => {
+    vi.stubEnv('KIKI_WINDOWS_PROCESS_HELPER', uncertainLaunchHelper);
+    const error = await svc.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], {
+      ownedProcessTree: true, ownedProcessLifetime: 'owner', confirmLaunchCleanup: true,
+    }).then(() => undefined, (error: unknown) => error);
+    expect(error).toMatchObject({ name: 'HostProcessLaunchCleanupError', code: 'os.process.kill_failed' });
+    await (error as { retryCleanup(): Promise<void> }).retryCleanup();
   });
 
   it('rejects owner lifetime without a Job and with an old helper while preserving legacy process mode', async () => {

@@ -19,11 +19,11 @@
  * success-shaped refetch, matching `KikiClient.cancelTask`'s okCodes.
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 
-import type { Task, TaskStatus } from '@kiki/protocol';
+import { isTaskActive, type Task, type TaskStatus } from '@kiki/protocol';
 
 import { errorText } from '@kiki/session-core/i18n';
 import { sortTasks } from '@kiki/session-core/sessions';
@@ -31,11 +31,13 @@ import { useI18n } from '../i18n';
 import { DisclosureChevron, Icon } from './icons';
 import { PAGE_WIDTH, PageHeader } from './PageChrome';
 import { LIST_TOOLS_MIN_ITEMS } from './settings/list';
+import { QueueWait } from './LocalHeavyTasksStatus';
 import { SECONDARY_BUTTON } from './ui';
 import { useConnection } from '../state/connection';
 
 const STATUS_FILTERS: readonly (TaskStatus | 'all')[] = [
   'all',
+  'queued',
   'running',
   'completed',
   'failed',
@@ -87,13 +89,13 @@ function CopyTextButton({ text, label }: { readonly text: string; readonly label
   );
 }
 
-function DetailRow({ label, value, mono = true }: { label: string; value: string; mono?: boolean }) {
+function DetailRow({ label, value, mono = true }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="flex min-w-0 items-baseline gap-3">
       <span className="w-20 shrink-0 text-[12px] text-ink-faint">{label}</span>
       <span
         className={`min-w-0 truncate text-[12px] text-ink ${mono ? 'font-mono' : ''}`}
-        title={value}
+        title={typeof value === 'string' ? value : undefined}
       >
         {value}
       </span>
@@ -113,7 +115,7 @@ function TaskDetail({
   readonly split?: boolean;
   readonly cancelling?: boolean;
   readonly stopFailure?: string;
-  readonly onStop?: () => void;
+  readonly onStop?: (task: Task) => void;
 }) {
   const { client } = useConnection();
   const { t, time, locale } = useI18n();
@@ -123,13 +125,13 @@ function TaskDetail({
     // Keep the bounded tail fresh only for this selected running task.
     refetchInterval: (query) => {
       const status = query.state.data?.status ?? task.status;
-      return status === 'running' ? 3000 : false;
+      return isTaskActive(status) ? 1000 : false;
     },
   });
   const current = detailQuery.data ?? task;
   const output = detailQuery.data?.output_preview ?? task.output_preview;
 
-  const startedMs = new Date(current.started_at ?? current.created_at).getTime();
+  const startedMs = current.started_at === undefined ? Number.NaN : Date.parse(current.started_at);
   const finishedMs =
     current.completed_at !== undefined ? new Date(current.completed_at).getTime() : undefined;
   const durationMs =
@@ -165,16 +167,16 @@ function TaskDetail({
               ) : null}
             </p>
           </div>
-          {current.status === 'running' && onStop !== undefined ? (
+          {isTaskActive(current.status) && onStop !== undefined ? (
             <button
               type="button"
               data-task-detail-stop
               disabled={cancelling}
-              onClick={onStop}
+              onClick={() => onStop(current)}
               title={t('rail.stopTitle')}
               className="shrink-0 rounded-md border border-hairline px-2.5 py-1 text-[12px] leading-4 font-normal text-ink-soft transition-colors hover:border-hairline-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-50 pointer-coarse:min-h-11"
             >
-              {cancelling ? t('tasks.stopping') : t('rail.stop')}
+              {cancelling ? t('tasks.stopping') : t(current.status === 'queued' ? 'localHeavy.cancel' : 'rail.stop')}
             </button>
           ) : null}
         </div>
@@ -188,6 +190,12 @@ function TaskDetail({
         <DetailRow label={t('tasks.field.id')} value={current.id} />
         <DetailRow label={t('tasks.field.kind')} value={t(`tasks.kind.${current.kind}`)} mono={false} />
         <DetailRow label={t('tasks.field.created')} value={stamp(current.created_at)} />
+        {current.heavy_reason !== undefined ? (
+          <DetailRow label={t('localHeavy.reasonLabel')} value={t(`localHeavy.reason.${current.heavy_reason}`)} mono={false} />
+        ) : null}
+        {current.status === 'queued' && current.queued_at !== undefined ? (
+          <DetailRow label={t('rail.taskStatus.queued')} value={<QueueWait queuedAt={Date.parse(current.queued_at)} />} mono={false} />
+        ) : null}
         {current.started_at !== undefined ? (
           <DetailRow label={t('tasks.field.started')} value={stamp(current.started_at)} />
         ) : null}
@@ -287,7 +295,7 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
     enabled: sessionId !== '',
     refetchInterval: (query) => {
       const data = query.state.data?.pages.flatMap((page) => page.items) ?? [];
-      const running = data.some((task) => task.status === 'running');
+      const running = data.some((task) => isTaskActive(task.status));
       if (running) {
         lastRunningAtRef.current = Date.now();
         return 3000;
@@ -300,8 +308,8 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   });
 
   const cancelMutation = useMutation({
-    mutationFn: (taskId: string) => client.cancelTask(sessionId, taskId),
-    onSettled: (_data, error, taskId) => {
+    mutationFn: (task: Task) => client.cancelTask(sessionId, task.id, task.status === 'queued' ? { queued_only: true } : undefined),
+    onSettled: (_data, error, { id: taskId }) => {
       setPendingCancelId(null);
       // A failed stop is said on the row it failed for, not in a toast that
       // leaves the reader to work out which task it meant.
@@ -317,8 +325,8 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
     () => sortTasks(tasksQuery.data?.pages.flatMap((page) => page.items) ?? []),
     [tasksQuery.data],
   );
-  const running = tasks.filter((task) => task.status === 'running');
-  const finished = tasks.filter((task) => task.status !== 'running');
+  const running = tasks.filter((task) => isTaskActive(task.status));
+  const finished = tasks.filter((task) => !isTaskActive(task.status));
   // The status filter is a list tool: it appears on a long list, and stays
   // while it is narrowing one so it can be turned back off.
   const showFilter = filter !== 'all' || tasks.length >= LIST_TOOLS_MIN_ITEMS;
@@ -326,10 +334,10 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
     ? (tasks.find((task) => task.id === expandedId) ?? tasks[0])
     : undefined;
 
-  const stopTask = (taskId: string) => {
-    setPendingCancelId(taskId);
+  const stopTask = (task: Task) => {
+    setPendingCancelId(task.id);
     setStopFailure(null);
-    cancelMutation.mutate(taskId);
+    cancelMutation.mutate(task);
   };
 
   const renderRow = (task: Task) => {
@@ -373,15 +381,15 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
           <span className="hidden shrink-0 text-[12px] text-ink-faint tabular-nums sm:inline">
             {time.relativeTime(task.created_at)}
           </span>
-          {isRunning ? (
+          {isTaskActive(task.status) ? (
             <button
               type="button"
               disabled={pendingCancelId === task.id}
-              onClick={() => { stopTask(task.id); }}
+              onClick={() => { stopTask(task); }}
               title={t('rail.stopTitle')}
               className="shrink-0 rounded-md px-2 py-1 text-[12px] leading-4 font-normal text-ink-soft transition-colors hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-3"
             >
-              {pendingCancelId === task.id ? t('tasks.stopping') : t('rail.stop')}
+              {pendingCancelId === task.id ? t('tasks.stopping') : t(task.status === 'queued' ? 'localHeavy.cancel' : 'rail.stop')}
             </button>
           ) : null}
           <button
@@ -421,7 +429,7 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
   const group = (key: 'running' | 'finished', rows: readonly Task[]) => (rows.length === 0 ? null : (
     <section data-task-group={key} aria-labelledby={`task-group-${key}`}>
       <h2 id={`task-group-${key}`} className="mb-1 flex items-baseline gap-2 text-[12px] leading-4 font-normal text-ink-soft">
-        {t(key === 'running' ? 'tasks.group.running' : 'tasks.group.finished')}
+        {t(key === 'finished' ? 'tasks.group.finished' : rows.some((task) => task.status === 'queued') ? 'localHeavy.unfinished' : 'tasks.group.running')}
         <span className="text-ink-faint tabular-nums">{rows.length}</span>
       </h2>
       <ul className="divide-y divide-hairline border-t border-hairline">
@@ -516,7 +524,7 @@ export function TasksPage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
                       split
                       cancelling={pendingCancelId === selectedSplitTask.id}
                       stopFailure={stopFailure?.taskId === selectedSplitTask.id ? stopFailure.detail : undefined}
-                      onStop={() => { stopTask(selectedSplitTask.id); }}
+                      onStop={stopTask}
                     />
                   </section>
                 </div>

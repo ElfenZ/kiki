@@ -49,6 +49,7 @@ import { describeTool, isTaskWaitMovedToBackground } from './toolSemantics';
 import { extractExternalSubagentSnapshot, type ExternalSubagentSnapshot } from './externalSubagentInfo';
 import { toolRecordCopy } from './toolRecordCopy';
 import { LoadedToolText, ReadableToolText, recordText } from './timeline/LoadedToolText';
+import { LocalHeavyToolQueue } from './LocalHeavyTasksStatus';
 import { ToolRecordField } from './timeline/ToolRecordField';
 
 type Translate = ReturnType<typeof useI18n>['t'];
@@ -832,6 +833,9 @@ ${engineError}`;
           : undefined
       }
       meta={durationMeta}
+      aside={transcriptTarget !== undefined && isShellCommandName(block.name) && !external && block.status === 'running' ? (
+        <LocalHeavyToolQueue sessionId={transcriptTarget.sessionId} agentId={transcriptTarget.agentId} toolCallId={block.toolCallId} />
+      ) : undefined}
       status={<StatusIcon block={effectiveStatusBlock} calmed={calmed} superseded={superseded} />}
     >
       {expanded ? (

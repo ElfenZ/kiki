@@ -404,6 +404,7 @@ export interface HttpRestFacade {
   usage(query: Record<string, string | readonly string[] | number | boolean | undefined>, options?: HttpRestRequestOptions): Promise<UsageResponse>;
   sessionUsageAccounting(sessionId: string, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').UsageAccountingSnapshot>;
   requestGovernance(): Promise<import('@kiki/protocol').RequestGovernanceSnapshot>;
+  localHeavyTasks(sessionId?: string): Promise<import('@kiki/protocol').LocalHeavyTaskSnapshot>;
   agentActivity(): Promise<import('@kiki/protocol').AgentActivitySnapshot>;
   readonly usageRescan: {
     status(): Promise<import('@kiki/protocol').UsageRescanStatus>;

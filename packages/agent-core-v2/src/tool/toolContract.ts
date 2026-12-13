@@ -133,7 +133,9 @@ export interface ExecutableToolContext {
   readonly steerSignal?: AbortSignal;
   readonly skipUnstartedToolsOnInput?: boolean;
   readonly foregroundStartedAt?: number;
+  readonly revalidatePermission?: (signal: AbortSignal) => Promise<void>;
   readonly onUpdate?: ((update: ToolUpdate) => void) | undefined;
+  readonly onForegroundTaskQueued?: () => void;
   readonly onForegroundTaskStart?: ((taskId: string, options?: { readonly steerDetachable?: boolean }) => void) | undefined;
 }
 
@@ -172,6 +174,7 @@ export interface RunnableToolExecution {
   readonly stopBatchAfterThis?: boolean | undefined;
   readonly approvalRule: string;
   readonly requireApprovalInAuto?: boolean;
+  readonly revalidatePermissionOnDeferredStart?: boolean;
   readonly sessionApprovalRule?: string;
   readonly shellContext?: {
     readonly runtimeId: string;

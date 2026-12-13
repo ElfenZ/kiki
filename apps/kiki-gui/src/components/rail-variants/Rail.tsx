@@ -70,6 +70,7 @@ import { readExternalClientMark } from '../../lib/externalClients';
 import { ActivityFeed, CapabilitiesBlock, NeedsYouList, ProfileHead, SessionEnvironmentControls } from './DefaultSections';
 import { RailTodos } from './DefaultRail';
 import { RailLiveTopology } from './RailLiveTopology';
+import { LocalHeavyTasksStatus } from '../LocalHeavyTasksStatus';
 import { RunCronSection, SessionCronSection, useSessionCronTasks } from './SessionCronSection';
 import { SessionConfigSection } from './SessionConfigSection';
 import { useResolvedRailSession } from './useResolvedRailSession';
@@ -142,6 +143,7 @@ function taskStatusTone(status: Task['status']): string {
     case 'running':
     case 'completed':
       return 'text-ink-soft';
+    case 'queued':
     case 'failed':
     case 'cancelled':
       return 'text-ink-faint';
@@ -371,7 +373,7 @@ export const Rail = memo(function Rail({
   const promote = usePromoteAgent(state.sessionId, subagent?.agentId);
   const show = railVisibility(focusedAgentId, surfaceAgentId);
   const backgroundTasks = useMemo(() => {
-    const nonSubagent = state.tasks.filter((task) => task.kind !== 'subagent');
+    const nonSubagent = state.tasks.filter((task) => task.kind !== 'subagent' && task.status !== 'queued');
     const running = nonSubagent.filter((task) => task.status === 'running');
     const recentSettled = sortTasks(nonSubagent.filter((task) => task.status !== 'running')).slice(0, 5);
     return [...running, ...recentSettled];
@@ -858,6 +860,7 @@ export const Rail = memo(function Rail({
     ['branches', branchesSection],
     ['todos', todosSection],
     ['tasks', runningTasksSection],
+    ['local-heavy-tasks', state.sessionId === '' ? null : <LocalHeavyTasksStatus sessionId={state.sessionId} linkToRun />],
     ['cron', runCronSection],
     ['agents', agentsSection],
     ['history', historyTailSection],

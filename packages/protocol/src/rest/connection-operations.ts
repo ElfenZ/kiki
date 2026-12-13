@@ -69,6 +69,7 @@ export const CONNECTION_OPERATIONS = {
   fileUpload: ['POST', '/files'], file: ['GET', '/files/{fileId}'],
   tools: ['GET', '/tools'], models: ['GET', '/models'], providers: ['GET', '/providers'], auth: ['GET', '/auth'],
   configRead: ['GET', '/config'], usage: ['GET', '/usage'], requestGovernance: ['GET', '/usage/realtime'],
+  localHeavyTasks: ['GET', '/usage/realtime/local-heavy-tasks'],
   agentActivity: ['GET', '/usage/realtime/agents'],
   usagePricing: ['GET', '/usage/pricing'], usageRescanStatus: ['GET', '/usage/rescan'],
   usageImportList: ['GET', '/usage/imports'], usageImportExport: ['POST', '/usage/imports:export'],

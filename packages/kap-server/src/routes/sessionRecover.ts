@@ -247,7 +247,8 @@ export function registerSessionRecoverRoute(app: RouteHost, core: Scope): void {
           for (const task of taskService.list(false)) {
             if (task.status !== 'lost' || seenTaskIds.has(task.taskId)) continue;
             if (acknowledgedLostTaskIds.has(task.taskId)) continue;
-            if ((task.endedAt ?? task.startedAt) < recoveryWatermark) continue;
+            const observedAt = task.endedAt ?? task.startedAt ?? (task.kind === 'process' ? task.queuedAt : undefined);
+            if (observedAt === undefined || observedAt < recoveryWatermark) continue;
             seenTaskIds.add(task.taskId);
             lostTasks.push(task);
             lostByOwner.set(handle.id, (lostByOwner.get(handle.id) ?? 0) + 1);

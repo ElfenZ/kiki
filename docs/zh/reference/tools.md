@@ -56,6 +56,8 @@
 - `timeout`：超时时间（秒）；前台默认 60 秒、最长 300 秒（5 分钟）。超过上限的值会降到上限，结果中会说明
 - `run_in_background`：是否以后台任务运行；后台默认 10 分钟超时，最长 24 小时（print 模式 `kiki -p` 下默认无超时）
 - `description`：后台任务在任务列表中的标签；省略时使用命令开头
+- `lifetime`：后台命令的存活类型，`finite`（默认）表示会结束的工作，`service` 表示服务器、watch 或监听器这类持续运行的服务；前台忽略此参数
+- `heavy`：内置识别没覆盖到时，把本地有限命令标记为重任务。`true` 让它按本地重任务限额排队；`false` 不能撤销已有识别
 - `disable_timeout`：后台任务是否取消超时限制
 
 同一步内不同的 `Bash` 调用通常按顺序执行。在 `bash` shell 中，如果不同调用只包含带字面参数的简单只读命令（例如 `ls`、`cat`、`rg`、`grep`、不带 `-exec` 或 `-delete` 的 `find`、`git log`、`git show` 或 `git rev-parse`），这些调用可以彼此并发，也可与其他读取操作并行。`git status` 和 `git diff` 可能改写 Git 索引，因此仍按顺序执行。
@@ -63,6 +65,8 @@
 命令只是在读文件、搜索文件或写文本文件时，`Bash` 可以在结果末尾附一行提示，指向 `Read`、`Grep`/`Glob` 或 `Write`/`Edit`。该提示默认关闭；在 [`[background]`](../configuration/config-files.md#background) 下设置 `bash_file_tool_hints = true` 可开启，开启后每类提示在一个会话中最多出现三次，不改变执行与审批行为。
 
 前台模式会阻塞当前轮次，直到命令结束或超时；命令运行期间，TUI 会把 stdout 和 stderr 流式显示在正在运行的 `Bash` 工具卡片中。前台命令超时后默认不会被终止，而是转为后台任务继续运行（受 600 秒默认后台超时约束，即超时转入后台的命令会重新获得最多 600 秒的运行时间）；如需恢复超时即终止的行为，将 `[background]` 的 [`bash_auto_background_on_timeout`](../configuration/config-files.md#background) 设为 `false`。600 秒的默认后台超时可通过 [`bash_task_timeout_s`](../configuration/config-files.md#background) 配置（`0` = 无超时），且在 print 模式（`kiki -p`）下默认无超时。后台模式立即返回任务 ID，任务结束时自动通知 Agent。stdin 始终被关闭，交互式命令会立即收到 EOF。任务被停止或后台超时时采用两阶段终止策略（SIGTERM → 5 秒宽限期 → SIGKILL），确保进程可靠结束。本地 Windows 命令默认使用 Git Bash。启用原生 SSH 后，传入 `host` 可在 SSH 主机上执行 `Bash`。Windows SSH 主机上的 `Bash` 实际运行于 Windows PowerShell，命令按顺序执行；Windows PowerShell 5.1 用 `;` 而不是 `&&` 连接语句。远端使用原生 Windows 路径，无需安装 Git Bash。首次连接后，结果和已加入主机的公告会标明远端平台与 Shell。
+
+开启 [`local_heavy_tasks`](../configuration/config-files.md#local-heavy-tasks) 后，本地有限的构建或测试在本服务名额占满时会排队，任务在进程启动前显示为 `status: queued`。内置识别覆盖包管理器的 `build`、`test`、`typecheck`、`lint` 脚本、`dotnet build`/`test`/`publish` 以及常见构建、测试程序；`--help`、`--list-tests`、`--dry-run` 和服务、watch 类命令不在此列，所以 `dev`、`serve`、`--watch` 调用仍立即启动。识别不到的命令可传 `heavy: true`。排队的后台调用仍照常返回任务 ID，结束时照常通知 Agent。排队的前台调用继续占用当前轮次；收到新输入时，这个等待会转入后台；开启 [`skip_unstarted_tools_on_input`](../configuration/config-files.md#loop-control) 时则直接不启动该命令。`TaskList` 在 `active_only` 下列出排队任务，`TaskOutput` 报告它尚未就绪，对排队任务调用 `TaskStop` 会直接取消且不拉起进程。SSH 主机上的命令和 `lifetime: "service"` 调用从不排队，限额也只覆盖执行该命令的那个 Kiki 服务。
 
 在 Windows 上，本地 `Bash` 命令结束后，它拉起的进程还可以继续跑。这些进程归启动它们的那个 Kiki 后端。你[关闭桌面窗口](../getting-started/desktop-app.md#窗口、托盘与打开文件)时它们继续运行；启用**最小化到托盘**时，关窗只会隐藏或最小化。该后端停止或异常退出时，会清掉这些命令各自的进程树，机器上的其他程序留在原地。
 
@@ -397,11 +401,11 @@ Root 不应为了等待该结果，使用 `TaskWait`、`TaskOutput` 或 `AgentLi
 | `TaskStop` | 需审批 | 停止正在运行的后台任务 |
 | `TaskWait` | 自动放行 | 等待后台任务结束 |
 
-**`TaskList`** 返回后台任务列表。可选参数包括 `active_only`（默认 true，仅列出运行中的任务）、`limit`（默认 20，范围 1–100）和 `offset`（默认 0）。只要 `has_more` 为 true，就把返回的 `next_offset` 传给下一页；任务列表在翻页期间发生变化可能导致位置移动。已完成的 subagent 条目包含回执元数据和 `receipt_verification`：只有 `verified` 回执可以作为完整结果；`contentState: unavailable` 不表示拿到了最终报告。`legacy_unverified` 和 `invalid` 不提供可信的回执路径。
+**`TaskList`** 返回后台任务列表。可选参数包括 `active_only`（默认 true，仅列出排队中和运行中的任务）、`limit`（默认 20，范围 1–100）和 `offset`（默认 0）。只要 `has_more` 为 true，就把返回的 `next_offset` 传给下一页；任务列表在翻页期间发生变化可能导致位置移动。已完成的 subagent 条目包含回执元数据和 `receipt_verification`：只有 `verified` 回执可以作为完整结果；`contentState: unavailable` 不表示拿到了最终报告。`legacy_unverified` 和 `invalid` 不提供可信的回执路径。
 
-**`TaskOutput`** 根据 `task_id` 返回任务状态与输出。省略分页参数时返回最近 32 KB 的预览；当 `full_output_available` 为 true 时，可传入 `offset: 0` 和可选的 `max_bytes`（范围 4–32768，默认 16384），并在 `has_more` 为 true 时继续使用 `next_offset`。偏移量按 UTF-8 字节计算，不是字符数；如果从字符中间开始，会跳到下一个完整字符，返回的 `offset` 表示实际起点。工具还会在完整日志可用时返回 `output_path`，也可使用 `Read` 查看。无效或未验证的终止任务回执不能作为完整输出分页读取。该调用始终非阻塞；任务完成会通过自动通知送达。若 `lost` 任务的诊断说明恢复 scope 时未重新挂载执行跟踪，其执行结果仍未确认，并不证明执行器已停止。先检查保留的成果与输出，再用新 prompt ID 恢复同一 Agent；不要重复结果未确认的外部动作。
+**`TaskOutput`** 根据 `task_id` 返回任务状态与输出。省略分页参数时返回最近 32 KB 的预览；当 `full_output_available` 为 true 时，可传入 `offset: 0` 和可选的 `max_bytes`（范围 4–32768，默认 16384），并在 `has_more` 为 true 时继续使用 `next_offset`。偏移量按 UTF-8 字节计算，不是字符数；如果从字符中间开始，会跳到下一个完整字符，返回的 `offset` 表示实际起点。工具还会在完整日志可用时返回 `output_path`，也可使用 `Read` 查看。无效或未验证的终止任务回执不能作为完整输出分页读取。该调用始终非阻塞；任务完成会通过自动通知送达。尚未启动进程的 `queued` 任务会报告为尚未就绪，暂无输出可分页读取。若 `lost` 任务的诊断说明恢复 scope 时未重新挂载执行跟踪，其执行结果仍未确认，并不证明执行器已停止。先检查保留的成果与输出，再用新 prompt ID 恢复同一 Agent；不要重复结果未确认的外部动作。
 
-**`TaskStop`** 接受 `task_id` 和可选的 `reason`（默认 `Stopped by TaskStop`）。对已处于终止状态的任务也能安全调用。停止 Agent 任务会级联终止其各级子孙 subagent：每一层先停止自己子 Agent 的任务与执行（先深后浅），再中止该 Agent 本身，同时保留它们的可恢复 scope 与邮箱消息，供之后 resume。结果会报告停止后仍在运行的直属子 Agent（一个都不剩时不提示，最多 5 个名称）。进程或子孙任务清理失败时，任务保留可恢复的 `running` 状态，不写结束时间或终态回执；诊断会保留清理错误及可用详情。对同一任务重试 `TaskStop`，确认清理完成后再启动替代工作。
+**`TaskStop`** 接受 `task_id` 和可选的 `reason`（默认 `Stopped by TaskStop`）。对已处于终止状态的任务也能安全调用。仍处于 `queued`（等待本地重任务名额）的任务会被直接取消，不会启动其进程。停止 Agent 任务会级联终止其各级子孙 subagent：每一层先停止自己子 Agent 的任务与执行（先深后浅），再中止该 Agent 本身，同时保留它们的可恢复 scope 与邮箱消息，供之后 resume。结果会报告停止后仍在运行的直属子 Agent（一个都不剩时不提示，最多 5 个名称）。进程或子孙任务清理失败时，任务保留可恢复的 `running` 状态，不写结束时间或终态回执；诊断会保留清理错误及可用详情。对同一任务重试 `TaskStop`，确认清理完成后再启动替代工作。
 
 **`TaskWait`** 用于显式同步等待，把当前轮次挂起，直到后台任务结束或超时。参数：`timeout`（必填，有限正整数，单位秒，范围 1–86400），以及可选的 `task_id`。这个上限只约束本次等待，不延长任务运行时限或调用者的生命周期；任务结束、新输入或取消都可能提前结束等待。超时不是错误：结果会列出仍在运行的任务，不会停止它们。此时应重新判断同轮同步需求，不要自动重复等待。已通过 `TaskWait` 汇报结果的任务不会再推送自动完成通知。
 

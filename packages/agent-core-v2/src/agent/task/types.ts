@@ -1,6 +1,7 @@
 import type { CancellationSource } from '#/_base/utils/abort';
 
 export type AgentTaskStatus =
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -17,6 +18,7 @@ export const TERMINAL_STATUSES: ReadonlySet<AgentTaskStatus> = new Set<AgentTask
   'killed',
   'lost',
 ]);
+export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'queued' | 'running'>;
 export type AgentTaskSettlementStatus = 'completed' | 'failed' | 'timed_out' | 'killed';
 
 export interface AgentTaskSettlement {
@@ -38,12 +40,11 @@ export interface AgentTaskReceipt {
   readonly sourceTurnId?: number;
 }
 
-export interface AgentTaskInfoBase {
+interface AgentTaskCommonInfo {
   readonly taskId: string;
   readonly description: string;
   readonly status: AgentTaskStatus;
   readonly detached?: boolean;
-  readonly startedAt: number;
   readonly endedAt: number | null;
   readonly stopReason?: string;
   readonly stopSource?: CancellationSource;
@@ -58,10 +59,21 @@ export interface AgentTaskInfoBase {
   readonly receiptVerification?: 'verified' | 'legacy_unverified' | 'invalid';
 }
 
-export interface ProcessTaskInfo extends AgentTaskInfoBase {
+export interface ProcessTaskInfoBase extends AgentTaskCommonInfo {
+  readonly startedAt?: number;
+}
+
+export interface AgentTaskInfoBase extends AgentTaskCommonInfo {
+  readonly startedAt: number;
+}
+
+export interface ProcessTaskInfo extends ProcessTaskInfoBase {
   readonly kind: 'process';
   readonly command: string;
-  readonly pid: number;
+  readonly pid?: number;
+  readonly queuedAt?: number;
+  readonly heavyReason?: import('#/app/localHeavyTasks/localHeavyTasks').LocalHeavyTaskReason;
+  readonly toolCallId?: string;
   readonly exitCode: number | null;
 }
 
@@ -128,4 +140,10 @@ export interface AgentTask {
    * exited run as stopped.
    */
   settledOutcome?(): AgentTaskSettlement | undefined;
+}
+
+export interface QueuedProcessTask extends AgentTask {
+  readonly kind: 'process';
+  toInfo(base: ProcessTaskInfoBase): ProcessTaskInfo;
+  releaseAdmission(): void;
 }

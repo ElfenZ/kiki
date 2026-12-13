@@ -205,6 +205,7 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
     );
     this._register(
       this.eventBus.subscribe(TaskStarted, (e) => {
+        if (e.info.startedAt === undefined) return;
         this.touchActivity();
         this.background.set(e.info.taskId, {
           kind: e.info.kind,
@@ -375,6 +376,7 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
 
   private seedFromTasks(): void {
     for (const info of this.tasks.list(true)) {
+      if (info.startedAt === undefined) continue;
       this.background.set(info.taskId, { kind: info.kind, id: info.taskId, since: info.startedAt });
     }
     if (this.background.size > 0) this.publish();

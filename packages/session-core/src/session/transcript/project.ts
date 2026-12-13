@@ -4627,7 +4627,7 @@ export function agentTranscriptToBlocks(
                 outputDetail: fromTask && shellTask.detailRef !== undefined
                   ? { agentId: response.agent_id, taskId: shellTask.taskId }
                   : undefined,
-                done: shellTask === undefined ? frame.state !== 'running' : shellTask.state !== 'running',
+                done: shellTask === undefined ? frame.state !== 'running' : shellTask.state !== 'running' && shellTask.state !== 'queued',
                 isError:
                   shellTask === undefined
                     ? frame.state === 'error'
@@ -4767,7 +4767,7 @@ export function agentTranscriptToBlocks(
       output: task.outputTail,
       outputTaskId: task.taskId,
       outputDetail: task.detailRef === undefined ? undefined : { agentId: response.agent_id, taskId: task.taskId },
-      done: task.state !== 'running',
+      done: task.state !== 'running' && task.state !== 'queued',
       isError:
         task.state === 'failed' ||
         task.state === 'timed_out' ||
@@ -5878,8 +5878,8 @@ function projectUsageStatus(
 function transcriptTaskToSessionTask(task: TranscriptTask | AgentTranscriptTask): Task {
   const kind = task.kind === 'subagent' ? 'subagent' : task.kind === 'shell' ? 'bash' : 'tool';
   const status =
-    task.state === 'running'
-      ? 'running'
+    task.state === 'running' || task.state === 'queued'
+      ? task.state
       : task.state === 'failed' || task.state === 'lost' || task.state === 'timed_out'
         ? 'failed'
         : task.state === 'killed'
@@ -5896,8 +5896,10 @@ function transcriptTaskToSessionTask(task: TranscriptTask | AgentTranscriptTask)
     description: task.description ?? '',
     status,
     command: task.command,
-    created_at: task.startedAt ?? '',
+    created_at: task.queuedAt ?? task.startedAt ?? '',
     started_at: task.startedAt,
+    queued_at: task.queuedAt,
+    heavy_reason: task.heavyReason,
     completed_at: task.endedAt,
     output_preview: preview,
     model: task.model,

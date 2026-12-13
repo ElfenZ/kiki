@@ -2,12 +2,13 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ConfigChanged, IConfigService, IEventService } from '@kiki/agent-core-v2';
+import { ConfigChanged, IConfigService, IEventService, ILocalHeavyTaskService } from '@kiki/agent-core-v2';
 import { HooksConfigSchema } from '@kiki/agent-core-v2/features/externalHooks/configSection';
 import { DEFAULT_SESSION_TITLE_PROMPT } from '@kiki/agent-core-v2/session/sessionTitle/defaultPrompt';
 import { ExternalHooksRunnerService } from '@kiki/agent-core-v2/features/externalHooks/app/externalHooksRunnerService';
 import {
   configResponseSchema as sharedConfigResponseSchema,
+  localHeavyTaskSnapshotSchema,
   patchConfigRequestSchema as sharedPatchConfigRequestSchema,
   hooksConfigSchema,
   listExecutorsResponseSchema,
@@ -16,6 +17,7 @@ import {
 import { IRequestGovernance } from '@kiki/agent-core-v2/app/requestGovernance/requestGovernance';
 import type { RequestAttempt } from '@kiki/agent-core-v2/kosong/model/requestAdmission';
 import { configResponseSchema, patchConfigRequestSchema, type ConfigResponse } from '../src/protocol/rest-config';
+import { createKlient } from '@kiki/klient/http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type RunningServer, startServer } from '../src/start';
@@ -153,6 +155,71 @@ describe('server-v2 /api/config', () => {
   async function readCredentialsFile(): Promise<string> {
     return readFile(join(home as string, 'credentials', 'credentials.toml'), 'utf-8').catch(() => '');
   }
+
+  it('hot-reloads local heavy task settings and scopes realtime details to the requested session', async () => {
+    await boot();
+    expect((await getConfig()).local_heavy_tasks).toEqual({ enabled: false, max_concurrent: 2, rules: [] });
+    const events: ConfigChanged[] = [];
+    const listener = server!.core.accessor.get(IEventService).onDidPublish((event) => {
+      if (event instanceof ConfigChanged) events.push(event);
+    });
+    const klient = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    const sectionChanges: unknown[] = [];
+    const configEvents = klient.events.on('config.sectionChanged', (event) => {
+      if (event.domain === 'localHeavyTasks') sectionChanges.push(event);
+    });
+    const settings = { enabled: true, max_concurrent: 1, rules: [{ workspace_id: 'wd_example_000000000000', argv: ['python', 'run.py'] }] };
+    const getSnapshot = async (query = '') => {
+      const res = await authedFetch(server!, base, `/api/usage/realtime/local-heavy-tasks${query}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      const payload = await res.json() as Envelope<unknown>;
+      expect(payload.code).toBe(0);
+      return localHeavyTaskSnapshotSchema.parse(payload.data);
+    };
+    try {
+      await configEvents.ready;
+      expect((await patchConfig({ local_heavy_tasks: settings })).local_heavy_tasks).toEqual(settings);
+      expect((await getConfig()).local_heavy_tasks).toEqual(settings);
+      expect(events.at(-1)?.payload.changedFields).toContain('local_heavy_tasks');
+      expect(JSON.stringify(events)).not.toContain('run.py');
+      await vi.waitFor(() => expect(sectionChanges).toContainEqual({ domain: 'localHeavyTasks', source: 'set', value: null, previousValue: null }));
+      const service = server!.core.accessor.get(ILocalHeavyTaskService);
+      const newSession = async (title: string, isPrivate: boolean) => {
+        const res = await authedFetch(server!, base, '/api/sessions', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title, private: isPrivate, metadata: { cwd: home } }),
+        });
+        const body = await res.json() as Envelope<{ id: string }>;
+        expect(body.code).toBe(0);
+        return body.data.id;
+      };
+      const [publicId, privateId] = await Promise.all([newSession('Public build', false), newSession('Private build', true)]);
+      const queuedAt = Date.now();
+      const publicItem = { sessionId: publicId, agentId: 'main', taskId: 'bash-00000000', toolCallId: 'tool-example', queuedAt, reason: 'rule' } as const;
+      const privateItem = { ...publicItem, sessionId: privateId, taskId: 'bash-00000001' };
+      const publicAdmission = service.enqueue(publicItem);
+      publicAdmission.ready(() => true);
+      await publicAdmission.admitted;
+      publicAdmission.cleaning();
+      const privateAdmission = service.enqueue(privateItem);
+      try {
+        expect(await getSnapshot()).toEqual({
+          enabled: true, maxConcurrent: 1, active: 1, queued: 1,
+          items: [{ ...publicItem, phase: 'cleaning', sessionTitle: 'Public build' }],
+        });
+        expect((await getSnapshot('?session_id=session_other')).items).toEqual([]);
+        expect((await getSnapshot(`?session_id=${privateId}`)).items).toEqual([{ ...privateItem, phase: 'queued', sessionTitle: 'Private build' }]);
+      } finally {
+        privateAdmission.release();
+        publicAdmission.release();
+      }
+    } finally {
+      listener.dispose();
+      configEvents.dispose();
+      await klient.close();
+    }
+  });
 
   it('saves and clears SendMessage voice defaults through real REST', async () => {
     await boot();

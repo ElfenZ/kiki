@@ -38,6 +38,7 @@
 #   identity                        src/app/agentIdentity/configSection.ts
 #   image                           src/agent/media/configSection.ts
 #   interaction                     src/agent/tools/ask-user-question/configSection.ts
+#   localHeavyTasks                 src/app/localHeavyTasks/configSection.ts
 #   loopControl                     src/agent/loop/configSection.ts
 #   mcp                             src/app/mcpConfig/configSection.ts
 #   memory                          src/app/memory/configSection.ts
@@ -564,6 +565,18 @@ advertise_as_kimi_code = false
   # max_per_user_round: integer
   # max_per_window: integer
   # window_ms: integer
+
+# ##########################################################################
+# localHeavyTasks (config.toml: local_heavy_tasks)
+#   owner: src/app/localHeavyTasks/configSection.ts
+#   scope: core
+#   hooks: custom fromToml · custom toToml
+# ##########################################################################
+
+[local_heavy_tasks]
+enabled = false
+max_concurrent = 2
+rules = []
 
 # ##########################################################################
 # loopControl (config.toml: loop_control)

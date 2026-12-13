@@ -129,6 +129,7 @@ export interface SystemTriggerOrigin {
 }
 
 export type TaskLifecycleStatus =
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -423,7 +424,9 @@ export interface TaskInfoBase {
   readonly description: string;
   readonly status: TaskLifecycleStatus;
   readonly detached?: boolean;
-  readonly startedAt: number;
+  readonly startedAt?: number;
+  readonly queuedAt?: number;
+  readonly heavyReason?: 'builtin' | 'agent' | 'rule';
   readonly endedAt: number | null;
   readonly stopReason?: string;
   readonly cleanupPending?: boolean;
@@ -440,7 +443,8 @@ export interface TaskInfoBase {
 export interface ProcessTaskInfo extends TaskInfoBase {
   readonly kind: 'process';
   readonly command: string;
-  readonly pid: number;
+  readonly pid?: number;
+  readonly toolCallId?: string;
   readonly exitCode: number | null;
 }
 
@@ -1469,6 +1473,7 @@ export const systemTriggerOriginSchema = z.object({
 }) satisfies z.ZodType<SystemTriggerOrigin>;
 
 export const taskLifecycleStatusSchema = z.enum([
+  'queued',
   'running',
   'completed',
   'failed',
@@ -1769,7 +1774,9 @@ export const taskInfoBaseSchema = z.object({
   description: z.string(),
   status: taskLifecycleStatusSchema,
   detached: z.boolean().optional(),
-  startedAt: z.number(),
+  startedAt: z.number().optional(),
+  queuedAt: z.number().optional(),
+  heavyReason: z.enum(['builtin', 'agent', 'rule']).optional(),
   endedAt: z.number().nullable(),
   stopReason: z.string().optional(),
   cleanupPending: z.boolean().optional(),
@@ -1786,7 +1793,8 @@ export const taskInfoBaseSchema = z.object({
 export const processTaskInfoSchema = taskInfoBaseSchema.extend({
   kind: z.literal('process'),
   command: z.string(),
-  pid: z.number(),
+  pid: z.number().optional(),
+  toolCallId: z.string().optional(),
   exitCode: z.number().nullable(),
 }) satisfies z.ZodType<ProcessTaskInfo>;
 

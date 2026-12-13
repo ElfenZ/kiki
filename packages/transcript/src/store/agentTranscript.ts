@@ -660,7 +660,7 @@ function windowGlobals(
   const taskSelection = selectWindow(
     state.tasks,
     taskIds,
-    (task) => task.state === 'running',
+    (task) => task.state === 'running' || task.state === 'queued',
     limits.taskLimit,
   );
   const attachmentSelection = selectWindow(state.attachments, attachmentIds, () => false, limits.attachmentLimit);

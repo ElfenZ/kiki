@@ -21,7 +21,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import type { Task } from '@kiki/protocol';
+import { isTaskActive, type Task } from '@kiki/protocol';
 
 import { useI18n } from '../i18n';
 import { DisclosureChevron, Icon } from './icons';
@@ -41,6 +41,7 @@ const COMMAND_CLAMP_CLASS = 'max-h-[5.25rem]';
 
 function detailStatusTone(status: Task['status']): string {
   switch (status) {
+    case 'queued':
     case 'running':
       return 'bg-ink/[0.05] text-ink-soft';
     case 'completed':
@@ -170,7 +171,7 @@ export function TaskDetailModal({
   const [pollError, setPollError] = useState<string | null>(null);
   const outputCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outputRef = useRef<HTMLPreElement>(null);
-  const terminal = live.status !== 'running';
+  const terminal = !isTaskActive(live.status);
   const now = useNow(!terminal);
 
   useEffect(() => () => {
@@ -226,7 +227,9 @@ export function TaskDetailModal({
     setFollow(atBottom);
   };
 
-  const startedMs = taskMs(live.started_at ?? live.created_at);
+  const startedAt = live.started_at ?? (live.queued_at === undefined ? live.created_at : undefined);
+  const startedMs = taskMs(startedAt);
+  const queuedMs = taskMs(live.queued_at);
   const finishedMs = taskMs(live.completed_at);
   const elapsedMs =
     startedMs === undefined
@@ -270,12 +273,12 @@ export function TaskDetailModal({
 
       <div className="mt-3 flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-ink-faint">
         <span className="font-mono" title={live.id}>{live.id}</span>
-        <span>
-          {t('tasks.field.started')}: {time.relativeTime(live.started_at ?? live.created_at)}
-        </span>
-        <span data-task-detail-elapsed>
-          {t('tasks.field.duration')}: {elapsedMs === undefined ? '—' : time.formatDuration(elapsedMs)}
-        </span>
+        {startedAt !== undefined ? <span>{t('tasks.field.started')}: {time.relativeTime(startedAt)}</span> : null}
+        {elapsedMs !== undefined ? <span data-task-detail-elapsed>{t('tasks.field.duration')}: {time.formatDuration(elapsedMs)}</span> : null}
+        {live.status === 'queued' && queuedMs !== undefined ? (
+          <span>{t('localHeavy.waiting', { duration: time.formatDuration(Math.max(0, now - queuedMs)) })}</span>
+        ) : null}
+        {live.heavy_reason !== undefined ? <span>{t(`localHeavy.reason.${live.heavy_reason}`)}</span> : null}
         {terminal && live.exit_code !== undefined ? (
           <span data-task-detail-exit-code>
             {t('tasks.detail.exitCode')}: {live.exit_code === null ? '—' : live.exit_code}
@@ -354,7 +357,7 @@ export function TaskDetailModal({
       </div>
 
       <div data-task-detail-footer className="mt-4 flex shrink-0 items-center justify-end gap-2">
-        {live.status === 'running' ? (
+        {!terminal ? (
           <button
             type="button"
             disabled={stopping}
@@ -362,14 +365,17 @@ export function TaskDetailModal({
             onClick={() => {
               if (stopping) return;
               setStopping(true);
-              Promise.resolve(onCancelTask(live.id, ownerAgentId)).catch((error: unknown) => {
+              const stop = live.status === 'queued'
+                ? client.cancelTask(sessionId, live.id, { agent_id: ownerAgentId, queued_only: true }).then(() => setStopping(false))
+                : Promise.resolve(onCancelTask(live.id, ownerAgentId));
+              stop.catch((error: unknown) => {
                 setStopping(false);
                 setPollError(error instanceof Error ? error.message : String(error));
               });
             }}
             className="flex min-h-8 items-center rounded-md border border-danger/40 bg-panel px-3 py-1.5 text-[12px] font-normal text-danger transition-colors hover:bg-danger/5 focus-visible:outline-2 focus-visible:outline-selected-ink disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {stopping ? t('tasks.stopping') : t('rail.stop')}
+            {stopping ? t('tasks.stopping') : t(live.status === 'queued' ? 'localHeavy.cancel' : 'rail.stop')}
           </button>
         ) : null}
         <button

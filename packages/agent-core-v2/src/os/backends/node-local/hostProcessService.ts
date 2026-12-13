@@ -7,6 +7,7 @@ import { BufferedReadable, mergeChildEnv } from '@kiki/kaos/exec-env';
 import {
   HostProcessError,
   HostProcessErrorCode,
+  HostProcessLaunchCleanupError,
   IHostProcessService,
   type HostProcessOptions,
   type IHostProcess,
@@ -303,14 +304,21 @@ export class HostProcessService implements IHostProcessService {
       const treeOptions: SpawnOptions = options.signal === undefined
         ? spawnOptions
         : { ...spawnOptions, signal: options.signal };
-      const pending = spawnWindowsProcessTree(launch.command, launch.args, treeOptions, options.mergeStderr ?? false, ownerLifetime);
+      const pending = spawnWindowsProcessTree(launch.command, launch.args, treeOptions, options.mergeStderr ?? false, ownerLifetime, options.confirmLaunchCleanup);
       if (!ownerLifetime) return pending;
       this.pendingTrees.add(pending);
       try {
         const tree = await pending;
         this.ownedTrees.add(tree);
         tree.onRelease(() => { this.ownedTrees.delete(tree); });
-        if (this.closing) throw new HostProcessError(HostProcessErrorCode.SpawnFailed, 'Host process service shut down during launch.', { details: { command, phase: 'owner' } });
+        if (this.closing) {
+          if (options.confirmLaunchCleanup === true) {
+            const cleanup = () => tree.shutdownOwner();
+            try { await cleanup(); }
+            catch (error) { throw new HostProcessLaunchCleanupError(error, cleanup); }
+          }
+          throw new HostProcessError(HostProcessErrorCode.SpawnFailed, 'Host process service shut down during launch.', { details: { command, phase: 'owner' } });
+        }
         return tree;
       } finally { this.pendingTrees.delete(pending); }
     }

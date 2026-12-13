@@ -1308,6 +1308,8 @@ export class TranscriptWireAdapter {
         command: stringOf(info?.['command']) ?? previous?.command,
         agentId,
         outputTail: stringOf(record['outputTail']) ?? previous?.outputTail ?? '',
+        queuedAt: previous?.queuedAt ?? isoOf(numberOf(info?.['queuedAt'])),
+        heavyReason: transcriptTaskSchema.shape.heavyReason.safeParse(info?.['heavyReason']).data ?? previous?.heavyReason,
         startedAt: previous?.startedAt ?? isoOf(numberOf(info?.['startedAt'])),
         endedAt: isoOf(numberOf(info?.['endedAt'])) ?? previous?.endedAt,
         resultSummary: previous?.resultSummary,
@@ -3630,7 +3632,8 @@ function taskLifetimeOf(value: unknown): TranscriptTask['lifetime'] {
 }
 
 function taskStateOf(value: unknown): TranscriptTask['state'] | undefined {
-  return value === 'running' ||
+  return value === 'queued' ||
+    value === 'running' ||
     value === 'completed' ||
     value === 'failed' ||
     value === 'timed_out' ||
