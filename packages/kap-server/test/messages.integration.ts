@@ -2054,12 +2054,21 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     await boot();
     expect(getLiveSessionById(server!.core.accessor, id)).toBeUndefined();
     const regeneratePath = `/api/sessions/${id}/messages/${replyId}:regenerate`;
-    let regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id) });
-    if (regenerated.code === 40901) {
-      expect(regenerated.details).toMatchObject({ reason: 'background_work' });
-      const activity = getLiveSessionById(server!.core.accessor, id)!.accessor.get(ISessionActivityView);
-      await vi.waitFor(() => expect(activity.state().busy).toBe(false));
-      regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id) });
+    const coldCursor = await cursor(id);
+    let regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: coldCursor });
+    if (regenerated.code === ErrorCode.SESSION_BUSY || regenerated.code === ErrorCode.SESSION_CURSOR_MISMATCH) {
+      if (regenerated.code === ErrorCode.SESSION_BUSY) {
+        expect(regenerated.details).toMatchObject({ reason: 'background_work' });
+      } else {
+        expect(regenerated.details).toMatchObject({ expected: coldCursor });
+        expect(getLiveSessionById(server!.core.accessor, id)).toBeDefined();
+      }
+      regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id), stop_active_work: true });
+      if (regenerated.code === ErrorCode.SESSION_BUSY) {
+        const activity = getLiveSessionById(server!.core.accessor, id)!.accessor.get(ISessionActivityView);
+        await vi.waitFor(() => expect(activity.state().busy).toBe(false));
+        regenerated = await postJson<PromptWire>(regeneratePath, { expected_cursor: await stableCursor(id), stop_active_work: true });
+      }
     }
     expect(regenerated.code, JSON.stringify(regenerated)).toBe(0);
     expect(regenerated.data.user_message_id).toBe(userMessageId);
