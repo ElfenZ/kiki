@@ -17,7 +17,7 @@
  *     back to labeled raw JSON instead of a misleading pseudo-title.
  */
 
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -49,6 +49,8 @@ import {
   type PlanReviewDisplay,
 } from './approvalDisplay';
 import { reviewerLabel, reviewerTooltip } from './approvalReviewer';
+import { AnchoredFloatingPopover } from './ComposerPopovers';
+import { POPOVER_SURFACE_CLASS } from './popoverSurfaceClass';
 import { ContentContinuation } from './ContentContinuation';
 import { DisclosureChevron, Icon } from './icons';
 import { Markdown } from './Markdown';
@@ -83,10 +85,22 @@ export interface PlanReviewResponse {
 const STRIP_CLASS =
   'anim-enter border-l-2 border-accent py-2 pr-3 pl-3';
 const DETAIL_WELL = APPROVAL_DETAIL_WELL;
-const PRIMARY_BUTTON =
-  'inline-flex min-h-8 pointer-coarse:min-h-11 items-center rounded-md bg-accent px-3 text-[13px] font-normal text-primary-foreground transition-colors duration-[var(--kiki-motion-quick)] hover:bg-accent-deep disabled:opacity-60';
+const PRIMARY_BUTTON_BASE =
+  'inline-flex min-h-8 pointer-coarse:min-h-11 items-center bg-accent px-3 text-[13px] font-normal text-primary-foreground transition-colors duration-[var(--kiki-motion-quick)] hover:bg-accent-deep disabled:opacity-60';
+const PRIMARY_BUTTON = `${PRIMARY_BUTTON_BASE} rounded-md`;
 const SECONDARY_BUTTON =
   'inline-flex min-h-8 pointer-coarse:min-h-11 items-center rounded-md px-3 text-[13px] font-normal text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink disabled:opacity-60';
+const REJECT_SPLIT_MAIN =
+  'inline-flex min-h-8 pointer-coarse:min-h-11 items-center rounded-l-md bg-ink/[0.05] px-3 text-[13px] font-normal text-ink-soft transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.08] hover:text-ink disabled:opacity-60';
+function moveMenuFocus(event: ReactKeyboardEvent<HTMLElement>): void {
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  const items = [...(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
+  if (items.length === 0) return;
+  const step = event.key === 'ArrowDown' ? 1 : -1;
+  const next = items[(items.indexOf(event.currentTarget) + step + items.length) % items.length];
+  event.preventDefault();
+  next?.focus();
+}
 /** An action inside running text: ink, not accent (accent is "needs you"). */
 const TEXT_ACTION =
   'inline-flex min-h-6 items-center rounded-sm font-normal text-ink underline underline-offset-2 decoration-ink-faint hover:decoration-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-selected-ink pointer-coarse:min-h-10';
@@ -254,6 +268,14 @@ export function ApprovalCard({
   // "Reject with a note": the one-line note opens under the decisions.
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
+  const [rejectMenuOpen, setRejectMenuOpen] = useState(false);
+  const noteInputRef = useRef<HTMLInputElement>(null);
+  const rejectMoreRef = useRef<HTMLButtonElement>(null);
+  const rejectMenuId = useId();
+  const [allowMenuOpen, setAllowMenuOpen] = useState(false);
+  const allowMenuRef = useRef<HTMLButtonElement>(null);
+  const allowMenuId = useId();
+  const focusMenuItem = useCallback((node: HTMLButtonElement | null) => { node?.focus(); }, []);
   const [autoExplained, setAutoExplained] = useState(readAutoExplained);
   const [autoManualPicked, setAutoManualPicked] = useState(false);
   const respondingRef = useRef(false);
@@ -270,6 +292,8 @@ export function ApprovalCard({
     setFailed(false);
     setSavedRule(null);
     setRuleFailed(false);
+    setRejectMenuOpen(false);
+    setAllowMenuOpen(false);
     setNoteOpen(false);
     setNote('');
     setAutoManualPicked(false);
@@ -365,11 +389,12 @@ export function ApprovalCard({
     setAutoExplained(true);
   };
 
-  const submit = (decision: ApprovalDecision, selectedOptionId?: string, feedback?: string) => {
+  const actionsInSlot = external === undefined && actionsSlot !== undefined;
+  const submit = (decision: ApprovalDecision, selectedOptionId?: string, feedback?: string, scopeOverride?: 'session') => {
     // In-flight guard: drop double-clicks and clicks during submission.
     if (respondingRef.current || answered !== null) return;
     if (explainAuto) acknowledgeAuto();
-    const scope = forSession ? ('session' as const) : undefined;
+    const scope = scopeOverride ?? (forSession && !(actionsInSlot && decision === 'approved') ? 'session' : undefined);
     const intent = intentFor(decision, scope);
     const epoch = epochRef.current;
     respondingRef.current = true;
@@ -458,82 +483,229 @@ export function ApprovalCard({
     </p>
   ) : null;
 
-  const actionsInSlot = external === undefined && actionsSlot !== undefined;
   const noteInSlot = external === undefined && noteSlot !== undefined;
+  const approveButton = (
+    <button
+      type="button"
+      data-approval-approve
+      disabled={submitting !== null}
+      onClick={() => { submit('approved'); }}
+      className={actionsInSlot
+        ? `${PRIMARY_BUTTON_BASE} rounded-l-full focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none`
+        : PRIMARY_BUTTON}
+    >
+      {actionsInSlot && submitting === 'allow-rule' && savedRule === null
+        ? t('ia.alwaysAllow.saving')
+        : submitting === 'allow-once' || submitting === 'allow-always' || (actionsInSlot && submitting === 'allow-rule')
+          ? t('ia.approving')
+          : t('ia.approve')}{' '}
+      {showShortcutHints ? (
+        <kbd className="ml-1 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd>
+      ) : null}
+    </button>
+  );
+  const alwaysAllow = approvalRule !== undefined ? (
+    <button
+      type="button"
+      data-approval-always-allow
+      disabled={submitting !== null}
+      onClick={allowAlways}
+      title={t('ia.alwaysAllow.title', { rule: approvalRule })}
+      className={`${SECONDARY_BUTTON} max-sm:order-1 ${noteOpen ? 'max-sm:hidden' : ''}`}
+    >
+      {submitting === 'allow-rule'
+        ? savedRule === null ? t('ia.alwaysAllow.saving') : t('ia.approving')
+        : t('ia.alwaysAllow')}
+    </button>
+  ) : null;
+  const rejectButton = (
+    <button
+      type="button"
+      disabled={submitting !== null}
+      onClick={() => { submit('rejected'); }}
+      className={actionsInSlot ? REJECT_SPLIT_MAIN : SECONDARY_BUTTON}
+    >
+      {submitting === 'reject-once' && !noteOpen ? t('ia.rejecting') : t('ia.reject')}{' '}
+      {showShortcutHints ? (
+        <kbd className="ml-1 rounded-[4px] bg-ink/[0.07] px-1 font-mono text-[11px] text-ink-soft pointer-coarse:hidden">n</kbd>
+      ) : null}
+    </button>
+  );
+  const remember = (
+    <label className={`ml-1 flex min-h-8 pointer-coarse:min-h-10 cursor-pointer items-center gap-1.5 text-[12px] text-ink-soft max-sm:order-2 max-sm:ml-0 max-sm:basis-full ${noteOpen ? 'max-sm:hidden' : ''}`}>
+      <input
+        type="checkbox"
+        checked={forSession}
+        disabled={submitting !== null}
+        onChange={(event) => { setForSession(event.target.checked); }}
+        className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4 accent-[var(--color-selected-ink)]"
+      />
+      {t('ia.remember', { tool: block.request.tool_name })}
+    </label>
+  );
+  const rejectSplit = (
+    <div data-approval-split="reject" className="inline-flex shrink-0">
+      {rejectButton}
+      <button
+        ref={rejectMoreRef}
+        type="button"
+        data-approval-reject-menu
+        aria-label={t('ia.rejectMoreAria')}
+        aria-haspopup="menu"
+        aria-expanded={rejectMenuOpen}
+        aria-controls={rejectMenuOpen ? rejectMenuId : undefined}
+        disabled={submitting !== null}
+        onClick={() => { setRejectMenuOpen((open) => !open); }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          setRejectMenuOpen(true);
+        }}
+        className="flex min-h-8 w-6 cursor-pointer items-center justify-center rounded-r-md border-l border-hairline bg-ink/[0.05] text-ink-soft transition-colors hover:bg-ink/[0.08] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:opacity-60 pointer-coarse:min-h-11 pointer-coarse:w-11"
+      >
+        <Icon name="chevron" size={12} className={`transition-transform ${rejectMenuOpen ? '-rotate-90' : 'rotate-90'}`} />
+      </button>
+      {rejectMenuOpen && submitting === null ? (
+        <AnchoredFloatingPopover
+          anchorRef={rejectMoreRef}
+          side="top"
+          popupId={rejectMenuId}
+          ownerId={rejectMenuId}
+          role="menu"
+          ariaLabel={t('ia.rejectMoreAria')}
+          onOpenChange={(open, details) => {
+            setRejectMenuOpen(open);
+            if (!open && details.reason === 'escape-key') rejectMoreRef.current?.focus();
+          }}
+          className={`anim-enter p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
+        >
+          <button
+            ref={focusMenuItem}
+            type="button"
+            role="menuitem"
+            data-approval-reject-note
+            onClick={() => {
+              setRejectMenuOpen(false);
+              setNoteOpen(true);
+              if (noteOpen) noteInputRef.current?.focus();
+            }}
+            className={`${SECONDARY_BUTTON} w-full text-left focus-visible:bg-ink/[0.05]`}
+          >
+            {t('ia.rejectWithNote')}
+          </button>
+        </AnchoredFloatingPopover>
+      ) : null}
+    </div>
+  );
+  const allowMenuItemClass = `${SECONDARY_BUTTON} w-full text-left focus-visible:bg-ink/[0.05]`;
+  const approveSplit = (
+    <div data-approval-split="approve" className="inline-flex shrink-0">
+      {approveButton}
+      <button
+        ref={allowMenuRef}
+        type="button"
+        data-approval-allow-menu
+        aria-label={t('ia.alwaysAllow')}
+        aria-haspopup="menu"
+        aria-expanded={allowMenuOpen}
+        aria-controls={allowMenuOpen ? allowMenuId : undefined}
+        disabled={submitting !== null}
+        onClick={() => { setAllowMenuOpen((open) => !open); }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown') return;
+          event.preventDefault();
+          setAllowMenuOpen(true);
+        }}
+        className="flex min-h-8 w-6 cursor-pointer items-center justify-center rounded-r-full border-l border-primary-foreground/25 bg-accent text-primary-foreground transition-colors hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:opacity-60 pointer-coarse:min-h-11 pointer-coarse:w-11"
+      >
+        <Icon name="chevron" size={12} className={`transition-transform ${allowMenuOpen ? '-rotate-90' : 'rotate-90'}`} />
+      </button>
+      {allowMenuOpen && submitting === null ? (
+        <AnchoredFloatingPopover
+          anchorRef={allowMenuRef}
+          side="top"
+          align="end"
+          popupId={allowMenuId}
+          ownerId={allowMenuId}
+          role="menu"
+          ariaLabel={t('ia.alwaysAllow')}
+          onOpenChange={(open, details) => {
+            setAllowMenuOpen(open);
+            if (!open && details.reason === 'escape-key') allowMenuRef.current?.focus();
+          }}
+          className={`anim-enter p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
+        >
+          <button
+            ref={focusMenuItem}
+            type="button"
+            role="menuitem"
+            data-approval-allow-session
+            onKeyDown={moveMenuFocus}
+            onClick={() => {
+              setAllowMenuOpen(false);
+              submit('approved', undefined, undefined, 'session');
+            }}
+            className={allowMenuItemClass}
+          >
+            {t('ia.remember', { tool: block.request.tool_name })}
+          </button>
+          {approvalRule !== undefined ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-approval-always-allow
+              title={t('ia.alwaysAllow.title', { rule: approvalRule })}
+              onKeyDown={moveMenuFocus}
+              onClick={() => {
+                setAllowMenuOpen(false);
+                allowAlways();
+              }}
+              className={allowMenuItemClass}
+            >
+              {t('ia.alwaysAllow.rule', { rule: approvalRule })}
+            </button>
+          ) : null}
+        </AnchoredFloatingPopover>
+      ) : null}
+    </div>
+  );
   const decisionRow = (
     <div
       data-approval-decisions={actionsInSlot || undefined}
       className={actionsInSlot
-        ? 'flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5 max-sm:justify-start [&>label]:min-w-0 [&>label]:wrap-anywhere [&>label>input]:shrink-0'
+        ? 'flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5'
         : `${stickyDecisions ? '' : 'mt-2 '}flex flex-wrap items-center gap-x-2 ${noteOpen ? 'gap-y-1.5' : 'gap-y-2'}`}
       aria-busy={submitting !== null}
     >
-      <button
-        type="button"
-        disabled={submitting !== null}
-        onClick={() => { submit('approved'); }}
-        className={PRIMARY_BUTTON}
-      >
-        {submitting === 'allow-once' || submitting === 'allow-always'
-          ? t('ia.approving')
-          : t('ia.approve')}{' '}
-        {showShortcutHints ? (
-          <kbd className="ml-1 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd>
-        ) : null}
-      </button>
-      {approvalRule !== undefined ? (
-        // On a phone the three decisions keep the first row; this one
-        // follows them.
-        <button
-          type="button"
-          data-approval-always-allow
-          disabled={submitting !== null}
-          onClick={allowAlways}
-          title={t('ia.alwaysAllow.title', { rule: approvalRule })}
-          className={`${SECONDARY_BUTTON} max-sm:order-1 ${noteOpen ? 'max-sm:hidden' : ''}`}
-        >
-          {submitting === 'allow-rule'
-            ? savedRule === null ? t('ia.alwaysAllow.saving') : t('ia.approving')
-            : t('ia.alwaysAllow')}
-        </button>
-      ) : null}
-      <button
-        type="button"
-        disabled={submitting !== null}
-        onClick={() => { submit('rejected'); }}
-        className={SECONDARY_BUTTON}
-      >
-        {submitting === 'reject-once' && !noteOpen ? t('ia.rejecting') : t('ia.reject')}{' '}
-        {showShortcutHints ? (
-          <kbd className="ml-1 rounded-[4px] bg-ink/[0.07] px-1 font-mono text-[11px] text-ink-soft pointer-coarse:hidden">n</kbd>
-        ) : null}
-      </button>
-      <button
-        type="button"
-        data-approval-reject-note
-        aria-expanded={noteOpen}
-        disabled={submitting !== null}
-        onClick={() => { setNoteOpen((open) => !open); }}
-        className={SECONDARY_BUTTON}
-      >
-        {t('ia.rejectWithNote')}
-      </button>
-      {/* Its own row on a phone, under the three decisions. */}
-      <label className={`ml-1 flex min-h-8 pointer-coarse:min-h-10 cursor-pointer items-center gap-1.5 text-[12px] text-ink-soft max-sm:order-2 max-sm:ml-0 max-sm:basis-full ${noteOpen ? 'max-sm:hidden' : ''}`}>
-        <input
-          type="checkbox"
-          checked={forSession}
-          disabled={submitting !== null}
-          onChange={(event) => { setForSession(event.target.checked); }}
-          className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4 accent-[var(--color-selected-ink)]"
-        />
-        {t('ia.remember', { tool: block.request.tool_name })}
-      </label>
+      {actionsInSlot ? (
+        <>
+          {rejectSplit}
+          {approveSplit}
+        </>
+      ) : (
+        <>
+          {approveButton}
+          {alwaysAllow}
+          {rejectButton}
+          <button
+            type="button"
+            data-approval-reject-note
+            aria-expanded={noteOpen}
+            disabled={submitting !== null}
+            onClick={() => { setNoteOpen((open) => !open); }}
+            className={SECONDARY_BUTTON}
+          >
+            {t('ia.rejectWithNote')}
+          </button>
+          {remember}
+        </>
+      )}
     </div>
   );
   const noteRow = noteOpen ? (
     <div data-approval-note-row className={`flex items-center gap-2 ${noteInSlot ? '' : 'mt-2'}`}>
       <input
+        ref={noteInputRef}
         data-approval-note
         // Opened by the user's own tap on "Reject with a note", so
         // taking focus (and with it a phone's keyboard) is what they
@@ -545,6 +717,13 @@ export function ApprovalCard({
         placeholder={t('ia.rejectNote.placeholder')}
         onChange={(event) => { setNote(event.target.value); }}
         onKeyDown={(event) => {
+          if (actionsInSlot && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            setNoteOpen(false);
+            rejectMoreRef.current?.focus();
+            return;
+          }
           // Enter that commits an IME candidate is not a send.
           if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
           event.preventDefault();

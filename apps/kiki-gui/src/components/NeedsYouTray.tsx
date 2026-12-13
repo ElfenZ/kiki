@@ -127,7 +127,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
         const first = rootRef.current?.querySelector<HTMLElement>('[data-tray-current]');
         first?.scrollIntoView({ block: 'nearest' });
         const control = first?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')
-          ?? rootRef.current?.querySelector<HTMLElement>('[data-approval-decisions] button:not(:disabled)');
+          ?? rootRef.current?.querySelector<HTMLElement>('[data-approval-decisions] [data-approval-approve]:not(:disabled)');
         control?.focus();
       });
     },

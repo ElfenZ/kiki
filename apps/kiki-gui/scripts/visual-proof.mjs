@@ -1788,13 +1788,30 @@ async function scenarioApprovalsGallery() {
   await assertTrayVisible('approvals-gallery');
   await page.waitForTimeout(400);
   await shot('approvals-gallery');
+  // Reject is a split button: its caret opens "Reject with a note" above the row.
+  const rejectCaret = page.locator('[data-approval-decisions] [data-approval-reject-menu]');
+  await rejectCaret.click();
+  const rejectNote = page.locator('[role="menu"] [data-approval-reject-note]');
+  await rejectNote.waitFor({ timeout: 5000 });
+  await page.waitForTimeout(200);
+  await shot('approvals-gallery-reject-menu');
+  await page.keyboard.press('Escape');
+  await rejectNote.waitFor({ state: 'detached', timeout: 5000 });
+  // Always allow is a menu too: picking an entry approves in the same click.
+  await page.locator('[data-approval-decisions] [data-approval-allow-menu]').click();
+  const allowSession = page.locator('[role="menu"] [data-approval-allow-session]');
+  await allowSession.waitFor({ timeout: 5000 });
+  await page.waitForTimeout(200);
+  await shot('approvals-gallery-allow-menu');
+  await page.keyboard.press('Escape');
+  await allowSession.waitFor({ state: 'detached', timeout: 5000 });
   // Pick the raw-JSON fallback (the ProbeTool row) from the collapsed rows,
   // then approve it in the tray to show its outcome line in the timeline.
   const probeRow = page.locator('[data-tray-item]', { hasText: 'ProbeTool' });
   if ((await probeRow.count()) > 0) await probeRow.first().click();
   await page.locator('[data-tray-current] [data-approval-id]').waitFor({ timeout: 5000 });
   // The decisions live beside "Back to input" now, not inside the scroll area.
-  await page.locator(`[data-needs-you-back-row] button:has-text("${S.approve}")`).first().click();
+  await page.locator('[data-approval-decisions] [data-approval-approve]').click();
   await page.waitForTimeout(600);
   await shot('approvals-gallery-resolved');
   // Narrow width: the tray still sits above the composer, inside the viewport.
