@@ -1,4 +1,5 @@
 import { createDecorator } from '#/_base/di/instantiation';
+import type { Event } from '#/_base/event';
 import type { IDisposable } from '#/_base/di/lifecycle';
 import type { ContextMessage } from '#/agent/contextMemory/types';
 import type { Turn, TurnResult } from '#/agent/loop/loop';
@@ -239,6 +240,7 @@ export interface AcceptSteerOptions {
 
 export interface IAgentPromptService {
   readonly _serviceBrand: undefined;
+  readonly onDidChangeWork?: Event<void>;
   switchModel(input: import('#/agent/modelSwitch/modelSwitch').ModelSwitchInput): Promise<import('#/agent/modelSwitch/modelSwitch').ModelSwitchReceipt>;
   getModelSwitch(operationId: string): import('#/agent/modelSwitch/modelSwitch').ModelSwitchReceipt | undefined;
   listModelSwitches(): readonly (import('./modelSwitchQueueOps').QueuedModelSwitch & { readonly queueIndex: number; readonly quarantineReason?: 'interrupted_turn' })[];
