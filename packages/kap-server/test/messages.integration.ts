@@ -895,6 +895,28 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     expect(main.accessor.get(IAgentContextMemoryService).get()).toEqual(parent);
   });
 
+  it('does not stop main work for a branch rewrite with stop_active_work', async () => {
+    const { id, main, task, path, content } = await createSeededBranch('empty');
+    const tasks = main.accessor.get(IAgentTaskService);
+    const taskId = tasks.registerTask({
+      idPrefix: 'rewrite', kind: 'process', description: 'independent work on main',
+      start: (sink) => {
+        sink.signal.addEventListener('abort', () => { void sink.settle({ status: 'killed' }); }, { once: true });
+      },
+      toInfo: (base) => ({ ...base, kind: 'process', command: 'synthetic-no-shell', pid: 0, exitCode: null }),
+    }, { detached: true });
+    try {
+      await vi.waitFor(() => expect(tasks.getTask(taskId)?.status).toBe('running'));
+      const rewrite = await postJson(`${path}/${task.id}:edit`, {
+        expected_cursor: await stableCursor(id), content, stop_active_work: true,
+      });
+      expect(rewrite.code, JSON.stringify(rewrite)).toBe(0);
+      expect(tasks.getTask(taskId)?.status).toBe('running');
+    } finally {
+      await tasks.stop(taskId);
+    }
+  });
+
   it('rejects wrong targets, untrusted selectors, restricted tokens, and non-human or stale branch inputs without cutting history', async () => {
     const { id, main, submitted } = await createTerminalPrompt('Parent prompt');
     const root = `/api/sessions/${id}`;

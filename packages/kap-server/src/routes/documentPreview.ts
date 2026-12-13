@@ -224,7 +224,7 @@ export function registerDocumentPreviewRoutes(app: RouteHost, core: Scope, allow
           return;
         }
         const tooLarge = req.body.intent === 'preview' && file.size > OFFICE_PREVIEW_MAX_BYTES;
-        const iterator = file.stream(tooLarge ? { start: 0, end: 0 } : undefined);
+        const iterator = file.stream(tooLarge ? { start: 0, end: 0 } : undefined)[Symbol.asyncIterator]();
         let first: IteratorResult<Uint8Array>;
         try {
           first = await iterator.next();

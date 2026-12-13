@@ -1636,7 +1636,8 @@ function ComposerFull({
   // shows who will serve it; its provider rides the second line.
   const { groupLabel: providerGroupLabel, disabledProviders, availabilityUnknown } = useModelPickerProviders();
   const inheritTargetId = selectionDefaultModel ?? normalizedServerDefaultModel;
-  const currentPickerAlias = bindingSetting?.model ?? normalizedModel ?? inheritTargetId;
+  const activeBindingSetting = bindingSetting?.state === 'failed' ? undefined : bindingSetting;
+  const currentPickerAlias = activeBindingSetting?.model ?? normalizedModel ?? inheritTargetId;
   const currentPickerId = currentPickerAlias === undefined ? undefined : resolveCatalogModel(models, currentPickerAlias)?.id;
   const pickerAvailabilityUnknown = models.length > 0 && availabilityUnknown;
   const allPickerModelsDisabled = models.length > 0 && !pickerAvailabilityUnknown && !models.some((item) => isModelPickerEnabled(item, disabledProviders));
@@ -3824,7 +3825,6 @@ function ComposerFull({
     }
   };
 
-  const activeBindingSetting = bindingSetting?.state === 'failed' ? undefined : bindingSetting;
   const activeAlias = useMemo(() => {
     if (externalExecution || aliases.length === 0) return undefined;
     const candidate = activeBindingSetting?.model ?? normalizedModel;

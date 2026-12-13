@@ -55,11 +55,11 @@ function projectModelsDevSpecs(raw: unknown): ModelSpec[] {
   if (!isPlainObject(raw)) throw new Error('Invalid models.dev directory');
   const specs: ModelSpec[] = [];
   for (const [provider, entry] of Object.entries(raw)) {
-    if (provider.length === 0 || !isPlainObject(entry) || (entry.models !== undefined && !isPlainObject(entry.models))) {
+    if (provider.length === 0 || !isPlainObject(entry) || (entry['models'] !== undefined && !isPlainObject(entry['models']))) {
       throw new Error('Invalid models.dev provider');
     }
     const seen = new Set<string>();
-    for (const value of Object.values(entry.models ?? {})) {
+    for (const value of Object.values(entry['models'] ?? {})) {
       const model = modelSchema.parse(value);
       if (!isUsableChatModel(model) || seen.has(model.id)) continue;
       const capabilities: string[] = [];

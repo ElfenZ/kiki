@@ -77,7 +77,7 @@ export interface HttpRestJsonOptions extends HttpRestRequestOptions {
   readonly rawBody?: unknown;
   readonly query?: Record<string, string | readonly string[] | number | boolean | undefined>;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly cache?: RequestCache;
+  readonly cache?: 'no-store';
   readonly okCodes?: readonly number[];
   readonly allowMissingRoute?: boolean;
   readonly expectBinary?: boolean;

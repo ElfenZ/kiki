@@ -461,14 +461,15 @@ export class HttpChannel implements KlientChannel {
       let response: Response;
       const method = options.method ?? 'GET';
       const input = path === '/api/klient/call' ? url.toString() : url;
-      const sendOnce = () => this.fetchImpl(input, {
+      const request: RequestInit & { cache?: HttpRestJsonOptions['cache'] } = {
         method,
         cache: options.cache,
         body: body as never,
         headers: Object.fromEntries(headers),
         signal: controller.signal,
         redirect: 'error',
-      });
+      };
+      const sendOnce = () => this.fetchImpl(input, request);
       try {
         try {
           response = await sendOnce();
