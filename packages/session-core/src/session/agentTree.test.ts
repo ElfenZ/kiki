@@ -144,7 +144,7 @@ describe('executor identity projection', () => {
 
 describe('compareAgentIds', () => {
   it('puts main first and sorts agent-N numerically', () => {
-    expect(['agent-10', 'main', 'agent-2'].sort(compareAgentIds)).toEqual([
+    expect(['agent-10', 'main', 'agent-2'].toSorted(compareAgentIds)).toEqual([
       'main',
       'agent-2',
       'agent-10',
@@ -152,7 +152,7 @@ describe('compareAgentIds', () => {
   });
 
   it('orders non-agent ids by code units, not the runtime locale', () => {
-    expect(['ö', 'z', 'Z'].sort(compareAgentIds)).toEqual(['Z', 'z', 'ö']);
+    expect(['ö', 'z', 'Z'].toSorted(compareAgentIds)).toEqual(['Z', 'z', 'ö']);
   });
 });
 
@@ -304,7 +304,7 @@ describe('buildAgentForest', () => {
       roster({ agentId: 'agent-3', parentAgentId: 'agent-1' }),
     ];
     const forward = buildAgentForest([], cycle);
-    const reverse = buildAgentForest([], [...cycle].reverse());
+    const reverse = buildAgentForest([], [...cycle].toReversed());
     for (const forest of [forward, reverse]) {
       expect(forest.byId['agent-3']!.parentAgentId).toBeUndefined();
       expect(forest.byId['agent-1']!.parentAgentId).toBe('agent-2');
@@ -1245,7 +1245,7 @@ describe('buildAgentForest', () => {
 
     expect(Object.getPrototypeOf(forest.byId)).toBeNull();
     expect(Object.prototype.hasOwnProperty.call(forest.byId, '__proto__')).toBe(true);
-    expect(Object.keys(forest.byId).sort()).toEqual(['__proto__', 'constructor', 'main', 'toString']);
+    expect(Object.keys(forest.byId).toSorted()).toEqual(['__proto__', 'constructor', 'main', 'toString']);
     expect(forest.byId['__proto__']!.name).toBe('Proto');
     expect(forest.byId.constructor!.name).toBe('Ctor');
     expect(forest.byId.toString!.name).toBe('ToString');
@@ -1824,7 +1824,7 @@ describe('historical metadata roster', () => {
     id, agent_id: id, session_id: 'fixture-session', kind: 'subagent', description: 'Protocol investigation',
     label: 'Protocol investigation', profile: 'researcher', model: 'fixture/model',
     status, live: false, status_source: 'metadata', name_source: 'user_label',
-    activity_status: status === 'running' ? 'unknown' : status,
+    activity_status: status === 'running' || status === 'queued' ? 'unknown' : status,
     created_at: at, completed_at: status === 'running' ? undefined : end,
   });
   const main = (state: 'running' | 'completed' = 'running', startedAt = at): AgentTranscriptSnapshot => ({

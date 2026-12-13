@@ -61,8 +61,8 @@ const roots: Root[] = [];
 
 async function renderSelect(
   props: Partial<SearchableSingleSelectProps> = {},
-): Promise<{ container: HTMLDivElement; root: Root; onChange: ReturnType<typeof vi.fn> }> {
-  const onChange = vi.fn();
+): Promise<{ container: HTMLDivElement; root: Root; onChange: ReturnType<typeof vi.fn<(value: string) => void>> }> {
+  const onChange = vi.fn<(value: string) => void>();
   const container = document.createElement('div');
   document.body.append(container);
   containers.push(container);
@@ -165,7 +165,7 @@ describe('SearchableSelect', () => {
     const { container, root } = await renderSelect({ panelFooter: <button id="panel-action">Action</button> });
     await act(async () => { trigger(container).click(); });
     expect(document.activeElement).toBe(searchInput(container));
-    const action = document.querySelector('#panel-action')!;
+    const action = document.querySelector<HTMLButtonElement>('#panel-action')!;
     action.focus();
     await act(async () => { root.render(<I18nProvider><SearchableSelect id="test-select" options={[...EIGHT_OPTIONS]} value="b" onChange={() => {}} panelFooter={<button id="panel-action">Action</button>} /></I18nProvider>); });
     expect(document.activeElement).toBe(action);
