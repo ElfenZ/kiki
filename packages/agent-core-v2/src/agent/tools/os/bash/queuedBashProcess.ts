@@ -143,7 +143,7 @@ export class QueuedBashProcess implements QueuedProcessTask {
       this.releaseResources();
     });
     const cleanup = stopping.catch((error: unknown) => {
-      throw new HostProcessError(HostProcessErrorCode.KillFailed, 'Could not confirm cleanup of a local heavy command.', { error });
+      throw new HostProcessError(HostProcessErrorCode.KillFailed, 'Could not confirm cleanup of a local heavy command.', { cause: error });
     }).finally(() => { this.cleanup = undefined; });
     this.cleanup = cleanup;
     return cleanup;

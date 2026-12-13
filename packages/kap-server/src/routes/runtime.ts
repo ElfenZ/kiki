@@ -88,7 +88,7 @@ export async function readMainRuntimeBinding(core: Scope, sessionId: string): Pr
   const sessionContext = observer.live?.accessor.get(ISessionContext);
   const workspaceId = sessionContext?.workspaceId ?? observer.summary!.workspaceId;
   const metadata = observer.live?.accessor.get(ISessionMetadata).snapshot() ?? observer.metadata;
-  const facts = await readPersistedAgentRuntimeFacts(core, workspaceId, sessionId, 'main', metadata?.agents?.main, undefined, { includeControls: true, sessionScope: sessionContext?.scope() });
+  const facts = await readPersistedAgentRuntimeFacts(core, workspaceId, sessionId, 'main', metadata?.agents?.['main'], undefined, { includeControls: true, sessionScope: sessionContext?.scope() });
   if (facts.controls?.runtimeBinding !== undefined) return facts.controls.runtimeBinding;
   return { workspaceId, runtimeId: 'local' };
 }

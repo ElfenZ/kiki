@@ -201,7 +201,7 @@ describe('server-v2 /api/sessions/{sid}/tasks', () => {
         start: () => { throw new Error('queued tasks use launch'); },
         toInfo: (base) => ({ ...base, kind: 'process', command: 'echo fixture', queuedAt, exitCode: null }),
         releaseAdmission: admission.release,
-      }, { taskId, queuedAt, skipSteerBeforeStart: false, terminalNotificationSuppressed: true }, async (sink, control) => {
+      }, { taskId, queuedAt, skipSteerBeforeStart: false, steerDetachable: false, terminalNotificationSuppressed: true }, async (sink, control) => {
         launched.resolve({ sink, control });
         await new Promise<void>((resolve) => sink.signal.addEventListener('abort', () => resolve(), { once: true }));
         admission.release();
