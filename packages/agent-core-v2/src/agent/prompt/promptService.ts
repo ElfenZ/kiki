@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { castDraft } from 'immer';
 
 import { IInstantiationService, ref, type LiveRef } from '#/_base/di/instantiation';
+import { Emitter } from '#/_base/event';
 import { prepareAgentReferences } from '#/agent/prompt/agentReferences';
 import { findAgentRefs, resolveModelSwitchPolicy } from '@kiki/protocol';
 import { IConfigService } from '#/app/config/config';
@@ -860,6 +861,8 @@ export const promptLaunchingKey = defineState<boolean>('prompt.launching', () =>
 
 export class AgentPromptService implements IAgentPromptService {
   declare readonly _serviceBrand: undefined;
+  private readonly workChanged = new Emitter<void>();
+  readonly onDidChangeWork = this.workChanged.event;
   private active: (Record & { turn: Turn }) | undefined;
   private readonly pending: Record[] = [];
   private readonly immediatePromptIds = new Set<string>();
@@ -966,6 +969,7 @@ export class AgentPromptService implements IAgentPromptService {
       this.scheduleNext();
     });
     instantiation.onWillDispose(() => {
+      this.workChanged.dispose();
       void taskSettlementSubscription.dispose();
       void taskRestorationSubscription.dispose();
     });
@@ -1325,6 +1329,7 @@ export class AgentPromptService implements IAgentPromptService {
     const entry = this.requireModelSwitch(operationId);
     const flight = this.switchFlight ?? { operationId, controller: new AbortController(), receipt: { ...entry.receipt, state: 'preparing' as const } };
     this.switchFlight = flight;
+    this.workChanged.fire();
     this.immediateModelSwitchIds.delete(operationId);
     const summarizing = boundary === undefined ? deferred<ModelSwitchReceipt>() : undefined;
     const promise = (async () => {
@@ -1366,7 +1371,10 @@ export class AgentPromptService implements IAgentPromptService {
       flight.receipt = receipt;
       await this.dispatcher.dispatch(new ModelSwitchQueueStatus({ operationId, receipt }));
       await this.wire.flush();
-      if (receipt.state !== 'preparing' && this.switchFlight === flight) this.switchFlight = undefined;
+      if (receipt.state !== 'preparing' && this.switchFlight === flight) {
+        this.switchFlight = undefined;
+        this.workChanged.fire();
+      }
       return receipt;
     })().catch((error: unknown) => {
       flight.receipt = { ...flight.receipt, state: 'preparing', error: { code: isError2(error) ? error.code : ErrorCodes.STORAGE_IO_FAILED,

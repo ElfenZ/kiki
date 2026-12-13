@@ -182,6 +182,7 @@ export class SessionActivityView extends Disposable implements ISessionActivityV
     if (loop?.onDidChangePersistence !== undefined) subscriptions.add(loop.onDidChangePersistence(invalidate));
     if (loop?.onDidChangeWork !== undefined) subscriptions.add(loop.onDidChangeWork(invalidate));
     if (tasks?.onDidChangeWork !== undefined) subscriptions.add(tasks.onDidChangeWork(invalidate));
+    if (prompts?.onDidChangeWork !== undefined) subscriptions.add(prompts.onDidChangeWork(invalidate));
     if (state?.onDidChange !== undefined) {
       subscriptions.add(state.onDidChange(goalKey)(invalidate));
       subscriptions.add(state.onDidChange(promptLaunchingKey)(invalidate));

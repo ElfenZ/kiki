@@ -6,6 +6,8 @@ import { join } from 'node:path';
 
 import {
   AGENT_WIRE_RECORD_KEY,
+  ConfigTarget,
+  IConfigService,
   IAgentContextMemoryService,
   IAgentExecutionService,
   IAgentGoalService,
@@ -46,8 +48,10 @@ import {
   type ScopeSeed,
   type WireRecord,
 } from '@kiki/agent-core-v2';
+import { APITimeoutError } from '@kiki/agent-core-v2/kosong/contract/errors';
 import type { Model } from '@kiki/agent-core-v2/kosong/model/catalog';
 import { externalExecutorKey } from '@kiki/agent-core-v2/agent/execution/externalExecutorOps';
+import type { ModelRequestInput } from '@kiki/agent-core-v2/kosong/model/modelRequester';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createKlient } from '@kiki/klient/http';
 import { WebSocket } from 'ws';
@@ -114,7 +118,8 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
   let seeds: ScopeSeed | undefined;
   let modelRequestCount = 0;
   let lastModelInput: readonly ContextMessage[] = [];
-  let modelRequestMode: 'complete' | 'pending' | 'fail' = 'complete';
+  let modelRequestMode: 'complete' | 'pending' | 'fail' | 'timeout' = 'complete';
+  let onModelRequest: ((model: Model, input: ModelRequestInput) => void) | undefined;
   let modelRequestStarted: (() => void) | undefined;
   let modelRequestGate: Promise<void> | undefined;
 
@@ -122,6 +127,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     modelRequestCount = 0;
     lastModelInput = [];
     modelRequestMode = 'complete';
+    onModelRequest = undefined;
     modelRequestStarted = undefined;
     modelRequestGate = undefined;
     home = await mkdtemp(join(tmpdir(), 'kimi-server-v2-messages-'));
@@ -147,14 +153,19 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       imagePolicy: { acceptedTypes: new Set(['image/png']), convertUnsupported: 'off' },
       authProvider: { getAuth: async () => ({ apiKey: 'fixture' }) },
     } as Model;
+    const imageModels = new Map(['fixture-image-a', 'fixture-image-b'].map((id) => [id, {
+      ...fixtureModel, id, name: id, capabilities: { ...fixtureModel.capabilities, image_in: true },
+    }] as const));
+    const getModel = (id: string): Model => imageModels.get(id) ?? fixtureModel;
     const modelCatalog: IModelCatalog = {
       _serviceBrand: undefined,
-      get: () => fixtureModel,
-      getRequester: () => ({
-        model: fixtureModel,
+      get: getModel,
+      getRequester: (id) => ({
+        model: getModel(id),
         request: async function* (input, signal) {
           modelRequestCount += 1;
           lastModelInput = input.messages;
+          onModelRequest?.(getModel(id), input);
           if (modelRequestGate !== undefined) {
             const gate = modelRequestGate;
             modelRequestGate = undefined;
@@ -162,6 +173,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
             await gate;
           }
           if (modelRequestMode === 'fail') throw new Error('fixture failure before assistant output');
+          if (modelRequestMode === 'timeout') throw new APITimeoutError('fixture provider timed out before assistant output');
           if (modelRequestMode === 'pending') {
             modelRequestStarted?.();
             yield { type: 'part' as const, part: { type: 'text' as const, text: 'partial answer' } };
@@ -1385,6 +1397,59 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     await waitForTerminal(main);
     const rewoundAnchors = main.accessor.get(IAgentContextMemoryService).get().filter(isUndoAnchor);
     expect(rewoundAnchors.map((message) => message.id)).toEqual([submitted.data.user_message_id]);
+  });
+
+  it('retries a first-turn image timeout on the switched model with the same input', async () => {
+    await server!.core.accessor.get(IConfigService).set('retry', { maxAttempts: 1 }, ConfigTarget.Memory);
+    const id = await createSession();
+    const session = getLiveSessionById(server!.core.accessor, id)!;
+    const main = await ensureMainAgent(session);
+    await main.accessor.get(IAgentProfileService).bind({ profile: 'agent', model: 'fixture-image-a' });
+    const activity = session.accessor.get(ISessionActivityView);
+    const requests: { model: string; input: ModelRequestInput }[] = [];
+    onModelRequest = (model, input) => requests.push({ model: model.id, input });
+    modelRequestMode = 'timeout';
+    const image = solidPng(8, 8);
+    const uploaded = await uploadFixtureFile(image, 'retry.png', 'image/png');
+    const submitted = await postJson<PromptWire>(`/api/sessions/${id}/prompts`, {
+      content: [{ type: 'text', text: 'Explain the image' }, { type: 'image', source: { kind: 'file', file_id: uploaded.id } }],
+    });
+    expect(submitted.code, JSON.stringify(submitted)).toBe(0);
+    await waitForTerminal(main);
+    const failedWire = await readMainWireRecords(main);
+    expect(failedWire).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'turn.ended', reason: 'failed', error: expect.objectContaining({ message: expect.stringContaining('fixture provider timed out') }) }),
+      expect.objectContaining({ type: 'prompt.outcome_committed', terminal: expect.objectContaining({ state: 'failed' }) }),
+    ]));
+    await deleteFixtureFile(uploaded.id);
+    expect(activity.state()).toMatchObject({ busy: false, lastTurnReason: 'failed' });
+
+    const changed = await postJson(`/api/sessions/${id}/agents/main/model-switches`, {
+      operationId: 'switch-after-image-timeout', model: 'fixture-image-b', mode: 'direct',
+    });
+    expect(changed).toMatchObject({ code: 0, data: { state: 'completed', binding: { model: 'fixture-image-b' } } });
+    expect(await readMainWireRecords(main)).toContainEqual(expect.objectContaining({
+      type: 'prompt.model_switch_status', receipt: expect.objectContaining({ state: 'completed' }),
+    }));
+
+    modelRequestMode = 'complete';
+    const regenerated = await postJson<PromptWire>(`/api/sessions/${id}/messages/${submitted.data.user_message_id}:regenerate`, {
+      expected_cursor: await stableCursor(id), stop_active_work: true,
+    });
+    expect(regenerated.code, JSON.stringify(regenerated)).toBe(0);
+    expect(regenerated.data.prompt_id).not.toBe(submitted.data.prompt_id);
+    expect(regenerated.data.user_message_id).toBe(submitted.data.user_message_id);
+    await waitForTerminal(main);
+    expect(activity.state()).toMatchObject({ busy: false, lastTurnReason: 'completed' });
+    expect(requests.map(({ model }) => model)).toEqual(['fixture-image-a', 'fixture-image-b']);
+    const userContent = ({ input }: { input: ModelRequestInput }) => input.messages.find(({ role, content }) =>
+      role === 'user' && content.some((part) => part.type === 'text' && part.text === 'Explain the image'))?.content;
+    const originalInput = userContent(requests[0]!);
+    expect(originalInput).toEqual(expect.arrayContaining([
+      { type: 'text', text: 'Explain the image' },
+      expect.objectContaining({ type: 'image_url', imageUrl: expect.objectContaining({ url: `data:image/png;base64,${image.toString('base64')}` }) }),
+    ]));
+    expect(userContent(requests[1]!)).toEqual(originalInput);
   });
 
   it('rejects unsupported message roles with MESSAGE_ACTION_UNAVAILABLE', async () => {
