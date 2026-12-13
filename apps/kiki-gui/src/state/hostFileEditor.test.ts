@@ -6,6 +6,9 @@
  * probe parking diverged files on the conflict flag until the user resolves it.
  */
 
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HostFileEditorController, type HostFileReadResult } from './hostFileEditor';
@@ -97,7 +100,7 @@ describe('HostFileEditorController', () => {
 
   it('rejects beginEdit() for lossless: false, truncated read, unknown type, and local: false', async () => {
     const nonUtf8 = makeController({
-      readFile: async () => ({ text: '\ufffd\ufffd', truncated: false, lossless: false }),
+      readFile: async () => ({ text: '\uFFFD\uFFFD', truncated: false, lossless: false }),
     });
     await nonUtf8.controller.load();
     expect(nonUtf8.controller.editable).toBe(false);
@@ -343,6 +346,44 @@ describe('HostFileEditorController', () => {
     expect(snap.dirty).toBe(false);
     expect(snap.generation).toBe(generation + 1);
     controller.dispose();
+  });
+
+  it('reloads a clean Markdown file from disk but preserves draft edits until conflict reload is chosen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kiki-markdown-reload-'));
+    const path = join(dir, 'notes.md');
+    const controller = new HostFileEditorController({
+      path,
+      local: true,
+      readFile: (file) => readFile(file, 'utf8'),
+      writeFile: (file, text) => writeFile(file, text),
+    });
+    try {
+      await writeFile(path, '# Notes\n\nFirst version');
+      await controller.load();
+      const updated = '# Notes\n\nSecond version';
+      await writeFile(path, updated);
+      await controller.reload();
+      expect(controller.getState().draft).toBe(updated);
+      const generation = controller.getState().generation;
+
+      expect(controller.beginEdit()).toBe(true);
+      const draft = '# Notes\n\nUnsaved edits';
+      controller.setDraft(draft);
+      await controller.reload();
+      expect(controller.getState()).toMatchObject({ draft, dirty: true, conflict: false, generation });
+
+      const external = '# Notes\n\nThird version';
+      await writeFile(path, external);
+      await controller.reload();
+      expect(controller.getState()).toMatchObject({ savedText: updated, draft, dirty: true, conflict: true, generation });
+      expect(await readFile(path, 'utf8')).toBe(external);
+
+      await controller.resolveConflict('reload');
+      expect(controller.getState()).toMatchObject({ draft: external, dirty: false, conflict: false, generation: generation + 1 });
+    } finally {
+      controller.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('reload() re-reads from disk and updates etag and generation', async () => {

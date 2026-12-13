@@ -77,6 +77,7 @@ export interface HttpRestJsonOptions extends HttpRestRequestOptions {
   readonly rawBody?: unknown;
   readonly query?: Record<string, string | readonly string[] | number | boolean | undefined>;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly cache?: RequestCache;
   readonly okCodes?: readonly number[];
   readonly allowMissingRoute?: boolean;
   readonly expectBinary?: boolean;
@@ -897,7 +898,7 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
       closeHtmlPreview: async (previewId: string, options?: HttpRestRequestOptions) => { await transport.json<null>(`/fs:html-preview/${encodeURIComponent(previewId)}`, { ...options, method: 'DELETE' }); },
       readHostFile: (path: string, options?: HttpRestRequestOptions) => transport.raw(
         '/fs:content',
-        { method: 'GET', query: { path }, signal: options?.signal, timeoutMs: options?.timeoutMs },
+        { method: 'GET', query: { path }, cache: 'no-store', signal: options?.signal, timeoutMs: options?.timeoutMs },
         (response) => response.text(),
       ),
       previewHostFile: (path: string, maxBytes: number, options?: HttpRestPreviewHostFileOptions) => transport.raw(
@@ -905,6 +906,8 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
         {
           method: 'GET',
           query: { path },
+          // The preview and editor baseline must reflect disk bytes, not Chromium's HTTP cache.
+          cache: 'no-store',
           headers: previewHostFileHeaders(maxBytes, options?.ifNoneMatch),
           signal: options?.signal,
           timeoutMs: options?.timeoutMs,

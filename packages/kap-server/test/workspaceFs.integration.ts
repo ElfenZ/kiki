@@ -233,6 +233,36 @@ describe('server-v2 /api workspaceFs surfaces', () => {
   });
 
   describe('fs:content & media previews', () => {
+    it('reads updated Markdown without browser caching and still supports explicit ETag probes', async () => {
+      const path = join(await nextDir('markdown-refresh'), 'notes.md');
+      const refreshClient = createKlient({
+        endpoint: base,
+        token: server.localOwnerToken,
+        fetch: async (url, init) => {
+          const request = new Request(url, init);
+          expect(request.cache).toBe('no-store');
+          return fetch(request);
+        },
+      });
+      try {
+        const filesystem = refreshClient.rest!.filesystem;
+        await writeFile(path, '# Notes\n\n| A | B |\n|---|---|\n| old | old |\n');
+        const first = await filesystem.previewHostFile(path, 512_001);
+        expect(first.text).toContain('| old | old |');
+        expect(first.etag).toEqual(expect.any(String));
+        const updated = '# Notes\n\n| A | B |\n|---|---|\n| updated | updated |\n';
+        await writeFile(path, updated);
+        const refreshed = await filesystem.previewHostFile(path, 512_001);
+        expect(refreshed).toMatchObject({ text: updated, truncated: false });
+        expect(refreshed.etag).not.toBe(first.etag);
+        expect(await filesystem.readHostFile(path)).toBe(updated);
+        const probe = await filesystem.previewHostFile(path, 512_001, { ifNoneMatch: refreshed.etag });
+        expect(probe.notModified).toBe(true);
+      } finally {
+        await refreshClient.close();
+      }
+    });
+
     it('serves text, UTF-8 logs, binary octet-stream, range 206, and media mimes accurately', async () => {
       const dir = await nextDir('content');
       const md = join(dir, 'hello.md');

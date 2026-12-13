@@ -463,6 +463,7 @@ export class HttpChannel implements KlientChannel {
       const input = path === '/api/klient/call' ? url.toString() : url;
       const sendOnce = () => this.fetchImpl(input, {
         method,
+        cache: options.cache,
         body: body as never,
         headers: Object.fromEntries(headers),
         signal: controller.signal,
