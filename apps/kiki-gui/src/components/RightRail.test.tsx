@@ -305,7 +305,7 @@ describe('RightRail Run | Config tabs and decluttered layout', () => {
     }];
     const rail = await renderRail();
     const tabKey = 'plugin:kiki-filetree:filetree-inspector';
-    const keys = Array.from(rail.querySelectorAll<HTMLElement>('[data-rail-pinned] [data-rail-tab]')).map((tab) => tab.dataset.railTab);
+    const keys = Array.from(rail.querySelectorAll<HTMLElement>('[data-rail-pinned] [data-rail-tab]')).map((tab) => tab.dataset['railTab']);
     expect(keys).toEqual(['run', 'config', tabKey]);
     expect(rail.querySelector('[data-rail-plugin-panel]')).toBeNull();
 
