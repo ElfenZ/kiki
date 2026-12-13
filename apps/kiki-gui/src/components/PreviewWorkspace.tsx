@@ -828,8 +828,8 @@ function HostFileResourceTabView({
   const preview = useMediaPreview();
   const openRecoveredFile = (candidate: string) => {
     if (preview === null) return;
-    preview.openFile({ ...navigation, path: candidate }, undefined, officeSource?.runtimeId);
     onCloseTab?.();
+    preview.openFile({ ...navigation, path: candidate }, undefined, officeSource?.runtimeId);
   };
   const openRecoveredRef = useRef(openRecoveredFile);
   openRecoveredRef.current = openRecoveredFile;

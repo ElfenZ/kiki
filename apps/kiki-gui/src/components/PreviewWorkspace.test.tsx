@@ -4086,7 +4086,7 @@ describe('PreviewWorkspace plugin panel tabs & session bridge', () => {
       expect(hiddenWorkspace.querySelector('iframe[data-plugin-panel="kiki-phone:preview"]')).toBe(initialIframe);
       expect(liveStream.close).not.toHaveBeenCalled();
       expect(post).toHaveBeenCalledWith(
-        { channel: 'kiki.panel.v1', kind: 'init', sessionId: 'sess-b', visible: false },
+        { channel: 'kiki.panel.v1', kind: 'init', sessionId: 'sess-b', workspaceId: null, capabilities: ['plugin.openFile'], visible: false },
         '*',
       );
       expect(post).toHaveBeenCalledWith(
@@ -4778,7 +4778,7 @@ describe('WorkspacePanelsControl direct 1-click inline buttons', () => {
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
             <I18nProvider>
-              <MediaPreviewProvider cwd="/work">
+              <MediaPreviewProvider cwd="/work" sessionId="sess-panels">
                 <PreviewToggleButton sessionId="sess-panels" railTabsShown={railTabsShown} />
                 <OpenButton path="/work/src/server.ts" />
               </MediaPreviewProvider>
