@@ -685,6 +685,12 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
 
     catalog: {
       list: (options) => transport.json('/catalog/providers', { signal: options?.signal, timeoutMs: options?.timeoutMs }),
+      modelSpecs: (options) => transport.json('/catalog/model-specs', {
+        signal: options?.signal, timeoutMs: options?.timeoutMs,
+      }),
+      refreshModelSpecs: (force, options) => transport.json('/catalog/model-specs', {
+        method: 'POST', body: { force }, signal: options?.signal, timeoutMs: options?.timeoutMs,
+      }),
       provider: (providerId: string) => transport.json<GetCatalogProviderResponse>(
         `/catalog/providers/${encodeURIComponent(providerId)}`,
       ),

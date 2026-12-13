@@ -8,6 +8,7 @@ import {
   IProviderDiscoveryService,
   IProviderHealthService,
   IModelsDevImportService,
+  IModelSpecsCatalog,
   isError2,
   ModelsDevImportErrors,
   type ProviderEntity,
@@ -32,6 +33,8 @@ import {
   importCatalogProviderResponseSchema,
   importCustomRegistryResponseSchema,
   listCatalogProvidersResponseSchema,
+  modelSpecsResponseSchema,
+  refreshModelSpecsRequestSchema,
   listDiscoveredModelsResponseSchema,
   listProviderHealthResponseSchema,
   providerConnectionTestResultSchema,
@@ -642,6 +645,39 @@ export function registerModelCatalogRoutes(app: RouteHost, core: Scope): void {
     },
   );
   mountRoute(app, deleteProviderRoute);
+
+  const listModelSpecsRoute = defineRoute(
+    {
+      method: 'GET',
+      path: '/catalog/model-specs',
+      success: { data: modelSpecsResponseSchema },
+      description: 'Read local public model specifications without fetching upstream.',
+      tags: ['providers'],
+      operationId: 'listModelSpecs',
+    },
+    async (req, reply) => {
+      const data = await core.accessor.get(IModelSpecsCatalog).read();
+      reply.header('Cache-Control', 'no-store').send(okEnvelope(data, req.id));
+    },
+  );
+  mountRoute(app, listModelSpecsRoute);
+
+  const refreshModelSpecsRoute = defineRoute(
+    {
+      method: 'POST',
+      path: '/catalog/model-specs',
+      body: refreshModelSpecsRequestSchema,
+      success: { data: modelSpecsResponseSchema },
+      description: 'Refresh the local public model specifications when due, or force a manual retry.',
+      tags: ['providers'],
+      operationId: 'refreshModelSpecs',
+    },
+    async (req, reply) => {
+      const data = await core.accessor.get(IModelSpecsCatalog).refresh(req.body.force);
+      reply.send(okEnvelope(data, req.id));
+    },
+  );
+  mountRoute(app, refreshModelSpecsRoute);
 
   const listCatalogProvidersRoute = defineRoute(
     {

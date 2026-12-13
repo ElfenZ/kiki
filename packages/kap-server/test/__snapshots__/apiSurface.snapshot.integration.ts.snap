@@ -258,6 +258,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/catalog/model-specs",
+    ],
+    [
+      "GET",
       "/api/catalog/providers",
     ],
     [
@@ -1347,6 +1351,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "POST",
       "/api/capabilities/{tail}",
+    ],
+    [
+      "POST",
+      "/api/catalog/model-specs",
     ],
     [
       "POST",

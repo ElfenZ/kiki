@@ -866,6 +866,7 @@ export const commonZh = {
   'val.modelContextSize': '模型 {model} 需要正整数的上下文大小。',
   'val.modelDuplicate': '模型重复：{model}。',
   'val.modelIdEmpty': '模型 ID 不能为空。',
+  'val.modelInputSize': '模型 {model} 的最大输入 token 数必须为正整数。',
   'val.modelRequestIdentity': '模型 {model} 的请求身份覆盖无效或为空。',
   'val.modelUnnamed': '（未命名）',
   'val.modelsEmpty': '请至少添加一个模型。',

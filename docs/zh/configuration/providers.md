@@ -188,11 +188,11 @@ Kimi Code 账号登录会单独维护托管模型目录。刷新此目录时，�
 
 建议只保存在服务器内存中，服务器重启后消失。修改或删除提供商连接会丢弃该连接的缓存建议。获取失败会显示错误并保留上次成功的建议；成功返回空列表则清空建议。该提供商已配置的模型不会重复出现，即使本地别名与上游模型 ID 不同。
 
-在 GUI 的 [**设置 → 模型与智能体 → 模型 → 连接**](../guides/settings.md#连接)中，**用 API 密钥连接**提供五个协议入口：`openai`、`openai_responses`、`anthropic`、`google-genai`、`vertexai`；也可以按服务名称搜索。搜索 DeepSeek、GLM、Kimi、Ollama、LM Studio 或 OpenRouter，选中结果后会自动填入协议和 base URL。没有匹配结果时，选协议后手填 base URL；之后按需填写密钥，在连接表单里用**添加模型**，再点**保存提供商**。
+在 GUI 的 [**设置 → 模型与智能体 → 模型 → 连接**](../guides/settings.md#连接)中，**用 API 密钥连接**提供五个协议入口：`openai`、`openai_responses`、`anthropic`、`google-genai`、`vertexai`；也可以按服务名称搜索。搜索 DeepSeek、GLM、Kimi、Ollama、LM Studio 或 OpenRouter，选中结果后会自动填入协议和 base URL。没有匹配结果时，选协议后手填 base URL；之后按需填写密钥，在同一个弹窗里选好模型再保存连接。
 
 Ollama 和 LM Studio 与其他 OpenAI 兼容服务共用 API 密钥路径，本地服务可能无需密钥。五个快捷入口是 OpenAI、Anthropic、Google Gemini、DeepSeek 和 Moonshot（Kimi）——Kimi 快捷入口配置的就是下文的 `kimi` 供应商。
 
-[**连接**](../guides/settings.md#连接)集中展示已配置的连接及其**模型**列表。可按连接名称或模型的 ID、名称搜索；展开连接后查看上下文长度与能力，再点击模型行，在侧面板打开完整编辑器。模型行上的星标设置新会话使用的全局默认模型；标签上方的**新会话使用**也有同样作用。**移除模型**在编辑器底部，点击后需要确认。提供商还保留自身的默认模型，模型也保留实际发送给上游的 ID。手动填写的 Kimi API 密钥和其他 API 密钥连接一样只获取建议；账号登录则配置其托管模型。
+[**连接**](../guides/settings.md#连接)集中展示已配置的连接及其模型数。可按连接名称或模型的 ID、名称搜索；开启的连接排在前面，行尾的管理入口打开该连接的弹窗，在右侧已选模型里点一个就地看上下文长度、能力和各个参数。模型的星标设该提供商自己的默认模型；新会话使用的全局默认模型由标签上方的**新会话使用**设置。**移除模型**在模型详情底部，点击后需要确认。提供商和模型各自保留它的默认模型与实际发送给上游的 ID。手动填写的 Kimi API 密钥和其他 API 密钥连接一样只获取建议；账号登录则配置其托管模型。
 
 ::: warning
 通过 `/login` 登录的 Kimi Code OAuth 托管账号不会在 `/provider` 里显示，请用 `/login` 和 `/logout` 管理。

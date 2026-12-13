@@ -647,6 +647,8 @@ export interface HttpRestFacade {
 
   readonly catalog: {
     list(options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ListCatalogProvidersResponse>;
+    modelSpecs(options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ModelSpecsResponse>;
+    refreshModelSpecs(force: boolean, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ModelSpecsResponse>;
     provider(providerId: string): Promise<GetCatalogProviderResponse>;
     importProvider(input: { catalog_id: string; id?: string; api_key?: string; base_url?: string }, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ImportCatalogProviderResponse>;
     importRegistry(input: { url: string; api_key?: string }, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ImportCustomRegistryResponse>;

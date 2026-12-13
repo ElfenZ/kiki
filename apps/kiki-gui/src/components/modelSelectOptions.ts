@@ -6,6 +6,7 @@ import type { I18nKey } from '@kiki/session-core/i18n';
 import { formatTokens } from '@kiki/session-core/util';
 
 import { fallbackOnEmbedForbidden, shouldRetryInEmbed, useEmbedMode } from '../embed/embedContext';
+import { compareProviderOrder } from '../lib/providerOrder';
 import { useConnection } from '../state/connection';
 import { vendorLabelFor } from './providerPresets';
 import type { SearchableSelectOption, SearchableSelectOptionBadge } from './SearchableSelect';
@@ -60,6 +61,28 @@ export function modelTooltip(item: ModelCatalogItem): string {
 }
 
 const identityGroupLabel = (providerId: string): string => providerId;
+
+export function groupPickerModels(
+  models: readonly ModelCatalogItem[],
+  groupLabel: (providerId: string) => string,
+  disabledProviders: ReadonlySet<string>,
+) {
+  const groups = new Map<string, { id: string; name: string; enabled: boolean; models: ModelCatalogItem[] }>();
+  for (const model of models) {
+    const id = model.provider_id;
+    const group = groups.get(id);
+    if (group === undefined) {
+      groups.set(id, { id, name: groupLabel(id), enabled: !disabledProviders.has(id), models: [model] });
+    } else {
+      group.models.push(model);
+    }
+  }
+  return [...groups.values()].toSorted(compareProviderOrder).map((group) => ({
+    ...group,
+    models: group.models.map((model) => ({ model, id: model.id, name: model.display_name ?? model.id, enabled: model.enabled !== false }))
+      .toSorted(compareProviderOrder).map(({ model }) => model),
+  }));
+}
 
 interface CachedCatalogOptionsEntry {
   readonly t: Translate;
@@ -167,7 +190,9 @@ export function buildCatalogModelOptions(
     return [...hit.options];
   }
 
-  const built = models.flatMap((item): SearchableSelectOption[] => {
+  const ordered = disabledProviders === undefined ? models
+    : groupPickerModels(models, groupLabel, disabledProviders).flatMap((group) => group.models);
+  const built = ordered.flatMap((item): SearchableSelectOption[] => {
     const hidden = disabledProviders !== undefined && !isModelPickerEnabled(item, disabledProviders);
     if ((hidden || availabilityUnknown) && item.id !== currentId) return [];
     const label = item.display_name ?? item.id;
@@ -177,6 +202,7 @@ export function buildCatalogModelOptions(
       label,
       hint: modelIdHint(item, label),
       group: hidden || availabilityUnknown ? undefined : groupLabel(item.provider_id),
+      groupId: hidden || availabilityUnknown ? undefined : item.provider_id,
       badges: [
         ...(item.id === currentId ? [{ label: t('composer.modelCurrentBadge'), accent: true }] : []),
         ...(hidden ? [{ label: t('composer.modelDisabled'), tone: 'caution' as const }] : []),
@@ -186,6 +212,10 @@ export function buildCatalogModelOptions(
       title: modelTooltip(item),
     }];
   });
+
+  // Keep the diagnostic current row outside the sorted provider groups.
+  const inactiveIndex = built.findIndex((option) => option.disabled);
+  if (inactiveIndex > 0) built.unshift(built.splice(inactiveIndex, 1)[0]!);
 
   if (models.length > 0) {
     const nextBucket = bucket === undefined ? [] : bucket.slice(-3);
@@ -201,9 +231,9 @@ let cachedGroupLabelSource: {
   fn: (providerId: string) => string;
 } | null = null;
 
-function resolveProviderGroupLabel(
+export function resolveProviderGroupLabel(
   providers: readonly ProviderCatalogItem[] | undefined,
-  methods: readonly OAuthMethodStatus[] | undefined,
+  methods?: readonly OAuthMethodStatus[],
 ): (providerId: string) => string {
   if (
     cachedGroupLabelSource !== null
@@ -214,23 +244,18 @@ function resolveProviderGroupLabel(
   }
   const labels = new Map<string, string>();
   for (const method of methods ?? []) labels.set(method.provider, method.label);
-  const vendor = new Map<string, string>();
   for (const provider of providers ?? []) {
-    const label = vendorLabelFor(provider.base_url);
-    if (label !== undefined && !labels.has(provider.id)) vendor.set(provider.id, label);
+    const label = provider.label ?? labels.get(provider.id) ?? vendorLabelFor(provider.base_url);
+    if (label !== undefined) labels.set(provider.id, label);
   }
-  const counts = new Map<string, number>();
-  for (const label of vendor.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
-  for (const [id, label] of vendor) if (counts.get(label) === 1) labels.set(id, label);
   const fn = (providerId: string) => labels.get(providerId) ?? providerId;
   cachedGroupLabelSource = { providers, methods, fn };
   return fn;
 }
 
 /**
- * Provider id → display label for model group headers: an account sign-in
- * label, else the vendor its base URL points at, else the id. A vendor label
- * two providers would share falls back to the ids so groups stay distinct.
+ * Provider id → display label, with the same precedence as provider management:
+ * catalog label, account sign-in label, vendor, then the provider id.
  */
 export function useModelPickerProviders() {
   const { client } = useConnection();

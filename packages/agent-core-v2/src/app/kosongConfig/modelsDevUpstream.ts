@@ -19,6 +19,7 @@ import type { ModelsDevModelItem, ModelsDevProviderItem } from './modelsDevImpor
 
 export const MODELS_DEV_URL = 'https://models.dev/api.json';
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_CATALOG_BYTES = 16 * 1024 * 1024;
 export const UPSTREAM_FETCH_TIMEOUT_MS = 10_000;
 
 export function loadBuiltInModelsDevCatalog(text?: string): ModelsDevCatalog | undefined {
@@ -44,6 +45,9 @@ export interface ModelsDevUpstreamOptions {
 export interface IModelsDevUpstreamService {
   readonly _serviceBrand: undefined;
   upstreamFetch(): typeof fetch;
+  now(): number;
+  builtInCatalog(memoize?: boolean): ModelsDevCatalog | undefined;
+  downloadCatalog(userAgent: string): Promise<ModelsDevCatalog>;
   getCatalog(
     userAgent: string | (() => Promise<string>),
     options?: { preferLocal?: boolean },
@@ -66,6 +70,7 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
   declare readonly _serviceBrand: undefined;
   private cache: ModelsDevCacheEntry | undefined;
   private inFlight: Promise<ModelsDevCatalog> | undefined;
+  private download: Promise<ModelsDevCatalog> | undefined;
   private retryAt = 0;
   private builtInMemo: ModelsDevCatalog | undefined | null;
   private readonly explicitFetch: typeof fetch | undefined;
@@ -85,6 +90,7 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
   reset(): void {
     this.cache = undefined;
     this.inFlight = undefined;
+    this.download = undefined;
     this.retryAt = 0;
     if (!this.explicitBuiltIn) this.builtInMemo = null;
   }
@@ -93,18 +99,68 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
     return this.explicitFetch ?? testOverrides?.fetchImpl ?? fetch;
   }
 
-  private now(): number {
+  now(): number {
     return (this.explicitNow ?? testOverrides?.now ?? Date.now)();
   }
 
-  private builtInCatalog(): ModelsDevCatalog | undefined {
+  builtInCatalog(memoize = true): ModelsDevCatalog | undefined {
     if (!this.explicitBuiltIn && testOverrides?.builtInCatalog !== undefined) {
       return testOverrides.builtInCatalog;
     }
-    if (this.builtInMemo === null) {
-      this.builtInMemo = loadBuiltInModelsDevCatalog(BUILT_IN_MODELS_DEV_JSON);
+    if (this.builtInMemo !== null) return this.builtInMemo;
+    const catalog = loadBuiltInModelsDevCatalog(BUILT_IN_MODELS_DEV_JSON);
+    if (memoize) this.builtInMemo = catalog;
+    return catalog;
+  }
+
+  downloadCatalog(userAgent: string): Promise<ModelsDevCatalog> {
+    if (this.download !== undefined) return this.download;
+    const flight = this.fetchCatalog(userAgent).finally(() => {
+      if (this.download === flight) this.download = undefined;
+    });
+    this.download = flight;
+    return flight;
+  }
+
+  private async fetchCatalog(userAgent: string): Promise<ModelsDevCatalog> {
+    const res = await this.upstreamFetch()(MODELS_DEV_URL, {
+      headers: { Accept: 'application/json', 'User-Agent': userAgent },
+      signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+      redirect: 'error',
+    });
+    if (!res.ok) {
+      void res.body?.cancel().catch(() => undefined);
+      throw new Error2(CoreErrors.codes.INTERNAL, `HTTP ${res.status}`, {
+        details: { status: res.status },
+      });
     }
-    return this.builtInMemo;
+    const reader = res.body?.getReader();
+    if (reader === undefined) throw new Error('Empty models.dev response');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const chunks: string[] = [];
+    let bytes = 0;
+    let finished = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          finished = true;
+          break;
+        }
+        bytes += value.byteLength;
+        if (bytes > MAX_CATALOG_BYTES) throw new Error('models.dev response exceeds 16 MiB');
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+    } finally {
+      if (!finished) void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    const payload: unknown = JSON.parse(chunks.join(''));
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw new Error2(CoreErrors.codes.INTERNAL, 'unexpected catalog payload shape');
+    }
+    return payload as ModelsDevCatalog;
   }
 
   async getCatalog(
@@ -136,28 +192,16 @@ export class ModelsDevUpstreamClient implements IModelsDevUpstreamService {
 
   private async fetchAndCache(userAgent: string): Promise<ModelsDevCatalog> {
     try {
-      const res = await this.upstreamFetch()(MODELS_DEV_URL, {
-        headers: { Accept: 'application/json', 'User-Agent': userAgent },
-        signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
-      });
-      if (!res.ok) {
-        throw new Error2(CoreErrors.codes.INTERNAL, `HTTP ${res.status}`, {
-          details: { status: res.status },
-        });
-      }
-      const payload: unknown = await res.json();
-      if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
-        throw new Error2(CoreErrors.codes.INTERNAL, 'unexpected catalog payload shape');
-      }
-      this.cache = { catalog: payload as ModelsDevCatalog, fetchedAt: this.now() };
+      const catalog = await this.downloadCatalog(userAgent);
+      this.cache = { catalog, fetchedAt: this.now() };
       return this.cache.catalog;
-    } catch (err) {
+    } catch (error) {
       if (this.cache !== undefined) return this.cache.catalog;
       const builtIn = this.builtInCatalog();
       if (builtIn !== undefined) return builtIn;
       throw new Error2(
         ModelsDevImportErrors.codes.CATALOG_UNAVAILABLE,
-        `models.dev catalog unavailable: ${err instanceof Error ? err.message : String(err)}`,
+        `models.dev catalog unavailable: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }

@@ -247,6 +247,7 @@ function useModelRoles(): ReadonlyMap<string, readonly string[]> {
 
 /** The `?model=` query: the one model whose editor a link asks to open. */
 export const MODEL_QUERY_PARAM = 'model';
+export const ADVANCED_MODEL_QUERY_PARAM = 'model-advanced';
 
 /**
  * The stored models of one connection, inside its provider editor.
@@ -478,7 +479,7 @@ export function ProviderModelList({ providerId, models }: {
  * scrim, nothing modal: the rail switches models, Back or Close returns, and
  * an unsaved draft is guarded by the shared leave prompt.
  */
-export function ModelDetailSplit({ list, models, providers, ready, providerLabel, onChanged }: {
+export function ModelDetailSplit({ list, models, providers, ready, providerLabel, onChanged, queryParam = MODEL_QUERY_PARAM }: {
   list: React.ReactNode;
   models: readonly ModelCatalogItem[];
   providers: readonly ProviderCatalogItem[];
@@ -487,11 +488,12 @@ export function ModelDetailSplit({ list, models, providers, ready, providerLabel
   /** Rail heading per connection; defaults to its id. */
   providerLabel?: (providerId: string) => string;
   onChanged: () => Promise<void>;
+  queryParam?: string;
 }) {
   const { client } = useConnection();
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const detail = useDetailParam(MODEL_QUERY_PARAM);
+  const detail = useDetailParam(queryParam);
   const [busy, setBusy] = useState(false);
   const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), staleTime: 60_000 });
   const defaultModel = configQuery.data?.default_model;

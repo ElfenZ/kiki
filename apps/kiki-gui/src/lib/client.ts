@@ -65,6 +65,7 @@ import type {
   DeleteModelRoutingScriptResponse,
   DiscardSessionBranchRequest,
   DiscardSessionBranchResponse,
+  DiscoveredModel,
   ExecutorCheckResponse,
   ExecutorDiscoveryResponse,
   ExecutorDiscoveryStatus,
@@ -2279,6 +2280,14 @@ export class KikiClient {
     return this.run(() => this.rest.catalog.list());
   }
 
+  listModelSpecs(): Promise<import('@kiki/protocol').ModelSpecsResponse> {
+    return this.run(() => this.rest.catalog.modelSpecs());
+  }
+
+  refreshModelSpecs(force: boolean): Promise<import('@kiki/protocol').ModelSpecsResponse> {
+    return this.run(() => this.rest.catalog.refreshModelSpecs(force, { timeoutMs: 30_000 }));
+  }
+
   /** Import (or re-import, refreshing config and aliases) one directory entry as a configured provider. */
   importCatalogProvider(body: { catalog_id: string; id?: string; api_key?: string; base_url?: string }): Promise<import('@kiki/protocol').ImportCatalogProviderResponse> {
     return this.run(() => this.rest.catalog.importProvider(body, { timeoutMs: 90_000 }));
@@ -2296,6 +2305,22 @@ export class KikiClient {
   /** Server-side model probe, optionally with an unsaved API key for this request only. */
   refreshProvider(providerId: string, apiKey?: string): Promise<RefreshProviderModelsResponse> {
     return this.run(this.klient.global.kosong.refreshProviders({ providerId, apiKey }));
+  }
+
+  /** Discover provider-reported specs without saving the draft or filling missing specs. */
+  async discoverProviderDraft(probe: RemoteModelsProbe & {
+    readonly providerId?: string;
+    readonly clearApiKey?: boolean;
+  }): Promise<DiscoveredModel[]> {
+    const result = await this.run(this.rest.providers.probe({
+      type: probe.type,
+      base_url: probe.baseUrl,
+      api_key: probe.apiKey,
+      provider_id: probe.providerId,
+      clear_api_key: probe.clearApiKey,
+    }));
+    if (!result.ok) throw new Error(result.error.message);
+    return result.details ?? result.models.map((remote_id) => ({ remote_id }));
   }
 
   /**
@@ -2336,6 +2361,7 @@ export class KikiClient {
           ...template!,
           displayName: model.display_name ?? '',
           maxContextSize: model.max_context_size ?? template!.maxContextSize,
+          maxInputSize: model.max_input_size,
           maxOutputSize: model.max_output_size,
           defaultEffort: model.default_effort,
           capabilities: model.capabilities ?? [],

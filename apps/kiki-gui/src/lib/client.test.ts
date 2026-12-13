@@ -476,6 +476,23 @@ describe('KikiClient.probeProviderDraft', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('discovers exact optional specs and sends credential reuse controls only to the server', async () => {
+    const details = [{ remote_id: 'id-only' }, { remote_id: 'with-metadata', max_input_size: 32768, max_output_size: 4096 }];
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      expect(String(url)).toBe('http://127.0.0.1:8080/api/providers:probe');
+      expect(JSON.parse(init?.body as string)).toEqual({
+        type: 'anthropic', base_url: 'https://provider.test/v1', api_key: '', provider_id: 'gateway', clear_api_key: true,
+      });
+      return Response.json({ code: 0, msg: 'success', data: { ok: true, models: details.map((model) => model.remote_id), details } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const client = new KikiClient({ baseUrl: 'http://127.0.0.1:8080' });
+    await expect(client.discoverProviderDraft({
+      type: 'anthropic', baseUrl: 'https://provider.test/v1', apiKey: '', providerId: 'gateway', clearApiKey: true,
+    })).resolves.toEqual(details);
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it('keeps the provider template context size for ids the server returned without metadata', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code: 0, msg: 'success', data: {
       ok: true,

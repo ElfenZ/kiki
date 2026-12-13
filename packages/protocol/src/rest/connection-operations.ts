@@ -105,6 +105,7 @@ export const CONNECTION_OPERATIONS = {
   search: ['POST', '/search'], searchStatus: ['GET', '/search/status'],
   mcpRuntime: ['GET', '/mcp/runtime/servers'], executors: ['GET', '/executors'],
   catalogProviders: ['GET', '/catalog/providers'], catalogProvider: ['GET', '/catalog/providers/{providerId}'],
+  catalogModelSpecs: ['GET', '/catalog/model-specs'], refreshCatalogModelSpecs: ['POST', '/catalog/model-specs'],
   oauthUsage: ['GET', '/oauth/usage'], nbSearchCapabilities: ['GET', '/nb-search/capabilities'],
   requestIdentity: ['GET', '/request-identity'], notificationsSettings: ['GET', '/notifications/settings'],
   notificationsProviders: ['GET', '/notifications/providers'], notificationsDeliveries: ['GET', '/notifications/deliveries'],

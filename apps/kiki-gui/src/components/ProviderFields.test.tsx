@@ -30,11 +30,12 @@ import { AccountConnectionPanel } from './AccountConnectionPanel';
 import { NewProviderWizard, ProviderEditor } from './ProviderFields';
 import { ConnectionsTab } from './settings/ProvidersSection';
 import { SettingsCardMountContext } from './settings/SectionCard';
-import { optionLabels, optionValues, openOptions, openPanel, pickValue } from './settings/testControls';
+import { pickValue } from './settings/testControls';
 import { RouterDirtyGuard } from './settings/testDirtyGuard';
 
 const listDiscoveredModels = vi.fn(async () => ({ items: [] as Array<{ provider_id: string; fetched_at: number | null; attempted_at: number; models: Array<{ remote_id: string }> }> }));
 const refreshProvider = vi.fn();
+const discoverProviderDraft = vi.fn();
 const getCatalogProvider = vi.fn();
 const getProviderEntity = vi.fn();
 const getModel = vi.fn();
@@ -74,6 +75,7 @@ vi.mock('../state/connection', () => {
     client: {
       listDiscoveredModels,
       refreshProvider,
+      discoverProviderDraft,
       getCatalogProvider,
       getProviderEntity,
       getModel,
@@ -171,6 +173,7 @@ beforeEach(() => {
   listProviderHealth.mockReset().mockResolvedValue({ items: [] });
   testProviderConnection.mockReset();
   refreshProvider.mockReset();
+  discoverProviderDraft.mockReset().mockResolvedValue([]);
   getCatalogProvider.mockReset().mockImplementation(async (id: string) => {
     if (id !== 'edge:gateway') throw new Error('catalog entry not found');
     return {
@@ -195,11 +198,11 @@ beforeEach(() => {
     };
   });
   getProviderEntity.mockReset().mockImplementation(async (id: string) => ({
-    ...(id === 'managed:kimi-code' ? MANAGED_PROVIDER : COLON_PROVIDER),
+    ...((await listProviders()).items.find((provider: ProviderCatalogItem) => provider.id === id) ?? COLON_PROVIDER),
     revision: 'provider-rev-1',
   }));
   getModel.mockReset().mockImplementation(async (id: string) => {
-    const model = [...MANAGED_MODELS, ...FAST_MODELS].find((candidate) => candidate.id === id)!;
+    const model = (await listModels()).items.find((candidate: ModelCatalogItem) => candidate.id === id)!;
     return { ...model, provider_source: 'provider', revision: `${id}-rev-1`, issues: [] };
   });
   updateProvider.mockReset().mockResolvedValue({ ...COLON_PROVIDER, revision: 'provider-rev-2' });
@@ -298,12 +301,6 @@ function setInputValue(input: HTMLInputElement, value: string): void {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-function setSelectValue(select: HTMLSelectElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
-  setter.call(select, value);
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
 /** The provider key field; a stored key has to be opened for editing first. */
 function keyInput(container: ParentNode): HTMLInputElement {
   return container.querySelector<HTMLInputElement>('[data-secret-field] input')!;
@@ -320,6 +317,23 @@ function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
   );
   if (button === undefined) throw new Error(`button not found: ${text}`);
   return button;
+}
+
+async function selectOpenAiPreset(container: HTMLElement) {
+  await act(async () => { container.querySelector<HTMLButtonElement>('[data-connection-source-choice="manual"]')!.click(); });
+  await act(async () => { container.querySelector<HTMLButtonElement>('[data-provider-template="openai"]')!.click(); });
+}
+
+async function addManualModel(container: HTMLElement, id: string) {
+  const input = container.querySelector<HTMLInputElement>('[data-provider-model-panes] input[id$="-manual"]')!;
+  await act(async () => { setInputValue(input, id); });
+  await act(async () => { buttonByText(container, 'Add ID').click(); });
+}
+
+async function manageConnection(container: HTMLElement, id: string) {
+  const button = container.querySelector<HTMLButtonElement>(`[data-provider-manage="${id}"]`)!;
+  await act(async () => { button.focus(); button.click(); });
+  return document.body.querySelector<HTMLElement>('[data-edit-connection-panel] [role="dialog"]')!;
 }
 
 describe('ProviderEditor save channel', () => {
@@ -435,9 +449,10 @@ describe('ProviderEditor save channel', () => {
     await render();
 
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-secret-clear]')!.click(); });
+    updateProvider.mockResolvedValueOnce({ ...COLON_PROVIDER, has_api_key: false, revision: 'provider-rev-2' });
     await act(async () => { buttonByText(container, 'Save provider').click(); });
     expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, { api_key: '', base_revision: 'provider-rev-1' });
-    // The catalog refetch after the save is what flips `has_api_key`.
+    // The mutation response and the list re-read both show the clear.
     provider = { ...provider, has_api_key: false };
     await render();
 
@@ -455,6 +470,7 @@ describe('ProviderEditor save channel', () => {
 
   it('shows an environment key by name, reveals it, and saves a Kiki override', async () => {
     const envProvider: ProviderCatalogItem = { ...COLON_PROVIDER, has_api_key: true, api_key_env: 'OPENAI_API_KEY' };
+    getProviderEntity.mockResolvedValue({ ...envProvider, revision: 'provider-rev-1' });
     revealSecret.mockResolvedValue({ source: 'environment', env_name: 'OPENAI_API_KEY', value: 'sk-from-env' });
     const container = await renderEditor(envProvider, FAST_MODELS, false, async () => {});
     expect(container.textContent).toContain('From environment variable OPENAI_API_KEY');
@@ -485,58 +501,57 @@ describe('ProviderEditor save channel', () => {
     expect(updateModel).not.toHaveBeenCalled();
   });
 
-  it('probes with a changed unsaved key but uses the stored key when untouched', async () => {
-    refreshProvider.mockResolvedValue({ changed: [], unchanged: [COLON_PROVIDER.id], failed: [] });
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    expect(refreshProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, undefined);
-    await typeKey(container, 'sk-draft');
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    expect(refreshProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, 'sk-draft');
-    expect(updateProvider).not.toHaveBeenCalled();
+  it('keeps a temperature draft and saves it against the acknowledged address revision', async () => {
+    let stored = { ...COLON_PROVIDER, revision: 'provider-rev-1', defaults: { temperature: 0 } };
+    getProviderEntity.mockImplementation(async () => stored);
+    updateProvider.mockImplementation(async (_id, patch) => {
+      if (patch.base_revision !== stored.revision) throw new Error('revision conflict');
+      stored = patch.base_url !== undefined
+        ? { ...stored, base_url: patch.base_url, revision: 'provider-rev-2' }
+        : { ...stored, defaults: { ...stored.defaults, ...patch.defaults }, revision: 'provider-rev-3' };
+      return stored;
+    });
+    const { container, client } = await renderSurface(<ConnectionsTab />);
+    const dialog = await manageConnection(container, COLON_PROVIDER.id);
+    const disclosure = dialog.querySelector<HTMLButtonElement>('[data-advanced="provider-edge:gateway"] button[aria-expanded]')!;
+    await act(async () => { disclosure.click(); });
+    const advanced = dialog.querySelector<HTMLElement>('[data-generation-editor="provider:edge:gateway"]')!;
+    const temperature = advanced.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const address = [...dialog.querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
+    await act(async () => { setInputValue(temperature, '0.4'); setInputValue(address, 'https://address.example.test/v1'); });
+    await act(async () => { buttonByText(dialog, 'Save provider').click(); });
+    expect(updateProvider).toHaveBeenNthCalledWith(1, COLON_PROVIDER.id, {
+      base_revision: 'provider-rev-1', base_url: 'https://address.example.test/v1',
+    });
+    expect(dialog.isConnected).toBe(true);
+    expect(temperature.value).toBe('0.4');
+    await act(async () => {
+      client.setQueryData(['generation-entity', 'provider', COLON_PROVIDER.id], { ...stored, revision: 'unrelated-read' });
+    });
+    await act(async () => { buttonByText(advanced, 'Save parameters').click(); });
+    expect(updateProvider).toHaveBeenNthCalledWith(2, COLON_PROVIDER.id, {
+      base_revision: 'provider-rev-2', defaults: { temperature: 0.4 },
+    });
+    expect(stored.defaults.temperature).toBe(0.4);
   });
 
-  it('never sends a draft key to the saved address while the draft connection is unsaved', async () => {
-    refreshProvider.mockResolvedValue({ changed: [], unchanged: [COLON_PROVIDER.id], failed: [] });
+  it('probes the draft address and protocol without putting the stored key on the wire', async () => {
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    const url = [...container.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
-    await act(async () => { setInputValue(url, 'https://edge-2.example.test/v1'); });
-    await typeKey(container, 'YOUR_API_KEY');
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
+    const fetchModels = container.querySelector<HTMLButtonElement>('[data-connection-test] button')!;
+    await act(async () => { fetchModels.click(); });
+    expect(discoverProviderDraft).toHaveBeenLastCalledWith({
+      providerId: COLON_PROVIDER.id, type: 'openai', baseUrl: COLON_PROVIDER.base_url, apiKey: '', clearApiKey: false,
+    });
+    const baseUrl = [...container.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
+    await act(async () => { setInputValue(baseUrl, 'https://alternate.example.test/v1'); });
+    await typeKey(container, 'sk-new');
+    await act(async () => { fetchModels.click(); });
+    expect(discoverProviderDraft).toHaveBeenLastCalledWith(expect.objectContaining({
+      baseUrl: 'https://alternate.example.test/v1', apiKey: 'sk-new',
+    }));
+    expect(revealSecret).not.toHaveBeenCalled();
     expect(refreshProvider).not.toHaveBeenCalled();
     expect(updateProvider).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Save this connection first');
-
-    await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, {
-      base_url: 'https://edge-2.example.test/v1', api_key: 'YOUR_API_KEY', base_revision: 'provider-rev-1',
-    });
-    await typeKey(container, 'sk-next');
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    expect(refreshProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, 'sk-next');
-  });
-
-  it('never sends a draft key to the saved protocol while the draft protocol is unsaved', async () => {
-    refreshProvider.mockResolvedValue({ changed: [], unchanged: [COLON_PROVIDER.id], failed: [] });
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    // Stored editors scope their field ids so several can share the page.
-    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Protocol"]')!.click(); });
-    // The panel is portaled to <body>, so the rows are read from the open
-    // panel rather than from the editor's own root.
-    const anthropic = openOptions(container)
-      .find((option) => option.textContent?.includes('Anthropic Messages'))!;
-    await act(async () => { anthropic.click(); });
-    await typeKey(container, 'YOUR_API_KEY');
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    expect(refreshProvider).not.toHaveBeenCalled();
-    expect(container.textContent).toContain('Save this connection first');
-
-    await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, {
-      type: 'anthropic', api_key: 'YOUR_API_KEY', base_revision: 'provider-rev-1',
-    });
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    expect(refreshProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, undefined);
   });
 
   it('clears a stored key in the field as a pending change that saves "" and can be undone', async () => {
@@ -554,101 +569,37 @@ describe('ProviderEditor save channel', () => {
     });
   });
 
-  it('keeps provider A draft and baseline through provider B save and real query invalidation', async () => {
-    const { container } = await renderSurface(<ConnectionsTab />);
-    const editors = [...container.querySelectorAll<HTMLDetailsElement>('#st-card-providers details, #st-card-auth details')];
-    const first = editors.find((editor) => editor.getAttribute('data-connection-row') === 'edge:gateway')!;
-    const second = editors.find((editor) => editor.getAttribute('data-connection-row') === 'managed:kimi-code')!;
-    await act(async () => { for (const editor of editors) editor.open = true; });
-    const baseUrl = [...first.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
-    await act(async () => { setInputValue(baseUrl, 'https://draft.example.test/v1'); });
-    await typeKey(first, 'YOUR_API_KEY');
-    await pickValue(second.querySelector('[data-provider-default-model]')!, 'data-provider-default-model', '');
-    await act(async () => { buttonByText(second, 'Save provider').click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-
-    expect(listModels.mock.calls.length).toBeGreaterThan(1);
-    expect(baseUrl.value).toBe('https://draft.example.test/v1');
-    expect(keyInput(first).value).toBe('YOUR_API_KEY');
-    expect(buttonByText(first, 'Save provider').disabled).toBe(false);
-    expect(reportDirty.mock.calls.findLast(([id]) => id === 'provider:edge:gateway')).toEqual(['provider:edge:gateway', true]);
-    await act(async () => { buttonByText(first, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenCalledWith('edge:gateway', {
-      base_url: 'https://draft.example.test/v1', api_key: 'YOUR_API_KEY', base_revision: 'provider-rev-1',
-    });
-    expect(updateModel).not.toHaveBeenCalled();
-  });
-
-  it('preserves a dirty draft and its original revision through refresh and background catalog updates', async () => {
+  it('does not advance a dirty draft revision after the catalog query refreshes', async () => {
     const { container, client } = await renderSurface(<ConnectionsTab />);
-    const first = container.querySelector<HTMLDetailsElement>('#st-card-providers details')!;
-    expect(first.querySelectorAll('input')).toHaveLength(0);
-    expect(getProviderEntity).not.toHaveBeenCalled();
-    await act(async () => { first.open = true; });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const baseUrl = [...first.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
+    const editor = await manageConnection(container, COLON_PROVIDER.id);
+    const baseUrl = [...editor.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
     await act(async () => { setInputValue(baseUrl, 'https://draft.example.test/v1'); });
-    const external = { ...COLON_PROVIDER, base_url: 'https://external.example.test/v1' };
-    getProviderEntity.mockResolvedValue({ ...external, revision: 'provider-rev-2' });
-    listProviders.mockResolvedValue({ items: [external, MANAGED_PROVIDER] });
-    refreshProvider.mockResolvedValue({ changed: [{ provider_id: COLON_PROVIDER.id, added: 1, removed: 0 }], failed: [], unchanged: [] });
-    const readsBeforeRefresh = listProviders.mock.calls.length;
-    await act(async () => {
-      await client.invalidateQueries({ queryKey: ['providers'] });
-    });
-    await act(async () => {
-      client.setQueryData(['models'], { items: [...FAST_MODELS, { ...MANAGED_MODELS[0], display_name: 'Background catalog change' }] });
-    });
-    expect(listProviders.mock.calls.length).toBeGreaterThan(readsBeforeRefresh);
+    const changed = { ...COLON_PROVIDER, base_url: 'https://elsewhere.example.test/v1', revision: 'provider-rev-2' };
+    getProviderEntity.mockResolvedValue(changed);
+    listProviders.mockResolvedValue({ items: [changed, MANAGED_PROVIDER] });
+    await act(async () => { await client.invalidateQueries({ queryKey: ['providers'] }); });
     expect(baseUrl.value).toBe('https://draft.example.test/v1');
-    updateProvider.mockRejectedValueOnce(new Error('Provider changed since it was read.'));
-    await act(async () => { buttonByText(first, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenCalledWith('edge:gateway', {
+    await act(async () => { buttonByText(editor, 'Save provider').click(); });
+    expect(updateProvider).toHaveBeenCalledWith(COLON_PROVIDER.id, {
       base_url: 'https://draft.example.test/v1', base_revision: 'provider-rev-1',
     });
-    expect(first.textContent).toContain('Provider changed since it was read.');
-    expect(baseUrl.value).toBe('https://draft.example.test/v1');
-    expect(buttonByText(first, 'Save provider').disabled).toBe(false);
   });
 
-  it('saves a connection without models after removing the last wizard row', async () => {
-    const onSaved = vi.fn(async () => {});
-    const { container } = await renderSurface(<NewProviderWizard onSaved={onSaved} />);
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-connection-source-choice="manual"]')!.click(); });
-    const template = container.querySelector<HTMLButtonElement>('button[data-provider-template="openai"]');
-    expect(template, 'OpenAI preset').not.toBeNull();
-    await act(async () => { template!.click(); });
-    expect(container.querySelector<HTMLInputElement>('input[value="openai"]')).not.toBeNull();
-    const baseUrl = container.querySelector<HTMLInputElement>('#provider-field-base-url')!;
-    expect(baseUrl.value).toBe('https://api.openai.com/v1');
-    expect(baseUrl.placeholder).not.toBe(baseUrl.value);
-    await act(async () => { setInputValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'YOUR_API_KEY'); });
-    const remove = container.querySelector<HTMLButtonElement>('button[aria-label="Remove model"]')!;
-    expect(remove.disabled).toBe(false);
-    await act(async () => { remove.click(); });
-    expect(container.querySelector('#provider-model-0-id')).toBeNull();
+  it('creates a provider with its first manually entered model and no placeholder row', async () => {
+    const { container } = await renderSurface(<NewProviderWizard onSaved={async () => {}} />);
+    await selectOpenAiPreset(container);
+    await addManualModel(container, 'first-model');
     await act(async () => { buttonByText(container, 'Create provider').click(); });
     expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'openai', api_key: 'YOUR_API_KEY', models: [], base_url: 'https://api.openai.com/v1',
+      id: 'openai', default_model: 'first-model', models: [expect.objectContaining({ remote_id: 'first-model' })],
     }));
-    expect(createProvider.mock.calls[0]![0].default_model).toBeUndefined();
-    expect(createModel).not.toHaveBeenCalled();
-    expect(onSaved).toHaveBeenCalledOnce();
   });
 
-  it('submits an edited OpenAI preset address as the request URL', async () => {
-    const onSaved = vi.fn(async () => {});
-    const { container } = await renderSurface(<NewProviderWizard onSaved={onSaved} />);
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-connection-source-choice="manual"]')!.click(); });
-    await act(async () => { container.querySelector<HTMLButtonElement>('button[data-provider-template="openai"]')!.click(); });
-    const baseUrl = container.querySelector<HTMLInputElement>('#provider-field-base-url')!;
-    await act(async () => { setInputValue(baseUrl, 'https://custom.example.test/v1'); });
-    expect(baseUrl.value).toBe('https://custom.example.test/v1');
-    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Remove model"]')!.click(); });
+  it('creates a connection without any selected models', async () => {
+    const { container } = await renderSurface(<NewProviderWizard onSaved={async () => {}} />);
+    await selectOpenAiPreset(container);
     await act(async () => { buttonByText(container, 'Create provider').click(); });
-    expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'custom', base_url: 'https://custom.example.test/v1', models: [],
-    }));
+    expect(createProvider).toHaveBeenCalledWith(expect.objectContaining({ models: [] }));
   });
 
   it('a protocol card in Settings names the connection from its address and flags an empty one', async () => {
@@ -671,25 +622,13 @@ describe('ProviderEditor save channel', () => {
     expect(createProvider).not.toHaveBeenCalled();
   });
 
-  it('allows unrelated repairs with a dangling default and exposes clearing or replacing it', async () => {
-    const dangling = { ...COLON_PROVIDER, default_model: 'removed-alias' };
-    const container = await renderEditor(dangling, FAST_MODELS, false, async () => {});
-    const baseUrl = [...container.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
-    await act(async () => { setInputValue(baseUrl, 'https://repaired.example.test/v1'); });
-    await typeKey(container, 'YOUR_API_KEY');
+  it('allows an unrelated key repair even with a dangling provider default', async () => {
+    const provider = { ...COLON_PROVIDER, default_model: 'no-such-model' };
+    getProviderEntity.mockResolvedValue({ ...provider, revision: 'provider-rev-1' });
+    const container = await renderEditor(provider, FAST_MODELS, false, async () => {});
+    await typeKey(container, 'sk-repair');
     await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, {
-      base_url: 'https://repaired.example.test/v1', api_key: 'YOUR_API_KEY', base_revision: 'provider-rev-1',
-    });
-    const select = container.querySelector('[data-provider-default-model="removed-alias"]')!;
-    expect(await optionValues(select)).toEqual(['', 'removed-alias', 'fast']);
-    await pickValue(select, 'data-provider-default-model', '');
-    await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, { default_model: null, base_revision: 'provider-rev-2' });
-    await pickValue(select, 'data-provider-default-model', 'fast');
-    await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(updateProvider).toHaveBeenLastCalledWith(COLON_PROVIDER.id, { default_model: 'fast', base_revision: 'provider-rev-2' });
-    expect(updateModel).not.toHaveBeenCalled();
+    expect(updateProvider).toHaveBeenCalledWith(COLON_PROVIDER.id, { api_key: 'sk-repair', base_revision: 'provider-rev-1' });
   });
 
   it('patches an unchanged managed:kimi-code id without any model list or id rewrite', async () => {
@@ -727,297 +666,142 @@ describe('ProviderEditor save channel', () => {
     expect(container.textContent).toContain('Server saved provider managed:kimi-code.');
   });
 
-  it('lists stored models as rows that open their editor, never as fields of the provider form', async () => {
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    // Without a model list the form still holds no stored row: one draft per model.
-    expect(container.querySelector('button[aria-label="Edit model 1 details"]')).toBeNull();
-    expect(container.querySelector('[data-model-protocol-field]')).toBeNull();
-    expect(container.querySelector('input[aria-label="Model 1 display name"]')).toBeNull();
-    expect(buttonByText(container, 'Save provider').disabled).toBe(true);
-  });
-
-  it('opens a stored model of a connection in its full editor and saves the alias untouched', async () => {
+  it('writes changes to a stored model through its revision and leaves its alias untouched', async () => {
     const { container } = await renderSurface(<ConnectionsTab />);
-    const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:kimi-code"]')!;
-    await act(async () => { row.open = true; });
-    // The alias and the upstream id are both on the row.
-    const modelRow = row.querySelector<HTMLElement>('[data-provider-models] [data-model-row="kimi-code/kimi-k2"]')!;
-    expect(modelRow.textContent).toContain('kimi-k2');
-    await act(async () => { modelRow.querySelector<HTMLButtonElement>('button[data-detail-trigger]')!.click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const editor = document.body.querySelector<HTMLElement>('[data-model-row-editor="kimi-code/kimi-k2"]')!;
-    expect(editor).not.toBeNull();
-    // Recipe and the per-identity scope are on the same editor.
-    expect(editor.querySelector('[data-model-editor-tab="advanced"]')).not.toBeNull();
-    expect(editor.querySelector('[data-model-scope-choice]')).not.toBeNull();
-    const name = editor.querySelector<HTMLInputElement>('input[aria-label="Display name for kimi-code/kimi-k2"]')!;
+    const editor = await manageConnection(container, MANAGED_PROVIDER.id);
+    await openSelectedModel(editor, 'Kimi K2');
+    const name = [...editor.querySelectorAll<HTMLInputElement>('[data-provider-model-detail] input')]
+      .find((input) => input.value === 'Kimi K2')!;
     await act(async () => { setInputValue(name, 'K2 (mine)'); });
-    // The provider form is not dirtied by a model draft.
-    expect(buttonByText(row, 'Save provider').disabled).toBe(true);
-    await act(async () => { buttonByText(editor, 'Save').click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(updateModel).toHaveBeenCalledTimes(1);
-    const [modelId, patch] = updateModel.mock.calls[0] as [string, Record<string, unknown>];
-    expect(modelId).toBe('kimi-code/kimi-k2');
-    expect(patch).toEqual({ display_name: 'K2 (mine)', base_revision: 'kimi-code/kimi-k2-rev-1' });
+    await act(async () => { buttonByText(editor, 'Save provider').click(); });
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith('kimi-code/kimi-k2', {
+      display_name: 'K2 (mine)', base_revision: 'kimi-code/kimi-k2-rev-1',
+    });
     expect(updateProvider).not.toHaveBeenCalled();
   });
 
-  it('removes a stored model from its editor under the revision it read, and keeps the panel on a refusal', async () => {
-    deleteModel.mockRejectedValueOnce(new Error('Model changed since it was read.'));
+  it('confirms saved model removal and only deletes under its read revision', async () => {
     const { container } = await renderSurface(<ConnectionsTab />);
-    const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
-    await act(async () => { row.open = true; });
-    await act(async () => { row.querySelector<HTMLButtonElement>('[data-model-row="fast"] button[data-detail-trigger]')!.click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const remove = () => document.body.querySelector<HTMLButtonElement>('[data-model-remove="fast"]')!;
-    await act(async () => { remove().click(); });
-    const confirm = () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
-      .findLast((button) => button.textContent === 'Remove model')!;
-    expect(document.body.textContent).toContain('Remove Fast?');
-    await act(async () => { confirm().click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(deleteModel).toHaveBeenCalledWith('fast', { baseRevision: 'fast-rev-1' });
-    expect(document.body.querySelector('[data-model-row-editor="fast"]')).not.toBeNull();
-    expect(document.body.textContent).toContain('Model changed since it was read.');
-    await act(async () => { remove().click(); });
-    await act(async () => { confirm().click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(deleteModel).toHaveBeenCalledTimes(2);
-    expect(document.body.querySelector('[data-model-row-editor="fast"]')).toBeNull();
+    const editor = await manageConnection(container, COLON_PROVIDER.id);
+    await openSelectedModel(editor, 'Fast');
+    await act(async () => { buttonByText(editor, 'Remove model').click(); });
+    expect(deleteModel).not.toHaveBeenCalled();
+    await act(async () => { buttonByText(editor, 'Save provider').click(); });
+    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(confirmation.textContent).toContain('Fast');
+    expect(confirmation.textContent).toContain('without deleting');
+    expect(deleteModel).not.toHaveBeenCalled();
+    await act(async () => { buttonByText(confirmation, 'Save provider').click(); });
+    expect(deleteModel).toHaveBeenCalledExactlyOnceWith('fast', { baseRevision: 'fast-rev-1' });
   });
 
-  it('records a created model before a later provider failure so retry can continue', async () => {
+  it('re-reads after a partial save and retries only the work that did not land', async () => {
     const onSaved = vi.fn(async () => {});
-    updateProvider
-      .mockRejectedValueOnce(new Error('Provider changed since it was read.'))
-      .mockResolvedValueOnce({ ...COLON_PROVIDER, revision: 'provider-rev-2' });
-    createModel.mockResolvedValue({
-      id: 'edge:gateway/new-model',
-      provider_id: 'edge:gateway',
-      provider_source: 'provider',
-      remote_id: 'new-model',
-      max_context_size: 250000,
-      revision: 'new-model-rev-1',
-      issues: [],
+    const concurrent = { ...COLON_PROVIDER, revision: 'provider-rev-2' };
+    updateProvider.mockImplementationOnce(async () => {
+      getProviderEntity.mockResolvedValue(concurrent);
+      throw new Error('Provider changed since it was read.');
+    }).mockResolvedValueOnce({ ...concurrent, revision: 'provider-rev-3' });
+    createModel.mockImplementationOnce(async (body) => {
+      const model = { ...body, id: 'edge:gateway/new-model', revision: 'new-model-rev-1' };
+      listModels.mockResolvedValue({ items: [...FAST_MODELS, model] });
+      return model;
     });
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, onSaved);
-
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    const remoteSelect = container.querySelector<HTMLButtonElement>('#provider-model-1-id')!;
-    await act(async () => { remoteSelect.click(); });
-    const remoteInput = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-    const baseUrlInput = [...container.querySelectorAll('input')].find(
-      (candidate) => candidate.value === 'https://edge.example.test/v1',
-    )!;
-    await act(async () => { setInputValue(remoteInput, 'new-model'); });
-    const customRow = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-      (option) => option.textContent?.includes('Use “new-model”'),
-    );
-    expect(customRow, 'custom model option').toBeDefined();
-    await act(async () => { customRow!.click(); });
-    await act(async () => { setInputValue(baseUrlInput, 'https://edge-2.example.test/v1'); });
-
+    await addManualModel(container, 'new-model');
+    const baseUrl = [...container.querySelectorAll('input')].find((input) => input.value === COLON_PROVIDER.base_url)!;
+    await act(async () => { setInputValue(baseUrl, 'https://edge-2.example.test/v1'); });
     await act(async () => { buttonByText(container, 'Save provider').click(); });
     expect(createModel).toHaveBeenCalledTimes(1);
-    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({
-      max_context_size: 250000,
-      capabilities: ['thinking', 'tool_use'],
-    }));
-    expect(onSaved).toHaveBeenCalledTimes(1);
-    // The created row is stored now: it leaves the form for the connection's model list.
-    expect(container.querySelector('[data-provider-new-models]')).toBeNull();
+    expect(getModel).toHaveBeenCalledWith('edge:gateway/new-model');
     expect(container.textContent).toContain('Provider changed since it was read.');
-
+    expect(baseUrl.value).toBe('https://edge-2.example.test/v1');
     await act(async () => { buttonByText(container, 'Save provider').click(); });
     expect(createModel).toHaveBeenCalledTimes(1);
-    expect(updateProvider).toHaveBeenCalledTimes(2);
-    expect(onSaved).toHaveBeenCalledTimes(2);
+    expect(updateProvider).toHaveBeenNthCalledWith(2, COLON_PROVIDER.id, {
+      base_url: 'https://edge-2.example.test/v1', base_revision: 'provider-rev-2',
+    });
     expect(container.textContent).toContain('Server saved provider edge:gateway.');
   });
 
-  it('fills known parameters when a directory model is selected', async () => {
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    await act(async () => { container.querySelector<HTMLButtonElement>('#provider-model-1-id')!.click(); });
-
-    const directoryRow = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(
-      (option) => option.textContent?.includes('vendor/model:v2'),
-    );
-    expect(directoryRow, 'directory model option').toBeDefined();
-    await act(async () => { directoryRow!.click(); });
-
-    expect(container.querySelector<HTMLButtonElement>('#provider-model-1-id')!.textContent)
-      .toContain('vendor/model:v2');
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Model 2 display name"]')!.value)
-      .toBe('Vendor Model V2');
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Model 2 context size"]')!.value)
-      .toBe('1048.576');
-    expect(container.textContent).toContain('tool_use');
-    expect(container.textContent).toContain('thinking');
-    expect(container.textContent).toContain('low');
-    expect(container.textContent).toContain('high');
-  });
-
-  it('keeps known parameters unchanged for a manually entered unknown model ID', async () => {
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    await act(async () => { container.querySelector<HTMLButtonElement>('#provider-model-1-id')!.click(); });
-    const input = container.querySelector<HTMLInputElement>('input[role="combobox"]')!;
-    await act(async () => { setInputValue(input, 'vendor/private-preview'); });
-    await act(async () => {
-      input.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter', bubbles: true, cancelable: true,
-      }));
-    });
-
-    expect(container.querySelector<HTMLButtonElement>('#provider-model-1-id')!.textContent)
-      .toContain('vendor/private-preview');
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Model 2 display name"]')!.value)
-      .toBe('');
-    expect(container.querySelector<HTMLInputElement>('input[aria-label="Model 2 context size"]')!.value)
-      .toBe('250');
-  });
-
-  it('fetches only on click and creates a discovered model only after choosing and saving', async () => {
-    const items = [{ provider_id: 'edge:gateway', fetched_at: 100, attempted_at: 100, models: [{ remote_id: 'remote-suggested' }] }];
-    refreshProvider.mockImplementation(async () => {
-      listDiscoveredModels.mockResolvedValue({ items });
-      return { changed: [], unchanged: ['edge:gateway'], failed: [], discovered: items };
-    });
-    const onSaved = vi.fn(async () => {});
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, onSaved);
-    expect(refreshProvider).not.toHaveBeenCalled();
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(createModel).not.toHaveBeenCalled();
-    expect(updateModel).not.toHaveBeenCalled();
-    expect(updateProvider).not.toHaveBeenCalled();
-    expect(onSaved).not.toHaveBeenCalled();
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    await act(async () => { container.querySelector<HTMLButtonElement>('#provider-model-1-id')!.click(); });
-    const option = [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((row) => row.textContent?.includes('remote-suggested'))!;
-    expect(option.textContent).toContain('from provider');
-    await act(async () => { option.click(); });
-    expect(createModel).not.toHaveBeenCalled();
+  it('retries an Astra ID replacement after conflict and clears the old input and output limits', async () => {
+    const astra = { ...FAST_MODELS[0]!, remote_id: 'gpt-6.3-astra', display_name: 'Astra', max_context_size: 1050000,
+      max_input_size: 922000, max_output_size: 128000, revision: 'astra-rev-1' };
+    listModels.mockResolvedValue({ items: [astra] });
+    let stored = astra;
+    getModel.mockImplementation(async () => stored);
+    updateModel.mockImplementationOnce(async () => {
+      stored = { ...stored, max_input_size: 900000, revision: 'astra-rev-2' };
+      throw new Error('revision conflict');
+    }).mockImplementationOnce(async (_id, patch) => ({ ...stored, ...patch, revision: 'astra-rev-3' }));
+    const container = await renderEditor(COLON_PROVIDER, [astra], false, async () => {});
+    await openSelectedModel(container, 'Astra');
+    const model = container.querySelector<HTMLElement>('[data-provider-model-detail]')!;
+    const remoteId = model.querySelector<HTMLInputElement>('input[id$="-remote"]')!;
+    await act(async () => { setInputValue(remoteId, 'unlisted-example'); });
+    await act(async () => { buttonByText(model, 'Apply new specifications').click(); });
     await act(async () => { buttonByText(container, 'Save provider').click(); });
-    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ provider_id: 'edge:gateway', remote_id: 'remote-suggested' }));
-    expect(updateModel).not.toHaveBeenCalled();
-  });
-
-  it('labels suggestions read from the local Codex cache instead of calling them fetched', async () => {
-    const items = [{ provider_id: 'edge:gateway', fetched_at: Date.parse('2026-11-19T01:40:40Z'), attempted_at: 100, source: 'local_codex_cache', models: [{ remote_id: 'gpt-6.2-sol' }] }];
-    refreshProvider.mockImplementation(async () => {
-      listDiscoveredModels.mockResolvedValue({ items });
-      return { changed: [], unchanged: [], failed: [], discovered: items };
-    });
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, vi.fn(async () => {}));
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(container.textContent).toContain('Listed 1 models from this computer’s Codex cache');
-    expect(container.textContent).toContain('not from a live request');
-    expect(createModel).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['without a date when the cache has none', null, [{ remote_id: 'gpt-6.2-sol' }], 'Listed 1 models from this computer’s Codex cache, not from a live request.'],
-    ['as already added when nothing new remains', 100, [], 'Every model in this computer’s Codex cache is already added.'],
-  ])('words local Codex cache suggestions %s', async (_name, fetchedAt, models, expected) => {
-    const items = [{ provider_id: 'edge:gateway', fetched_at: fetchedAt, attempted_at: 100, source: 'local_codex_cache', models }];
-    refreshProvider.mockImplementation(async () => {
-      listDiscoveredModels.mockResolvedValue({ items });
-      return { changed: [], unchanged: [], failed: [], discovered: items };
-    });
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, vi.fn(async () => {}));
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    expect(container.textContent).toContain(expected);
-    expect(container.textContent).not.toContain('Fetched the provider list');
-    expect(container.textContent).not.toContain('(saved )');
-  });
-
-  it('reports an empty refresh result as manually maintained instead of unchanged success', async () => {
-    refreshProvider.mockResolvedValue({ changed: [], unchanged: [], failed: [] });
-    const onSaved = vi.fn(async () => {});
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, onSaved);
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-
-    expect(container.textContent).toContain('This connection’s models are maintained manually; no connection test or remote fetch was run.');
-    expect(container.textContent).not.toContain('Catalog unchanged.');
-    expect(onSaved).not.toHaveBeenCalled();
-  });
-
-  it('reports removals and additions from the scoped refresh result', async () => {
-    refreshProvider.mockResolvedValue({
-      changed: [{
-        provider_id: 'edge:gateway',
-        provider_name: 'Edge Gateway',
-        added: 2,
-        removed: 1,
-      }],
-      unchanged: [],
-      failed: [],
-    });
-    const onSaved = vi.fn(async () => {});
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, onSaved);
-    await act(async () => { buttonByText(container, 'Test connection & pull models').click(); });
-
-    expect(container.textContent).toContain('Refresh completed. 2 added, 1 removed.');
-    expect(onSaved).toHaveBeenCalledOnce();
-  });
-});
-
-describe('ProviderEditor model protocols', () => {
-  /** Opens a model id picker's inline panel and commits its typed custom value. */
-  const typeCustomModelId = async (container: HTMLElement, triggerId: string, remoteId: string) => {
-    const trigger = container.querySelector<HTMLButtonElement>(`#${triggerId}`)!;
-    await act(async () => { trigger.click(); });
-    const panel = openPanel(trigger);
-    await act(async () => { setInputValue(panel.querySelector<HTMLInputElement>('input[type="text"]')!, remoteId); });
-    const custom = [...panel.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-      .find((option) => option.getAttribute('title') === remoteId)!;
-    await act(async () => { custom.click(); });
-  };
-
-  it('creates a new model row with its chosen request format', async () => {
-    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    await typeCustomModelId(container, 'provider-model-1-id', 'vendor/new-model');
-    // The stored row stays collapsed, so the only format field is the new row's.
-    const field = container.querySelector<HTMLElement>('[data-model-protocol-field]')!;
-    await pickValue(field, 'data-model-protocol', 'google-genai');
-
+    expect(updateModel).toHaveBeenNthCalledWith(1, astra.id, expect.objectContaining({
+      remote_id: 'unlisted-example', max_input_size: null, max_output_size: null, base_revision: 'astra-rev-1',
+    }));
+    expect(container.textContent).toContain('Stored values have been checked.');
     await act(async () => { buttonByText(container, 'Save provider').click(); });
+    expect(updateModel).toHaveBeenNthCalledWith(2, astra.id, expect.objectContaining({
+      remote_id: 'unlisted-example', max_input_size: null, max_output_size: null, base_revision: 'astra-rev-2',
+    }));
+  });
 
+  it('reconciles a lost create response without replaying it or losing the provider default', async () => {
+    createModel.mockImplementationOnce(async (body) => {
+      expect(body.capabilities).toBeUndefined();
+      listModels.mockResolvedValue({ items: [...FAST_MODELS, {
+        ...body, id: 'edge:gateway/new-model', capabilities: ['thinking', 'tool_use'], revision: 'created-rev',
+      }] });
+      throw new Error('response lost');
+    });
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await addManualModel(container, 'new-model');
+    await act(async () => { buttonByText(container, 'Back to selected models').click(); });
+    await openSelectedModel(container, 'new-model');
+    const caps = container.querySelector<HTMLElement>('[data-draft-model-capabilities]')!;
+    for (const remove of [...caps.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]')]) {
+      await act(async () => { remove.click(); });
+    }
+    const providerDefault = [...container.querySelectorAll<HTMLButtonElement>('[data-provider-model-detail] button[aria-pressed]')]
+      .find((button) => button.textContent?.trim() === 'Provider default')!;
+    await act(async () => { providerDefault.click(); });
+    expect(providerDefault.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => { buttonByText(container, 'Save provider').click(); });
     expect(createModel).toHaveBeenCalledTimes(1);
-    expect(createModel.mock.calls[0]![0]).toMatchObject({ remote_id: 'vendor/new-model', protocol: 'google-genai' });
-    expect(updateModel).not.toHaveBeenCalled();
     expect(updateProvider).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Stored values have been checked.');
+    await act(async () => { buttonByText(container, 'Save provider').click(); });
+    expect(createModel).toHaveBeenCalledTimes(1);
+    expect(updateProvider).toHaveBeenCalledWith(COLON_PROVIDER.id, {
+      default_model: 'edge:gateway/new-model', base_revision: 'provider-rev-1',
+    });
   });
 
-  it('carries a wizard row’s chosen format into the create body and omits an untouched row’s', async () => {
-    const onSaved = vi.fn(async () => {});
-    const { container } = await renderSurface(<NewProviderWizard onSaved={onSaved} />);
-    await act(async () => { container.querySelector<HTMLButtonElement>('[data-connection-source-choice="manual"]')!.click(); });
-    await act(async () => { container.querySelector<HTMLButtonElement>('button[data-provider-template="openai"]')!.click(); });
-    await act(async () => { setInputValue(container.querySelector<HTMLInputElement>('input[type="password"]')!, 'YOUR_API_KEY'); });
-
-    await typeCustomModelId(container, 'provider-model-0-id', 'vendor/new-model');
-    await pickValue(container.querySelector('[data-model-protocol-field]')!, 'data-model-protocol', 'openai_responses');
-    await act(async () => { buttonByText(container, 'Add model').click(); });
-    await typeCustomModelId(container, 'provider-model-1-id', 'vendor/other');
-
-    await act(async () => { buttonByText(container, 'Create provider').click(); });
-
-    expect(createProvider).toHaveBeenCalledTimes(1);
-    const body = createProvider.mock.calls[0]![0] as { models?: Array<Record<string, unknown>> };
-    expect(body.models).toHaveLength(2);
-    expect(body.models![0]).toMatchObject({ remote_id: 'vendor/new-model', protocol: 'openai_responses' });
-    expect(body.models![1]).toMatchObject({ remote_id: 'vendor/other' });
-    expect(body.models![1]).not.toHaveProperty('protocol');
-    expect(onSaved).toHaveBeenCalledOnce();
+  it('probes only on request and creates a discovered model only after selecting and saving', async () => {
+    discoverProviderDraft.mockResolvedValue([{ remote_id: 'remote-suggested', max_context_size: 123456 }]);
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    expect(discoverProviderDraft).not.toHaveBeenCalled();
+    const fetch = (container.querySelector<HTMLButtonElement>('[data-connection-test] button')!);
+    await act(async () => { fetch.click(); });
+    const choice = [...container.querySelectorAll('label')].find((item) => item.textContent === 'remote-suggested')!;
+    await act(async () => { choice.querySelector('input')!.click(); });
+    await act(async () => { buttonByText(container, 'Add selected (1)').click(); });
+    expect(createModel).not.toHaveBeenCalled();
+    await act(async () => { buttonByText(container, 'Save provider').click(); });
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'remote-suggested', max_context_size: 123456 }));
   });
 });
+
+async function openSelectedModel(container: HTMLElement, name: string) {
+  const button = [...container.querySelectorAll<HTMLButtonElement>('[data-provider-model-panes] li button')]
+    .find((item) => item.textContent?.startsWith(name))!;
+  await act(async () => { button.click(); });
+}
 
 describe('Connections list', () => {
   const LOCAL_PROVIDER: ProviderCatalogItem = {
@@ -1041,14 +825,11 @@ describe('Connections list', () => {
       ['ollama', 'local'],
     ]);
     // The account row names the sign-in and its kind, never a wire protocol.
-    const accountSummary = rows[1]!.querySelector('summary')!.textContent;
-    expect(accountSummary).toContain('Kimi Code');
-    expect(accountSummary).toContain('Account');
-    expect(accountSummary).not.toContain('Moonshot');
-    expect(rows[2]!.querySelector('summary')!.textContent).toContain('Local server · localhost:11434');
+    expect(rows[1]!.textContent).toContain('Kimi Code');
+    expect(rows.every((row) => row.querySelector('[data-provider-manage]') !== null)).toBe(true);
+    expect(rows[2]!.textContent).toContain('ollama');
     expect(rows[0]!.querySelector('[data-connection-status]')!.textContent).toContain('Connected');
-    // No per-row protocol/identity/key pills in the collapsed row.
-    expect(rows[0]!.querySelector('summary')!.textContent).not.toContain('key stored');
+    expect(rows[0]!.textContent).not.toContain('key stored');
   });
 
   it('shows an error row with the last failure and a fix, and signs an account out from its row', async () => {
@@ -1061,11 +842,11 @@ describe('Connections list', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     const errored = container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
     expect(errored.dataset['connectionHealth']).toBe('error');
-    await act(async () => { errored.open = true; });
-    expect(errored.querySelector('[data-connection-error]')!.textContent).toContain('401 Unauthorized');
+    const edit = await manageConnection(container, 'edge:gateway');
+    expect(edit.querySelector('[data-connection-error]')!.textContent).toContain('401 Unauthorized');
+    await act(async () => { edit.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click(); });
 
-    const account = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:kimi-code"]')!;
-    await act(async () => { account.open = true; });
+    const account = await manageConnection(container, 'managed:kimi-code');
     await act(async () => { buttonByText(account, 'Sign out').click(); });
     expect(logoutOAuth).toHaveBeenCalledWith({ provider: 'kimi-code' });
   });
@@ -1083,8 +864,7 @@ describe('Connections list', () => {
     listProviders.mockResolvedValue({ items: [COLON_PROVIDER] });
     const { container } = await renderSurface(<ConnectionsTab />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="edge:gateway"]')!;
-    await act(async () => { row.open = true; });
+    const row = await manageConnection(container, 'edge:gateway');
     const error = row.querySelector('[data-connection-error]')!;
     // Only the server's generic text, plus a fix keyed by the status.
     expect(error.textContent).toContain('The test request failed (HTTP 401).');
@@ -1099,7 +879,7 @@ describe('Connections list', () => {
     await act(async () => { button.click(); });
     expect(testProviderConnection).toHaveBeenCalledTimes(1);
     await act(async () => { finish({ provider_id: 'edge:gateway', model_id: 'fast', ok: true, checked_at: Date.now(), duration_ms: 212 }); });
-    expect(row.dataset['connectionHealth']).toBe('ok');
+    expect(container.querySelector('[data-connection-row="edge:gateway"]')?.getAttribute('data-connection-health')).toBe('ok');
     expect(row.querySelector('[data-connection-error]')).toBeNull();
     expect(row.querySelector('[data-connection-last-test="ok"]')!.textContent).toContain('Test passed');
   });
@@ -1118,12 +898,15 @@ describe('Connections list', () => {
     listProviders.mockResolvedValue({ items: [MANAGED_PROVIDER, copilot, codex] });
     const { container } = await renderSurface(<ConnectionsTab />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    const summary = (id: string) => container.querySelector(`[data-connection-row="${id}"] summary`)!;
-    expect(summary('managed:kimi-code').querySelector('[data-connection-account]')!.textContent).toBe('dev@example.test');
-    expect(summary('managed:kimi-code').querySelector('[data-connection-quota="percent"]')!.textContent).toBe('Weekly limit: 38% left');
-    expect(summary('managed:github-copilot').querySelector('[data-connection-quota="count"]')!.textContent).toBe('Premium interactions: 1,240 left');
-    expect(summary('managed:openai-codex').querySelector('[data-connection-quota]')).toBeNull();
-    expect(summary('managed:openai-codex').textContent).not.toMatch(/\b0\b.*left/);
+    const kimi = await manageConnection(container, 'managed:kimi-code');
+    expect(kimi.querySelector('[data-connection-account]')!.textContent).toBe('dev@example.test');
+    expect(kimi.querySelector('[data-connection-quota="percent"]')!.textContent).toBe('Weekly limit: 38% left');
+    await act(async () => { kimi.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click(); });
+    const copilotDialog = await manageConnection(container, 'managed:github-copilot');
+    expect(copilotDialog.querySelector('[data-connection-quota="count"]')!.textContent).toBe('Premium interactions: 1,240 left');
+    await act(async () => { copilotDialog.querySelector<HTMLButtonElement>('button[aria-label=Close]')!.click(); });
+    const codexDialog = await manageConnection(container, 'managed:openai-codex');
+    expect(codexDialog.querySelector('[data-connection-quota]')).toBeNull();
   });
 
   it('keeps request identity and image policy behind Advanced', async () => {
@@ -1227,11 +1010,11 @@ describe('Connections list', () => {
     // One row holds the whole account: the name a person recognizes, the
     // account behind it, the state, and the one action that changes it.
     const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-    expect(row.querySelector('summary')!.textContent).toContain('ChatGPT');
+    expect(row.textContent).toContain('ChatGPT');
     expect(row.dataset['connectionHealth']).toBe('setup');
-    expect(row.querySelector('summary')!.textContent).toContain('Sign-in expired');
-    await act(async () => { row.open = true; });
-    const panel = row.querySelector<HTMLElement>('[data-connection-account-panel="openai-codex"]')!;
+    expect(row.textContent).toContain('Sign-in expired');
+    const edit = await manageConnection(container, 'managed:openai-codex');
+    const panel = edit.querySelector<HTMLElement>('[data-connection-account-panel="openai-codex"]')!;
     expect(panel).not.toBeNull();
     expect(panel.textContent).toContain('The provider no longer accepts this sign-in');
     expect(panel.querySelector('[data-connection-sign-in]')!.textContent).toContain('Sign in again');
@@ -1240,7 +1023,7 @@ describe('Connections list', () => {
     expect(panel.querySelector('[data-account-state]')).toBeNull();
     expect(panel.querySelector('[data-account-state-mark]')).toBeNull();
     // The account it knows is still shown — the sign-in is spent, not the account.
-    expect(row.querySelector('[data-connection-account]')!.textContent).toBe('dev@example.test');
+    expect(edit.querySelector('[data-connection-account]')!.textContent).toBe('dev@example.test');
     // A spent credential is neither removed nor replaced by a second row.
     expect(container.querySelectorAll('[data-connection-row]')).toHaveLength(1);
   });
@@ -1255,18 +1038,17 @@ describe('Connections list', () => {
     const { container } = await renderSurface(<ConnectionsTab />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:kimi-code"]')!;
-    await act(async () => { row.open = true; });
+    const row = await manageConnection(container, 'managed:kimi-code');
     const panel = row.querySelector<HTMLElement>('[data-connection-account-panel="kimi-code"]')!;
     // Connected keeps the green mark on the row; a spent credential is amber.
     expect(panel.querySelector('[data-account-state-mark]')).toBeNull();
-    expect(row.querySelector('summary')!.textContent).toContain('Connected');
+    expect(container.querySelector('[data-connection-row="managed:kimi-code"] [data-connection-status]')!.textContent).toContain('Connected');
     await act(async () => { panel.querySelector<HTMLButtonElement>('[data-connection-sign-out]')!.click(); });
     expect(logoutOAuth).toHaveBeenCalledWith({ provider: 'kimi-code' });
     const removeBtn = row.querySelector<HTMLButtonElement>('[data-provider-remove="managed:kimi-code"]')!;
     expect(removeBtn).not.toBeNull();
     await act(async () => { removeBtn.click(); });
-    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('Local Kiki credentials for Kimi Code will be signed out and cleared.');
     expect(dialog.textContent).toContain('You can connect this account again later from Add connection.');
@@ -1285,16 +1067,15 @@ describe('Connections list', () => {
     const { container } = await renderSurface(<ConnectionsTab />);
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:kimi-code"]')!;
-    await act(async () => { row.open = true; });
+    const row = await manageConnection(container, 'managed:kimi-code');
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-    expect(row.querySelector('[data-connection-sign-out]')).toBeNull();
+    expect(document.querySelector('[data-edit-connection-panel] [data-connection-sign-out]')).toBeNull();
     expect(row.querySelector('[data-connection-sign-in]')).not.toBeNull();
     const removeBtn = row.querySelector<HTMLButtonElement>('[data-provider-remove="managed:kimi-code"]')!;
     expect(removeBtn).not.toBeNull();
     await act(async () => { removeBtn.click(); });
-    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+    const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!;
     expect(dialog).not.toBeNull();
     expect(dialog.textContent).toContain('You can connect this account again later from Add connection.');
     await act(async () => { buttonByText(dialog, 'Remove provider').click(); });
@@ -1557,8 +1338,7 @@ describe('Connections list', () => {
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
 
       // Nothing is offered before the machine has been read: attaching to an
       // account nobody has seen is not a decision someone can make.
@@ -1581,8 +1361,7 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-probe]')!.click(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-connect]')!.click(); });
@@ -1640,8 +1419,7 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-probe]')!.click(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
       expect(panel().querySelector('[data-original-source-connect]')).not.toBeNull();
@@ -1668,8 +1446,7 @@ describe('Connections list', () => {
 
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-advanced]')!.click(); });
       const input = panel().querySelector<HTMLInputElement>('[data-original-source-home-dir]')!;
       await act(async () => { setInputValue(input, '/srv/agent-home/.codex'); });
@@ -1694,8 +1471,7 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-advanced]')!.click(); });
       const input = panel().querySelector<HTMLInputElement>('[data-original-source-home-dir]')!;
       await act(async () => { setInputValue(input, '/srv/agent-home/.codex'); });
@@ -1715,8 +1491,7 @@ describe('Connections list', () => {
       });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-probe]')!.click(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
@@ -1736,8 +1511,7 @@ describe('Connections list', () => {
       });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-probe]')!.click(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
@@ -1760,11 +1534,10 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
 
       // The row owns the state, in sign-in words.
-      expect(row.querySelector('summary')!.textContent).toContain('Sign-in expired');
+      expect(container.querySelector('[data-connection-row="managed:openai-codex"]')!.textContent).toContain('Sign-in expired');
       // The panel says what is actually wrong, in the same vocabulary a check uses.
       expect(panel().querySelector<HTMLElement>('[data-original-source-unusable]')!.dataset['originalSourceUnusable']).toBe('accountChanged');
       expect(panel().textContent).toContain('now a different account');
@@ -1788,8 +1561,7 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
 
       expect(panel().querySelector<HTMLElement>('[data-original-source-state]')!.dataset['originalSourceState']).toBe('ready');
       // The consequence is on screen before the button, because the mistake this
@@ -1804,7 +1576,7 @@ describe('Connections list', () => {
       // would be the same action twice — the mistake this page used to make
       // with two lists — and nothing offers to attach what is already attached.
       expect(panel().querySelectorAll('[data-original-source-detach]')).toHaveLength(1);
-      expect(row.querySelector('[data-connection-sign-out]')).toBeNull();
+      expect(document.querySelector('[data-edit-connection-panel] [data-connection-sign-out]')).toBeNull();
       expect(panel().querySelector('[data-original-source-probe]')).toBeNull();
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-detach]')!.click(); });
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -1818,8 +1590,7 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [CODEX_ROW] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:openai-codex"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:openai-codex');
       await act(async () => { panel().querySelector<HTMLButtonElement>('[data-original-source-advanced]')!.click(); });
 
       // Codex's row hints at Codex's directory. A hint naming another vendor's
@@ -1836,63 +1607,23 @@ describe('Connections list', () => {
       listProviders.mockResolvedValue({ items: [{ ...MANAGED_PROVIDER, id: 'managed:octo' }] });
       const { container } = await renderSurface(<ConnectionsTab />);
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="managed:octo"]')!;
-      await act(async () => { row.open = true; });
+      await manageConnection(container, 'managed:octo');
 
       expect(document.querySelector('[data-original-source]')).toBeNull();
       expect(probeOriginalOAuth).not.toHaveBeenCalled();
     });
   });
 
-  describe('10,000-model provider catalog scale', () => {
-    it('virtualizes a 10,000-model provider view to <= 40 mounted rows and supports instant filtering', async () => {
-      const tenKModels: ModelCatalogItem[] = Array.from({ length: 10_000 }, (_, index) => ({
-        id: `bulk/model-${index}`,
-        provider_id: 'bulk',
-        remote_id: `model-${index}`,
-        display_name: `Bulk Model ${index}`,
-        max_context_size: 262144,
-        capabilities: ['chat', 'tool_use'],
-        support_efforts: ['low', 'high'],
-      }));
-      const bulkProvider: ProviderCatalogItem = {
-        id: 'bulk',
-        type: 'openai',
-        base_url: 'https://bulk.example.test/v1',
-        default_model: 'bulk/model-0',
-        has_api_key: true,
-        status: 'connected',
-        models: ['bulk/model-0'],
-      };
-      listProviders.mockResolvedValue({ items: [bulkProvider] });
-      listModels.mockResolvedValue({ items: tenKModels });
-      listOAuthMethods.mockResolvedValue([]);
-      getProviderEntity.mockResolvedValue({ id: 'bulk', revision: 'rev-1' });
-      getCatalogProvider.mockResolvedValue({ id: 'bulk', models: [] });
-
-      const { container } = await renderSurface(<ConnectionsTab />);
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-      const row = container.querySelector<HTMLDetailsElement>('[data-connection-row="bulk"]')!;
-      expect(row).not.toBeNull();
-
-      await act(async () => { row.open = true; });
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-
-      const modelListRoot = row.querySelector<HTMLElement>('[data-provider-models="bulk"]')!;
-      expect(modelListRoot).not.toBeNull();
-      const mountedRows = modelListRoot.querySelectorAll('[role="listitem"]');
-      expect(mountedRows.length).toBeGreaterThan(0);
-      expect(mountedRows.length).toBeLessThanOrEqual(40);
-
-      const search = modelListRoot.querySelector<HTMLInputElement>('[data-provider-models-search="bulk"]')!;
-      expect(search).not.toBeNull();
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-      await act(async () => {
-        setter.call(search, 'model-9999');
-        search.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      const filteredRows = modelListRoot.querySelectorAll('[role="listitem"]');
-      expect(filteredRows).toHaveLength(1);
-      expect(filteredRows[0]?.textContent).toContain('Bulk Model 9999');
-    });
+  it('mounts only the current page of a 10,000-model catalog and searches the entire result', async () => {
+    discoverProviderDraft.mockResolvedValue(Array.from({ length: 10_000 }, (_, index) => ({
+      remote_id: `model-${index}`, display_name: `Bulk Model ${index}`,
+    })));
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-connection-test] button')!.click(); });
+    const panes = container.querySelector<HTMLElement>('[data-provider-model-panes]')!;
+    const options = () => panes.querySelectorAll('input[type="checkbox"]');
+    expect(options()).toHaveLength(60);
+    await act(async () => { setInputValue(panes.querySelector<HTMLInputElement>('input[type="search"]')!, 'model-9999'); });
+    expect(options()).toHaveLength(1);
+    expect(options()[0]?.parentElement?.textContent).toContain('Bulk Model 9999');
   });

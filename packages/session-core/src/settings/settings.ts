@@ -488,6 +488,7 @@ export interface ProviderModelDraft extends RequestIdentityLayerDraft, ImagePoli
   remoteId: string;
   /** `0` means the stored model declares no context size yet. */
   maxContextSize: number;
+  maxInputSize?: number;
   maxOutputSize?: number;
   /** Absolute positive integer tokens; omitted means inherit the existing compaction policy. */
   autoCompact?: number;
@@ -1702,6 +1703,7 @@ export function providerModelDraftFromCatalog(
     id: model.id,
     remoteId: model.remote_id ?? '',
     maxContextSize: model.max_context_size ?? 0,
+    maxInputSize: model.max_input_size,
     maxOutputSize: 'max_output_size' in model ? model.max_output_size : undefined,
     autoCompact: model.auto_compact,
     contextStrategy: model.context_strategy,
@@ -1807,6 +1809,13 @@ export function validateProviderDraft(
     ) {
       return { key: 'val.modelContextSize', params: { model: label } };
     }
+    if (
+      model.maxInputSize !== undefined
+      && model.maxInputSize !== previous?.maxInputSize
+      && (!Number.isSafeInteger(model.maxInputSize) || model.maxInputSize < 1)
+    ) {
+      return { key: 'val.modelInputSize', params: { model: label } };
+    }
     if (requestIdentityDraftChanged(model, previous)) {
       const issue = validateRequestIdentityLayerDraft(model);
       if (issue !== null) return { key: 'val.modelRequestIdentity', params: { model: label } };
@@ -1909,6 +1918,7 @@ export function providerModelDraftsEqual(
   return model.id === other.id
     && model.remoteId === other.remoteId
     && model.maxContextSize === other.maxContextSize
+    && model.maxInputSize === other.maxInputSize
     && model.maxOutputSize === other.maxOutputSize
     && model.defaultEffort === other.defaultEffort
     && model.autoCompact === other.autoCompact
@@ -1976,6 +1986,7 @@ export function providerCreateBody(draft: ProviderDraft): CreateProviderRequest 
       return {
         remote_id: model.remoteId,
         max_context_size: model.maxContextSize > 0 ? model.maxContextSize : undefined,
+        max_input_size: model.maxInputSize,
         max_output_size: model.maxOutputSize,
         auto_compact: model.autoCompact,
         context_strategy: model.contextStrategy,
@@ -2042,6 +2053,7 @@ export function modelPatchBody(
   if (draft.maxContextSize !== baseline.maxContextSize) {
     patch.max_context_size = draft.maxContextSize > 0 ? draft.maxContextSize : null;
   }
+  if (draft.maxInputSize !== baseline.maxInputSize) patch.max_input_size = draft.maxInputSize ?? null;
   if (draft.maxOutputSize !== baseline.maxOutputSize) patch.max_output_size = draft.maxOutputSize ?? null;
   if (draft.defaultEffort !== baseline.defaultEffort) patch.default_effort = draft.defaultEffort ?? null;
   if (draft.autoCompact !== baseline.autoCompact) {
@@ -2086,6 +2098,7 @@ export function modelCreateBody(
     display_name: row.displayName.trim() || undefined,
     pricing_model: row.pricingModel?.trim() || undefined,
     max_context_size: row.maxContextSize > 0 ? row.maxContextSize : undefined,
+    max_input_size: row.maxInputSize,
     max_output_size: row.maxOutputSize,
     auto_compact: row.autoCompact,
     context_strategy: row.contextStrategy,
@@ -2208,7 +2221,7 @@ export async function fetchRemoteModels(probe: RemoteModelsProbe): Promise<Provi
     throw new Error(timedOut
       ? 'Model probe timed out after 15000ms.'
       : 'Could not reach the model endpoint. Check the network or browser CORS settings.',
-    { cause: safeCause });
+    { cause: error });
   } finally {
     clearTimeout(timeout);
   }

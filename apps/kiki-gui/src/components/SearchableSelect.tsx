@@ -74,6 +74,8 @@ export interface SearchableSelectOption {
    * only when the option set spans more than one group.
    */
   readonly group?: string;
+  /** Stable group identity when labels may be equal; null is reserved for recent rows. */
+  readonly groupId?: string | null;
   /** Tooltip for the truncated trigger label; defaults to the label. */
   readonly title?: string;
   /** Extra match text the filter sees but the row never renders (e.g. a model id). */
@@ -88,6 +90,8 @@ const PANEL_MIN_WIDTH = 224;
 const PANEL_MAX_HEIGHT = 340;
 
 const EMPTY_OPTIONS: readonly SearchableSelectOption[] = [];
+const optionGroupKey = (option: SearchableSelectOption | undefined) =>
+  option?.groupId === null ? null : option?.groupId ?? option?.group;
 /** Option lists above this count render via `@tanstack/react-virtual` inside the listbox. */
 export const VIRTUALIZE_THRESHOLD = DEFAULT_PICKER_SCALE_CONFIG.selectVirtualizeThreshold;
 
@@ -280,13 +284,13 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const { t } = useI18n();
   const phoneMode = usePhoneMode();
   const pickerScale = getPickerScaleConfig();
-  const selectUid = useId().replace(/:/g, '');
+  const selectUid = useId().replaceAll(':', '');
   const surfaceOwnerId = `select:${id ?? selectUid}`;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState<string | null>();
   const deferredQuery = useDeferredValue(query);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeValue, setActiveValue] = useState<string>();
   const keyboardNavRef = useRef(false);
   const scrollAlignRef = useRef<'auto' | 'center'>('auto');
   const rootRef = useRef<HTMLDivElement>(null);
@@ -323,29 +327,17 @@ export function SearchableSelect(props: SearchableSelectProps) {
 
   const optionLookup = useMemo(() => {
     const byValue = new Map<string, SearchableSelectOption>();
-    const enabledIndexByValue = new Map<string, number>();
-    for (let i = 0; i < options.length; i += 1) {
-      const option = options[i]!;
+    for (const option of options) {
       if (!byValue.has(option.value)) byValue.set(option.value, option);
-      if (option.disabled !== true && !enabledIndexByValue.has(option.value)) {
-        enabledIndexByValue.set(option.value, i);
-      }
     }
-    return { byValue, enabledIndexByValue };
+    return byValue;
   }, [options]);
 
   const openSelect = () => {
-    let initialActive = 0;
-    if (!isMultiple && singleValue !== '') {
-      const idx = optionLookup.enabledIndexByValue.get(singleValue);
-      if (idx !== undefined) {
-        initialActive = idx;
-      }
-    }
     keyboardNavRef.current = true;
     scrollAlignRef.current = 'center';
     setSource(undefined);
-    setActiveIndex(groupSidebar ? -1 : initialActive);
+    setActiveValue(!groupSidebar && !isMultiple && singleValue !== '' ? singleValue : undefined);
     setOpen(true);
   };
 
@@ -378,12 +370,12 @@ export function SearchableSelect(props: SearchableSelectProps) {
     isMultiple ? selectedSet.has(candidate) : candidate === singleValue;
 
   const selected = useMemo(
-    () => (isMultiple ? undefined : optionLookup.byValue.get(singleValue)),
+    () => (isMultiple ? undefined : optionLookup.get(singleValue)),
     [isMultiple, optionLookup, singleValue],
   );
   const multiLabels = useMemo(() => {
     if (!isMultiple || multiValues.length === 0) return undefined;
-    return multiValues.map((val) => optionLookup.byValue.get(val)?.label ?? val);
+    return multiValues.map((val) => optionLookup.get(val)?.label ?? val);
   }, [isMultiple, multiValues, optionLookup]);
   const multiSummary = useMemo(() => {
     if (multiLabels === undefined || multiLabels.length === 0) return undefined;
@@ -398,23 +390,24 @@ export function SearchableSelect(props: SearchableSelectProps) {
   );
 
   const groups = useMemo(() => {
-    const bySource = new Map<string, SearchableSelectOption[]>();
+    const bySource = new Map<string, { label: string; count: number }>();
     if (!open || !groupSidebar) return bySource;
     for (const option of options) {
-      if (option.group === undefined) continue;
-      const entries = bySource.get(option.group);
-      if (entries === undefined) bySource.set(option.group, [option]);
-      else entries.push(option);
+      const key = optionGroupKey(option);
+      if (key === null || key === undefined || option.group === undefined) continue;
+      const group = bySource.get(key);
+      if (group === undefined) bySource.set(key, { label: option.group, count: 1 });
+      else group.count += 1;
     }
     return bySource;
   }, [open, groupSidebar, options]);
-  const labels = useMemo(() => compactSourceLabels([...groups.keys()]), [groups]);
+  const labels = useMemo(() => compactSourceLabels([...groups.values()].map(({ label }) => label)), [groups]);
   const recent = useMemo(() => {
     if (!open || !groupSidebar || recentLabel === undefined || recentValues === undefined) return EMPTY_OPTIONS;
     return [...new Set(recentValues)].flatMap((value) => {
-      const option = optionLookup.byValue.get(value);
+      const option = optionLookup.get(value);
       if (option === undefined || option.disabled) return [];
-      return [{ ...option, group: recentLabel,
+      return [{ ...option, group: recentLabel, groupId: null,
         hint: option.group === undefined ? option.hint : labels.get(option.group) ?? option.group,
         title: [option.title ?? option.label, option.group].filter(Boolean).join(' · '),
       }];
@@ -422,15 +415,17 @@ export function SearchableSelect(props: SearchableSelectProps) {
   }, [open, groupSidebar, recentLabel, recentValues, optionLookup, labels]);
   const sidebar = !asSheet && (groups.size > 1 || (groups.size === 1 && recent.length > 0));
   const sources = recent.length > 0 ? [null, ...groups.keys()] : [...groups.keys()];
-  const defaultSource = recent.length > 0 ? null : selected?.group ?? initialGroup;
+  const defaultSource = recent.length > 0 ? null : optionGroupKey(selected) ?? initialGroup;
   const preferredSource = source === undefined ? defaultSource : source;
   const activeSource = preferredSource !== undefined && sources.includes(preferredSource) ? preferredSource : sources[0];
   const searching = showFilter && deferredQuery.trim() !== '';
   const visible = useMemo(() => {
     if (!open) return EMPTY_OPTIONS;
     if (searching) return filterOptionsIndexed(options, deferredQuery);
-    if (sidebar) return options.filter((option) => option.group === undefined || option.group === activeSource)
-      .concat(activeSource === null ? recent : EMPTY_OPTIONS);
+    if (sidebar) return options.filter((option) => {
+      const key = optionGroupKey(option);
+      return key === undefined || key === activeSource;
+    }).concat(activeSource === null ? recent : EMPTY_OPTIONS);
     if (recent.length === 0) return options;
     const recentSet = new Set(recent.map((option) => option.value));
     return [...recent, ...options.filter((option) => !recentSet.has(option.value))];
@@ -438,8 +433,9 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const matchCounts = useMemo(() => {
     const counts = new Map<string | null, number>();
     if (!sidebar || !searching) return counts;
-    for (const { group } of visible) {
-      if (group !== undefined) counts.set(group, (counts.get(group) ?? 0) + 1);
+    for (const option of visible) {
+      const key = optionGroupKey(option);
+      if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
     }
     const matches = new Set(visible.map((option) => option.value));
     counts.set(null, recent.filter((option) => matches.has(option.value)).length);
@@ -451,7 +447,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
     && showFilter
     && allowCustomValue
     && customValue !== ''
-    && !optionLookup.byValue.has(customValue)
+    && !optionLookup.has(customValue)
       ? customValue
       : undefined
   ), [open, showFilter, allowCustomValue, customValue, optionLookup]);
@@ -465,28 +461,19 @@ export function SearchableSelect(props: SearchableSelectProps) {
     }
     return -1;
   };
-  useEffect(() => {
-    if (!open) return;
-    setActiveIndex((index) => {
-      if (rowEnabled(index)) return index;
-      const boundIndex = groupSidebar && !searching
-        ? visible.findIndex((option) => option.value === singleValue && !option.disabled) : -1;
-      const next = boundIndex >= 0 ? boundIndex : nextEnabledIndex(-1, 1);
-      if (next >= 0) {
-        scrollAlignRef.current = boundIndex >= 0 ? 'center' : 'auto';
-        keyboardNavRef.current = true;
-      }
-      return next;
-    });
-  }, [open, visible, customRow, groupSidebar, searching, singleValue]);
+  const preferredValue = activeValue ?? (groupSidebar && !searching ? singleValue : undefined);
+  const preferredIndex = preferredValue === undefined ? -1
+    : preferredValue === customRow ? visible.length
+    : visible.findIndex((option) => option.value === preferredValue && !option.disabled);
+  const activeIndex = preferredIndex >= 0 ? preferredIndex : nextEnabledIndex(-1, 1);
 
   const showGroups = useMemo(() => {
     if (!open || (sidebar && !searching)) return false;
     if (recent.length > 0 && !searching) return true;
     if (options.length <= 1) return false;
-    const firstGroup = options[0]!.group;
+    const firstGroup = optionGroupKey(options[0]);
     for (let i = 1; i < options.length; i++) {
-      if (options[i]!.group !== firstGroup) return true;
+      if (optionGroupKey(options[i]) !== firstGroup) return true;
     }
     return false;
   }, [open, options, sidebar, searching, recent.length]);
@@ -553,8 +540,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
     (index: number) => {
       if (!showGroups) return estRowHeight;
       const option = visible[index];
-      const prev = index > 0 ? visible[index - 1]?.group : undefined;
-      return option?.group !== undefined && option.group !== prev ? estRowHeight + 24 : estRowHeight;
+      return option?.group !== undefined && optionGroupKey(option) !== optionGroupKey(visible[index - 1])
+        ? estRowHeight + 24 : estRowHeight;
     },
     [estRowHeight, showGroups, visible],
   );
@@ -694,7 +681,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const selectSource = (next: string | null) => {
     setSource(next);
     setQuery('');
-    setActiveIndex(-1);
+    setActiveValue(undefined);
     if (listRef.current !== null) listRef.current.scrollTop = 0;
   };
 
@@ -711,7 +698,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
       const next = nextEnabledIndex(activeIndex, direction);
       keyboardNavRef.current = true;
       scrollAlignRef.current = 'auto';
-      setActiveIndex(next);
+      setActiveValue(visible[next]?.value ?? (next === visible.length ? customRow : undefined));
     } else if (event.key === 'Enter') {
       if (!showFilter && event.target instanceof HTMLElement && event.target.getAttribute('role') === 'option') {
         const indexAttr = Number(event.target.getAttribute('data-index'));
@@ -728,7 +715,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
       event.stopPropagation();
       if (groupSidebar && query !== '') {
         setQuery('');
-        setActiveIndex(-1);
+        setActiveValue(undefined);
       } else {
         close();
         triggerRef.current?.focus();
@@ -742,11 +729,8 @@ export function SearchableSelect(props: SearchableSelectProps) {
   const renderOptionEntry = (option: SearchableSelectOption, index: number) => {
     const active = index === activeIndex;
     const isSelected = isValueSelected(option.value);
-    const previousGroup = index > 0 ? visible[index - 1]?.group : undefined;
-    const groupHeader =
-      showGroups && option.group !== undefined && option.group !== previousGroup
-        ? option.group
-        : undefined;
+    const groupHeader = showGroups && optionGroupKey(option) !== optionGroupKey(visible[index - 1])
+      ? option.group : undefined;
     return (
       <>
         {groupHeader !== undefined ? (
@@ -768,7 +752,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
             ariaSetSize={isVirtualized ? rowCount : undefined}
             ariaPosInSet={isVirtualized ? index + 1 : undefined}
             onCommit={() => { commit(option); }}
-            onHover={() => { if (!active && !option.disabled) setActiveIndex(index); }}
+            onHover={() => { if (!active && !option.disabled) setActiveValue(option.value); }}
           />
         ) : (
         <button
@@ -785,7 +769,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
           disabled={option.disabled}
           title={option.title ?? option.label}
           onClick={() => { commit(option); }}
-          onMouseMove={() => { if (!active && !option.disabled) setActiveIndex(index); }}
+          onMouseMove={() => { if (!active && !option.disabled) setActiveValue(option.value); }}
           className={`flex w-full flex-col justify-center gap-0.5 rounded-md px-3 text-left transition-colors duration-[var(--kiki-motion-quick)] pointer-coarse:min-h-11 disabled:cursor-not-allowed ${rowPadClass} ${
             isSelected && !isMultiple
               ? 'bg-paper shadow-[var(--kiki-sheet-shadow)]'
@@ -866,7 +850,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActiveIndex(0);
+              setActiveValue(undefined);
               if (listRef.current !== null) listRef.current.scrollTop = 0;
             }}
             onKeyDown={onNavKeyDown}
@@ -901,8 +885,10 @@ export function SearchableSelect(props: SearchableSelectProps) {
     <div data-select-sources role="group" aria-label={ariaLabel ?? t('select.search')}
       className="w-[clamp(6rem,32%,9rem)] shrink-0 overflow-x-hidden overflow-y-auto overscroll-contain border-r border-hairline p-1.5">
       {sources.map((group) => {
-        const label = group ?? recentLabel;
-        const count = searching ? matchCounts.get(group) ?? 0 : group === null ? recent.length : groups.get(group)?.length ?? 0;
+        const label = group === null ? recentLabel : groups.get(group)?.label;
+        const compactLabel = group === null || label === undefined ? label : labels.get(label) ?? label;
+        const split = compactLabel === label ? -1 : compactLabel?.indexOf('…') ?? -1;
+        const count = searching ? matchCounts.get(group) ?? 0 : group === null ? recent.length : groups.get(group)?.count ?? 0;
         const active = !searching && activeSource === group;
         return (
           <button key={group === null ? 'recent' : `source:${group}`} type="button" data-select-source
@@ -912,7 +898,12 @@ export function SearchableSelect(props: SearchableSelectProps) {
               searching && count === 0 ? 'opacity-40' : ''
             } ${active ? 'bg-ink/10 text-ink' : 'text-ink-soft hover:bg-ink/[0.06]'}`}
           >
-            <span className="min-w-0 truncate">{group === null ? label : labels.get(group) ?? label}</span>
+            {split < 0 ? <span className="min-w-0 truncate">{compactLabel}</span> : (
+              <span className="flex min-w-0">
+                <span className="min-w-0 overflow-hidden whitespace-nowrap">{compactLabel?.slice(0, split)}</span>
+                <span className="min-w-0 shrink-0 max-w-full truncate">{compactLabel?.slice(split)}</span>
+              </span>
+            )}
             <span className="shrink-0 tabular-nums" data-source-count>{count}</span>
           </button>
         );
@@ -991,7 +982,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
                   aria-posinset={isVirtualized ? visible.length + 1 : undefined}
                   title={customRow}
                   onClick={() => { commitCustom(customRow); }}
-                  onMouseMove={() => { setActiveIndex(visible.length); }}
+                  onMouseMove={() => { setActiveValue(customRow); }}
                   className={`flex w-full items-center gap-2 rounded-md px-3 py-2 text-left font-mono text-[12px] text-ink transition-colors duration-[var(--kiki-motion-quick)] pointer-coarse:min-h-11 ${
                     activeIndex === visible.length ? 'bg-ink/[0.04]' : 'hover:bg-ink/[0.04]'
                   }`}

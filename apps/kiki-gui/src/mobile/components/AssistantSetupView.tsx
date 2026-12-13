@@ -99,7 +99,7 @@ export function AssistantSetupView({
   const modelLabel =
     modelAlias === undefined
       ? t('mobile.assistant.modelDefault')
-      : modelsQuery.data?.find((model) => model.id === modelAlias)?.display_name || modelAlias;
+      : modelsQuery.data?.items.find((model) => model.id === modelAlias)?.display_name || modelAlias;
 
   const start = async () => {
     if (client === undefined || targetKey === undefined || starting) return;
@@ -369,21 +369,26 @@ export function AssistantSetupView({
           {modelsQuery.isLoading ? (
             <p className="px-4 py-3 text-[13px] text-ink-faint">{t('mobile.chat.modelLoading')}</p>
           ) : (
-            (modelsQuery.data ?? []).filter((model) => model.enabled !== false).map((model) => (
-              <button
-                key={model.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={modelAlias === model.id}
-                onClick={() => {
-                  setModelAlias(model.id);
-                  setModelSheetOpen(false);
-                }}
-                className="flex w-full items-center justify-between text-left text-ink hover:bg-ink/[0.04]"
-              >
-                <span className="min-w-0 truncate">{model.display_name || model.id}</span>
-                {modelAlias === model.id ? <Icon name="check" size={16} className="shrink-0" /> : null}
-              </button>
+            (modelsQuery.data?.groups ?? []).map((group) => (
+              <div key={group.id} role="group" aria-label={group.name}>
+                <p className="truncate px-4 pt-2 pb-0.5 text-[12px] text-ink-faint" title={group.name}>{group.name}</p>
+                {group.models.map((model) => (
+                  <button
+                    key={model.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={modelAlias === model.id}
+                    onClick={() => {
+                      setModelAlias(model.id);
+                      setModelSheetOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between text-left text-ink hover:bg-ink/[0.04]"
+                  >
+                    <span className="min-w-0 truncate">{model.display_name || model.id}</span>
+                    {modelAlias === model.id ? <Icon name="check" size={16} className="shrink-0" /> : null}
+                  </button>
+                ))}
+              </div>
             ))
           )}
         </ActionSheet>

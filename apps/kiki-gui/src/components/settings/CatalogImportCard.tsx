@@ -77,10 +77,12 @@ function catalogAddressRequired(item: CatalogProviderItem): boolean {
 export function CatalogImportPicker({
   configuredIds,
   onImported,
+  onPrepare,
 }: {
   /** Provider ids already configured: importing one of these updates it. */
   configuredIds: ReadonlySet<string>;
   onImported: () => Promise<void>;
+  onPrepare?: (item: CatalogProviderItem) => void;
 }) {
   const { client } = useConnection();
   const { t, tp, locale } = useI18n();
@@ -129,7 +131,8 @@ export function CatalogImportPicker({
               exists={configuredIds.has(item.id)}
               configuredIds={configuredIds}
               open={openId === item.id}
-              onOpen={() => { setOpenId(item.id); setResult(null); }}
+              onOpen={() => { if (onPrepare === undefined) { setOpenId(item.id); setResult(null); } else onPrepare(item); }}
+              preparingDraft={onPrepare !== undefined}
               onClose={() => { setOpenId(null); }}
               onImported={async (name, count) => {
                 setOpenId(null);
@@ -145,7 +148,7 @@ export function CatalogImportPicker({
   );
 }
 function CatalogRow({
-  item, exists, configuredIds, open, onOpen, onClose, onImported,
+  item, exists, configuredIds, open, onOpen, onClose, onImported, preparingDraft,
 }: {
   item: CatalogProviderItem;
   exists: boolean;
@@ -154,6 +157,7 @@ function CatalogRow({
   onOpen: () => void;
   onClose: () => void;
   onImported: (name: string, count: number) => Promise<void>;
+  preparingDraft: boolean;
 }) {
   const { t, tp } = useI18n();
   const formId = useId();
@@ -190,11 +194,11 @@ function CatalogRow({
           <button
             type="button"
             className={`${SECONDARY_BUTTON} shrink-0`}
-            aria-expanded={false}
-            aria-controls={formId}
+            aria-expanded={preparingDraft ? undefined : false}
+            aria-controls={preparingDraft ? undefined : formId}
             onClick={onOpen}
           >
-            {exists ? t('st.catalog.reimport') : t('st.catalog.add')}
+            {exists && !preparingDraft ? t('st.catalog.reimport') : t('st.catalog.add')}
           </button>
         ) : null}
       </div>
@@ -239,8 +243,8 @@ function ImportForm({
         ...(key.mode === 'set' && key.value !== '' ? { api_key: key.value } : {}),
       });
       await onImported(item.name, response.models_imported);
-    } catch (failure) {
-      setError({ tone: 'error', text: t('st.catalog.importFailed', { detail: errorText(locale, failure) }) });
+    } catch (error) {
+      setError({ tone: 'error', text: t('st.catalog.importFailed', { detail: errorText(locale, error) }) });
     } finally {
       setImporting(false);
     }

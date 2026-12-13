@@ -336,6 +336,38 @@ describe('server-v2 /api provider write endpoints', () => {
     ]);
   });
 
+  it('preserves Astra token limits after provider creation, reload and clearing only the input limit', async () => {
+    await boot();
+    const remoteId = 'gpt-6.3-astra';
+    const id = `my-openai/${remoteId}`;
+    const modelPath = `/api/models/${encodeURIComponent(id)}`;
+    const budgets = { max_context_size: 1_050_000, max_input_size: 922_000, max_output_size: 128_000 };
+    const created = await postJson('/api/providers', {
+      ...CREATE_BODY,
+      default_model: remoteId,
+      models: [{ remote_id: remoteId, ...budgets }, CREATE_BODY.models[1]],
+    });
+    expect(created.status).toBe(201);
+    expect((await readConfigToml())['models']).toMatchObject({ [id]: budgets });
+
+    await server!.close();
+    server = undefined;
+    await boot();
+    const listModel = async () => {
+      const { body } = await getJson<{ items: Array<Record<string, unknown>> }>('/api/models');
+      return body.data.items.find((model) => model['id'] === id);
+    };
+    expect(await listModel()).toMatchObject({ max_context_size: 1_050_000, max_input_size: 922_000 });
+    expect((await getJson(modelPath)).body.data).toMatchObject(budgets);
+
+    const cleared = await patchJson(modelPath, { max_input_size: null });
+    expect(cleared.body.code).toBe(0);
+    expect(cleared.body.data).toMatchObject({ max_context_size: 1_050_000, max_output_size: 128_000 });
+    expect(cleared.body.data).not.toHaveProperty('max_input_size');
+    expect(await listModel()).toMatchObject({ max_context_size: 1_050_000 });
+    expect(await listModel()).not.toHaveProperty('max_input_size');
+  });
+
   it('persists per-model auto_compact targets through provider creation and cold reload without rewriting existing usage', async () => {
     await boot(DEFAULTED_TOML.replace('max_context_size = 131072', 'max_context_size = 131072\nauto_compact = 100000') + '\n[loop_control]\nauto_compact = "85%"\n[models.k2.usage.main]\nauto_compact = 90000\n');
     await getJson('/api/models');
@@ -900,9 +932,9 @@ describe('server-v2 /api provider write endpoints', () => {
     expect(status).toBe(204);
 
     const providers = await getJson<{ items: Array<{ id: string }> }>('/api/providers');
-    expect(providers.body.data.items.map((p) => p.id).sort()).toEqual(['kimi', 'openai']);
+    expect(providers.body.data.items.map((p) => p.id).toSorted()).toEqual(['kimi', 'openai']);
     const models = await getJson<{ items: Array<{ id: string }> }>('/api/models');
-    expect(models.body.data.items.map((m) => m.id).sort()).toEqual(['gpt4o', 'k2']);
+    expect(models.body.data.items.map((m) => m.id).toSorted()).toEqual(['gpt4o', 'k2']);
   });
 
   it('maps an unknown provider id to 40412 on delete', async () => {

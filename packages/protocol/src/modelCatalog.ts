@@ -243,6 +243,8 @@ export const imagePolicyPatchSchema = /* @__PURE__ */ z
   .strict();
 export type ImagePolicyPatch = z.infer<typeof imagePolicyPatchSchema>;
 
+const modelInputSizeSchema = /* @__PURE__ */ z.number().int().min(1);
+
 /**
  * One configured model, as read back by `GET /models`. `id` is the local
  * alias (the `[models]` config key — what sessions, profiles and the default
@@ -258,6 +260,7 @@ export const modelCatalogItemSchema = /* @__PURE__ */ z.object({
   pricing_model: z.string().trim().min(1).optional(),
   display_name: z.string().min(1).optional(),
   max_context_size: z.number().int().min(0),
+  max_input_size: modelInputSizeSchema.optional(),
   auto_compact: z.number().int().positive().safe().optional(),
   context_strategy: contextStrategySchema.optional(),
   switch_mode: modelSwitchModeSchema.optional(),
@@ -369,6 +372,7 @@ export const discoveredModelSchema = /* @__PURE__ */ z.object({
   remote_id: z.string().min(1),
   display_name: z.string().optional(),
   max_context_size: z.number().int().min(1).optional(),
+  max_input_size: modelInputSizeSchema.optional(),
   max_output_size: z.number().int().min(1).optional(),
   default_effort: z.string().min(1).optional(),
   capabilities: z.array(z.string()).optional(),
@@ -543,7 +547,7 @@ export const modelEntitySchema = /* @__PURE__ */ z.object({
   pricing_model: z.string().trim().min(1).optional(),
   display_name: z.string().min(1).optional(),
   max_context_size: z.number().int().min(1).optional(),
-  max_input_size: z.number().int().min(1).optional(),
+  max_input_size: modelInputSizeSchema.optional(),
   max_output_size: z.number().int().min(1).optional(),
   auto_compact: z.number().int().positive().safe().optional(),
   context_strategy: contextStrategySchema.optional(),
@@ -605,7 +609,7 @@ export const patchModelRequestSchema = /* @__PURE__ */ z
     pricing_model: z.string().trim().min(1).nullable().optional(),
     display_name: z.string().min(1).nullable().optional(),
     max_context_size: z.number().int().min(1).nullable().optional(),
-    max_input_size: z.number().int().min(1).nullable().optional(),
+    max_input_size: modelInputSizeSchema.nullable().optional(),
     max_output_size: z.number().int().min(1).nullable().optional(),
     auto_compact: z.number().int().positive().safe().nullable().optional(),
     context_strategy: contextStrategySchema.nullable().optional(),
@@ -653,7 +657,7 @@ export const createModelRequestSchema = /* @__PURE__ */ z
     pricing_model: z.string().trim().min(1).optional(),
     display_name: z.string().min(1).optional(),
     max_context_size: z.number().int().min(1).optional(),
-    max_input_size: z.number().int().min(1).optional(),
+    max_input_size: modelInputSizeSchema.optional(),
     max_output_size: z.number().int().min(1).optional(),
     auto_compact: z.number().int().positive().safe().optional(),
     context_strategy: contextStrategySchema.optional(),
@@ -725,6 +729,7 @@ export type RevisionConflictDetails = z.infer<typeof revisionConflictDetailsSche
 const modelDraftSchema = /* @__PURE__ */ z.object({
   remote_id: z.string().min(1),
   max_context_size: z.number().int().min(1).optional(),
+  max_input_size: createModelRequestSchema.shape.max_input_size,
   display_name: z.string().min(1).optional(),
   capabilities: z.array(z.string()).optional(),
   max_output_size: z.number().int().min(1).optional(),
@@ -922,6 +927,32 @@ export const listCatalogProvidersResponseSchema = /* @__PURE__ */ z.object({
   items: z.array(catalogProviderItemSchema),
 });
 export type ListCatalogProvidersResponse = z.infer<typeof listCatalogProvidersResponseSchema>;
+
+export const modelSpecSchema = /* @__PURE__ */ z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  provider: z.string().min(1),
+  context: z.number().int().positive().optional(),
+  output: z.number().int().positive().optional(),
+  input: z.number().int().positive().optional(),
+  capabilities: z.array(z.string().min(1)).readonly().optional(),
+  efforts: z.array(z.string().min(1)).readonly().optional(),
+  source: z.enum(['official', 'models.dev']),
+});
+export type ModelSpec = z.infer<typeof modelSpecSchema>;
+
+export const modelSpecsResponseSchema = /* @__PURE__ */ z.object({
+  specs: z.array(modelSpecSchema).readonly(),
+  last_success: z.number().int().nonnegative().nullable(),
+  refresh_due: z.boolean(),
+  refreshing: z.boolean(),
+  failed: z.boolean(),
+});
+export type ModelSpecsResponse = z.infer<typeof modelSpecsResponseSchema>;
+
+export const refreshModelSpecsRequestSchema = /* @__PURE__ */ z.object({
+  force: z.boolean(),
+}).strict();
 
 export const getCatalogProviderResponseSchema = catalogProviderItemSchema;
 export type GetCatalogProviderResponse = z.infer<typeof getCatalogProviderResponseSchema>;

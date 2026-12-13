@@ -170,6 +170,8 @@ REST mcpRuntime: GET /mcp/runtime/servers
 REST executors: GET /executors
 REST catalogProviders: GET /catalog/providers
 REST catalogProvider: GET /catalog/providers/{providerId}
+REST catalogModelSpecs: GET /catalog/model-specs
+REST refreshCatalogModelSpecs: POST /catalog/model-specs
 REST oauthUsage: GET /oauth/usage
 REST nbSearchCapabilities: GET /nb-search/capabilities
 REST requestIdentity: GET /request-identity

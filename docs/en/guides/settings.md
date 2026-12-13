@@ -48,18 +48,28 @@ Preview shows every item that will be written, skipped, or blocked before anythi
 
 **Settings → Models & agents → Models** opens **Connections** (`/settings/ai?tab=providers`) by default. The other tabs are **Defaults** (`/settings/ai?tab=defaults`) and **Recipes** (`/settings/ai?tab=recipes`). The old `/settings/models` and `/settings/providers` addresses redirect to Connections. The status card reports which model new conversations use (or that none is connected) and shows connection and attention counts. When a connection needs a fix, a **Needs attention** list appears before the single **Connections** list. The **Command-line agents** and **Decision models** folds follow the list, then **Maintenance**.
 
-**Add connection** opens three choices: **Sign in with an account**, **Enter an API key**, and **Check for a sign-in already on this computer**. The account choice offers subscriptions such as Kimi Code, ChatGPT (Codex), Grok Build and GitHub Copilot; an account already connected is not offered again, and an expired sign-in is repaired on its existing row. For an API connection, choose **From the directory** to fill in an address and model list from models.dev, or **Enter it myself** to supply a protocol, address and key, including for a local server. Add a model in the form with **Add model**, then choose **Save provider**. Search covers every connection and the IDs and names of its models.
+Each row shows only the connection's name, status, model count and picker switch, with the management entry at its end; search matches connection names and the IDs and names of their models. The list orders by switch state first, enabled above disabled, then by full display name within each group: case-insensitive, Chinese by pinyin, digits in natural order, and ties by ID.
+
+A line above the list states whether model specifications come from models.dev or the built-in snapshot, when the last update succeeded, and offers a manual refresh. Opening the page updates them in the background when no usable cache exists yet or the last success is more than 24 hours old. A failed refresh keeps the saved specifications and is never reported as a successful update.
+
+**Add connection** opens three choices: **Sign in with an account**, **Enter an API key**, and **Check for a sign-in already on this computer**. The account choice offers subscriptions such as Kimi Code, ChatGPT (Codex), Grok Build and GitHub Copilot; an account already connected is not offered again, and an expired sign-in is repaired on its existing row. For an API connection, choose **From the directory** to fill in an address and model list from models.dev, or **Enter it myself** to supply a protocol, address and key, including for a local server.
+
+Chat connections share one dialog for adding and managing; plugin-provided and decision connections keep their own in-row editors. Connection details sit above; rarely changed settings such as protocol overrides and request defaults stay folded. Below, the left side lists models the service offers, searchable and multi-selectable, with a field for entering a model ID directly; the right side holds the selected models, and opening one shows its parameters in place, keeping the search and draft when you go back. Narrow screens switch between offered and selected instead of showing both.
+
+New models are saved with the connection, and every change stays in the draft until you save. The footer actions stay visible; closing with unsaved changes asks first, and focus returns to the row that opened the dialog.
+
+Model parameters follow the models.dev specifications. Fields are filled in automatically only when the match is unique and explicit — the exact ID, a verified alias, or one hit after normalizing. Similar or multiple candidates are left for you: open **Compare model specs**, search, and pick one. Limits that the provider itself declares are never overwritten, and values you edited by hand stay as they are. Models already configured can be compared the same way, filling empty fields only or ticking individual fields to overwrite. Protocol, key, billing and request identity are not copied from a specification.
 
 The **Command-line agents** fold holds local engines such as AGY CLI, Codex and Claude Code. Enable an engine there, then choose it from the conversation's runtime picker. **Let an outside client use Kiki** opens **Spaces & devices → Access → External clients** (`/settings/connection-services?tab=clients`); the old `/settings/external-clients` address redirects there. The **Devices** tab holds web access and the Cloudflare tunnel; **Other spaces** holds the spaces allowed to connect here.
 
-An account connection is created by its sign-in, so its row has no protocol, address or key to fill in. Expand it to see which account is behind it, what the vendor says it has left, and the action that changes the sign-in:
+An account connection is created by its sign-in, so its dialog has no protocol, address or key to fill in. Open the management entry to see which account is behind it, what the vendor says it has left, and the action that changes the sign-in. Signing in and out take effect immediately rather than with this draft's save or cancel:
 
 - **Connected** — the credential works, and Kiki renews it on its own. **Sign out** ends that sign-in inside Kiki and removes the models it added; at the provider you stay signed in.
 - **Sign-in expired** — the provider no longer accepts it. **Sign in again** replaces it on this same connection; nothing is added to the list.
 - **Sign-in didn't finish** — the flow ended without a credential: you declined it, the code expired, or it failed. One line says which, and the row is left as the server reports it.
 - **Waiting for you** — a sign-in is running, with the code, **Open verification page**, how long it stays valid, and **Cancel sign-in**.
 
-A completed sign-in adds that account's models to the catalog on the server. Expand its connection row to see its **Models** list and sign-in state.
+A completed sign-in adds that account's models to the catalog on the server. The **Models** list in its management entry shows those models along with the sign-in state.
 
 Signing out here affects Kiki only. The provider keeps its own record of your subscription, and signing in again reconnects the same account.
 
@@ -86,9 +96,9 @@ A reading timeout only bounds waiting; it never limits how much can be read. A c
 
 ## Models and Recipes
 
-**Settings → Models & agents → Models** opens **Connections** (`/settings/ai?tab=providers`). To edit a model, expand its connection row, open its **Models** list, and click the model; the full editor opens in a side panel. **Defaults** (`/settings/ai?tab=defaults`) sets the models used for other tasks, and **Recipes** (`/settings/ai?tab=recipes`) holds the Recipe library. `/settings/ai?tab=providers&model=<model id>` opens that model's editor directly.
+**Settings → Models & agents → Models** opens **Connections** (`/settings/ai?tab=providers`). To edit a model, choose the management entry at the end of its connection row and pick a selected model; its parameters open in place in the same dialog rather than a second form. **Defaults** (`/settings/ai?tab=defaults`) sets the models used for other tasks, and **Recipes** (`/settings/ai?tab=recipes`) holds the Recipe library. `/settings/ai?tab=providers&model=<model id>` opens that model's editor directly.
 
-In **Connections**, use the switch on a provider row or in its **Models** list to control what appears in the conversation’s model picker. Both switches start on. Turning off a provider hides all its models without changing their individual switches. The current conversation can keep using its model; the picker marks it as **Disabled** and it cannot be selected again while the switch is off. Plugins manage their own providers.
+In **Connections**, the switch on a provider row controls the whole connection and each model has its own switch in its dialog; together they decide what appears in the conversation’s model picker. Both switches start on. Turning off a provider hides all its models without changing their individual switches. The current conversation can keep using its model; the picker marks it as **Disabled** and it cannot be selected again while the switch is off. Plugins manage their own providers.
 
 Above the tabs, the **New sessions use** bar and the star on a model row set the global model for new sessions. The titles, fast model, and subagents listed beside it open **Defaults**, where you change them.
 
