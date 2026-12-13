@@ -44,6 +44,10 @@ export type GetTaskResponse = z.infer<typeof getTaskResponseSchema>;
 
 export const cancelTaskQuerySchema = /* @__PURE__ */ z.object({
   agent_id: z.string().min(1).optional(),
+  cleanup_only: z.preprocess((value) => value === 'true' ? true : value, z.literal(true).optional()),
+  queued_only: z.preprocess((value) => value === 'true' ? true : value, z.literal(true).optional()),
+}).refine(({ cleanup_only, queued_only }) => !(cleanup_only === true && queued_only === true), {
+  message: 'cleanup_only and queued_only are mutually exclusive',
 });
 export type CancelTaskQuery = z.infer<typeof cancelTaskQuerySchema>;
 

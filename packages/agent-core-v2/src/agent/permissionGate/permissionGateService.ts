@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Service } from '#/_base/di/service';
 import { LifecycleScope } from '#/app/scopes';
 import { ScopeActivation, registerScopedService } from '#/_base/di/scope';
@@ -47,6 +48,19 @@ export class AgentPermissionGate extends Service implements IAgentPermissionGate
 
   private async adjudicate(event: BeforeToolExecuteEvent): Promise<void> {
     const evaluation = await this.evaluate(event);
+    if (event.execution.revalidatePermissionOnDeferredStart === true) {
+      event.revalidatePermission?.(async (signal) => {
+        signal.throwIfAborted();
+        const current = await this.evaluate({ ...event, signal });
+        signal.throwIfAborted();
+        if (current?.result.kind === 'deny') throw new Error(current.result.message ?? 'Command denied.');
+        if (current?.result.kind === 'approve') return;
+        if (current === undefined && evaluation === undefined) return;
+        if (current?.result.kind === 'ask' && evaluation?.result.kind === 'ask' &&
+            current.policyName === evaluation.policyName && isDeepStrictEqual(current.result.reason, evaluation.result.reason)) return;
+        throw new Error('Command authorization changed while queued; it was not started.');
+      });
+    }
     if (evaluation === undefined) return;
     const { result, policyName } = evaluation;
     this.telemetry.track2('permission_policy_decision', {

@@ -299,7 +299,7 @@ export class AgentTranscriptLiveAdapter {
     readonly description: string;
     readonly status: string;
     readonly detached: boolean;
-    readonly startedAt: number;
+    readonly startedAt?: number;
   }): TranscriptOperation[] {
     if (info.status !== 'running') return [];
     this.subagentTaskIds.set(info.agentId, info.taskId);
@@ -319,7 +319,7 @@ export class AgentTranscriptLiveAdapter {
       description: info.description,
       agentId: info.agentId,
       outputTail: prev?.outputTail ?? '',
-      startedAt: prev?.startedAt ?? epochMsToIso(info.startedAt),
+      startedAt: prev?.startedAt ?? (info.startedAt === undefined ? undefined : epochMsToIso(info.startedAt)),
       endedAt: prev?.endedAt,
     }));
     return [{ op: 'task.upsert', task }];
@@ -1339,7 +1339,9 @@ export class AgentTranscriptLiveAdapter {
       exitCode?: number | null;
       collaborationTaskName?: string;
       stopReason?: string;
-      startedAt: number;
+      startedAt?: number;
+      queuedAt?: number;
+      heavyReason?: TranscriptTask['heavyReason'];
       endedAt: number | null;
     };
   }): TranscriptOperation[] {
@@ -1373,7 +1375,9 @@ export class AgentTranscriptLiveAdapter {
       command: info.command ?? prev?.command,
       agentId: info.agentId ?? prev?.agentId,
       outputTail: event.outputTail ?? prev?.outputTail ?? '',
-      startedAt: prev?.startedAt ?? epochMsToIso(info.startedAt),
+      queuedAt: prev?.queuedAt ?? (info.queuedAt === undefined ? undefined : epochMsToIso(info.queuedAt)),
+      heavyReason: info.heavyReason ?? prev?.heavyReason,
+      startedAt: prev?.startedAt ?? (info.startedAt === undefined ? undefined : epochMsToIso(info.startedAt)),
       endedAt: info.endedAt === null ? prev?.endedAt : epochMsToIso(info.endedAt),
       resultSummary: prev?.resultSummary,
       usage: prev?.usage,

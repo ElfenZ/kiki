@@ -153,6 +153,7 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
     usage: (query, options) => transport.json('/usage', { query, signal: options?.signal }),
     sessionUsageAccounting: (sessionId, options) => transport.json(`/usage/sessions/${encodeURIComponent(sessionId)}/accounting`, { signal: options?.signal }),
     requestGovernance: () => transport.json('/usage/realtime'),
+    localHeavyTasks: (sessionId) => transport.json('/usage/realtime/local-heavy-tasks', { query: { session_id: sessionId } }),
     agentActivity: () => transport.json('/usage/realtime/agents'),
     usageRescan: {
       status: () => transport.json('/usage/rescan'),

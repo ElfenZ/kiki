@@ -29,9 +29,12 @@ export interface BeforeResolveToolContext extends ToolExecutionHookContext {
   readonly tool: ExecutableTool;
 }
 
+export type DeferredPermissionCheck = (signal: AbortSignal) => Promise<void>;
+
 export interface BeforeExecuteDecision {
   readonly veto?: ExecutableToolResult;
   readonly executionMetadata?: unknown;
+  readonly revalidatePermission?: DeferredPermissionCheck;
   readonly permissionDecision?: 'approved' | 'rejected' | 'cancelled';
 }
 
@@ -39,6 +42,7 @@ export interface BeforeToolExecuteEvent extends ResolvedToolExecutionHookContext
   veto(result: ExecutableToolResult): void;
   allow(): void;
   pass(metadata?: unknown): void;
+  revalidatePermission?(check: DeferredPermissionCheck): void;
   waitUntil(factory: () => Promise<BeforeExecuteDecision | undefined>): void;
 }
 

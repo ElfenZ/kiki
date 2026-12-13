@@ -2821,6 +2821,7 @@ class FixtureServer {
         || path === '/usage/pricing'
         || path === '/usage/realtime'
         || path === '/usage/realtime/agents'
+        || path === '/usage/realtime/local-heavy-tasks'
         || path.startsWith('/usage/provider-quotas')
         || path === '/usage/rescan'
         || path === '/sessions/query'
@@ -2869,6 +2870,23 @@ class FixtureServer {
       return accounting === undefined
         ? this.envelope(res, null, 40404, 'no session accounting fixture for this scenario')
         : this.envelope(res, { ...accounting, freshness: accounting.freshness ?? 'current' });
+    }
+    if (path === '/usage/realtime/local-heavy-tasks' && method === 'GET') {
+      const config = this.config.local_heavy_tasks;
+      if (config === undefined) return this.failureEnvelope(res, 404, 40404, 'local heavy tasks not supported');
+      const items = (this.scenario?.data.localHeavyTasks ?? []).filter((task) =>
+        this.sessions.get(task.sessionId)?.tasks.find((row) => row.id === task.taskId)?.status !== 'cancelled');
+      return this.envelope(res, {
+        enabled: config.enabled, maxConcurrent: config.max_concurrent,
+        active: items.filter((task) => task.phase !== 'queued').length,
+        queued: items.filter((task) => task.phase === 'queued').length,
+        items: items.flatMap((task) => {
+          const session = this.sessions.get(task.sessionId)?.record;
+          const requested = query.get('session_id');
+          if (session === undefined || (requested === null ? session.private === true : task.sessionId !== requested)) return [];
+          return [{ ...task, sessionTitle: session.title }];
+        }),
+      });
     }
     if (path === '/usage/realtime' && method === 'GET') {
       if (this.requestGovernance === null) {
@@ -6200,6 +6218,9 @@ class FixtureServer {
     if (taskCancel !== null) {
       const task = session.tasks.find((t) => t.id === taskCancel[1]);
       if (task === undefined) return this.envelope(res, null, 40406, 'task.not_found');
+      if (query.get('cleanup_only') === 'true' && task.cleanup_pending !== true) return this.envelope(res, { cancelled: false }, 40904, 'task.already_finished');
+      if (query.get('queued_only') === 'true' && task.status !== 'queued') return this.envelope(res, { cancelled: false }, 40904, 'task.already_finished');
+      task.cleanup_pending = false;
       task.status = 'cancelled';
       task.completed_at = now();
       return this.envelope(res, { cancelled: true });

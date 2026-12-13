@@ -10,6 +10,12 @@ import {
   resolveForegroundCallerPolicy,
 } from '#/agent/task/foregroundPolicy';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
+import { IAgentPermissionPolicyService } from '#/agent/permissionPolicy/permissionPolicy';
+import { IAgentPermissionRulesService } from '#/agent/permissionRules/permissionRules';
+import { IAgentPlanService } from '#/features/plan/plan';
+import { ILocalHeavyTaskService, type LocalHeavyTaskReason } from '#/app/localHeavyTasks/localHeavyTasks';
+import type { RuntimeLease } from '#/runtime/runtime';
+import { QueuedBashProcess } from './queuedBashProcess';
 import { LOOP_CONTROL_SECTION, type LoopControl } from '#/agent/loop/configSection';
 import { resolveAgentTaskConfig } from '#/agent/task/configSection';
 import { IConfigService } from '#/app/config/config';
@@ -29,6 +35,8 @@ import {
   DEFAULT_TOOL_RESULT_MAX_CHARS,
   ToolAccesses,
   type ExecutableToolResult,
+  type ExecutableToolContext,
+  type RunnableToolExecution,
   type ToolExecution,
   type ToolUpdate,
 } from '#/tool/toolContract';
@@ -106,6 +114,18 @@ function withoutAutoBackgroundOnTimeout(description: string): string {
 const MAX_CONCURRENT_LOCAL_FOREGROUND_BASH = Math.max(4, Math.min(6, Math.floor(availableParallelism() / 3)));
 let activeLocalForegroundBash = 0;
 const localForegroundBashWaitQueue: Array<() => void> = [];
+const localForegroundSlotWakes = new Set<() => void>();
+
+function tryLocalForegroundBashSlot(): (() => void) | undefined {
+  if (activeLocalForegroundBash >= MAX_CONCURRENT_LOCAL_FOREGROUND_BASH) return undefined;
+  activeLocalForegroundBash++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseLocalForegroundBashCount();
+  };
+}
 
 function releaseLocalForegroundBashCount(): void {
   const next = localForegroundBashWaitQueue.shift();
@@ -113,6 +133,7 @@ function releaseLocalForegroundBashCount(): void {
     next();
   } else {
     activeLocalForegroundBash = Math.max(0, activeLocalForegroundBash - 1);
+    for (const wake of localForegroundSlotWakes) wake();
   }
 }
 
@@ -195,6 +216,10 @@ export class BashTool implements IBashTool {
     @ref(IAgentScopeContext) private readonly scope?: LiveRef<IAgentScopeContext>,
     @ref(IAgentGoalService) private readonly goals?: LiveRef<IAgentGoalService>,
     @ref(ILogService) private readonly log?: LiveRef<ILogService>,
+    @ref(ILocalHeavyTaskService) private readonly heavyTasks?: LiveRef<ILocalHeavyTaskService>,
+    @ref(IAgentPermissionRulesService) private readonly permissionRules?: LiveRef<IAgentPermissionRulesService>,
+    @ref(IAgentPlanService) private readonly plan?: LiveRef<IAgentPlanService>,
+    @ref(IAgentPermissionPolicyService) private readonly permissionPolicy?: LiveRef<IAgentPermissionPolicyService>,
   ) {}
 
   private allowBackground(): boolean {
@@ -246,7 +271,7 @@ export class BashTool implements IBashTool {
     }
     const shellContext = { runtimeId: runtime.identity.runtimeId, cwd, pathClass: runtime.environment.pathClass };
     const preview = args.command.length > 50 ? `${sliceUtf16(args.command, 0, 50)}…` : args.command;
-    return {
+    const execution: RunnableToolExecution = {
       accesses: runtime.environment.shellName === 'bash' && isConcurrencySafeBash(args.command)
         ? ToolAccesses.readAll() : ToolAccesses.all(),
       description: args.run_in_background
@@ -261,10 +286,18 @@ export class BashTool implements IBashTool {
       },
       approvalRule: toolApprovalRule(this.name, args.command, runtime, target.host),
       sessionApprovalRule: JSON.stringify(['Bash', shellContext.runtimeId, cwd, args.command]),
+      revalidatePermissionOnDeferredStart: runtime.identity.runtimeId === 'local' && input.lifetime !== 'service',
       shellContext,
       matchesRule: (ruleArgs, mode = 'all') => matchesBashRuleSubject(ruleArgs, args.command, mode),
-      execute: async ({ signal, steerSignal, skipUnstartedToolsOnInput, onUpdate, onForegroundTaskStart, callerKind, foregroundStartedAt }) => {
-        const result = await this.execution(input, signal, steerSignal, onUpdate, onForegroundTaskStart, callerKind, foregroundStartedAt, skipUnstartedToolsOnInput);
+      execute: async (context) => {
+        const { signal, steerSignal, skipUnstartedToolsOnInput, onUpdate, onForegroundTaskStart, callerKind, foregroundStartedAt } = context;
+        const scheduler = this.heavyTasks?.current;
+        const reason = runtime.identity.runtimeId === 'local' && input.lifetime !== 'service'
+          ? scheduler?.classify(runtime.identity.workspaceId, input.command, input.heavy === true)
+          : undefined;
+        const result = scheduler !== undefined && reason !== undefined
+          ? await this.runHeavy(input, context, scheduler, reason, runtime.identity.workspaceId, execution)
+          : await this.execution(input, signal, steerSignal, onUpdate, onForegroundTaskStart, callerKind, foregroundStartedAt, skipUnstartedToolsOnInput);
         const enabled = resolveAgentTaskConfig(this.config)?.bashFileToolHints === true;
         const hint = target.host === undefined && !this.runtime.inspect().identity.runtimeId.startsWith('ssh:')
           ? bashFileToolHint(args.command, this.ctx, enabled) : undefined;
@@ -278,6 +311,7 @@ export class BashTool implements IBashTool {
         return tagSshResult(noted, runtime);
       },
     };
+    return execution;
   }
 
   private spawn(
@@ -287,6 +321,7 @@ export class BashTool implements IBashTool {
     command: string,
     local: boolean,
     signal?: AbortSignal,
+    confirmLaunchCleanup?: true,
   ): Promise<IHostProcess> {
     if (!local && env.shellName === 'powershell') {
       return processService.spawn(env.shellPath, ['-Command', command], {
@@ -308,6 +343,7 @@ export class BashTool implements IBashTool {
       env: noninteractiveEnv,
       ownedProcessTree: env.osKind === 'Windows',
       ownedProcessLifetime: local && env.osKind === 'Windows' ? 'owner' : undefined,
+      confirmLaunchCleanup,
       signal,
     });
   }
@@ -656,7 +692,7 @@ export class BashTool implements IBashTool {
             };
       return this.backgroundStartedResult(
         taskId,
-        proc,
+        proc.pid,
         description,
         labels,
         startsInBackground ? undefined : builder,
@@ -690,7 +726,7 @@ export class BashTool implements IBashTool {
                 };
         return this.backgroundStartedResult(
           taskId,
-          proc,
+          proc.pid,
           description,
           labels,
           builder,
@@ -704,6 +740,210 @@ export class BashTool implements IBashTool {
       collectForegroundOutput = false;
       releaseBashSlot();
     }
+  }
+
+  private async runHeavy(
+    args: BashInput,
+    context: ExecutableToolContext,
+    scheduler: ILocalHeavyTaskService,
+    reason: LocalHeavyTaskReason,
+    workspaceId: string,
+    execution: RunnableToolExecution,
+  ): Promise<ExecutableToolResult> {
+    const validation = this.validateRunRequest(args, context.signal);
+    if (validation !== undefined) return validation;
+    const startsInBackground = args.run_in_background === true;
+    const callerPolicy = resolveForegroundCallerPolicy({
+      scope: this.scope?.current,
+      goals: this.goals?.current,
+      toolPolicy: this.toolPolicy,
+      callerKind: context.callerKind,
+    });
+    const skip = context.skipUnstartedToolsOnInput ?? this.skipUnstartedToolsOnInputEnabled();
+    const steer = !startsInBackground && (skip || callerPolicy.canRunInBackground) ? context.steerSignal : undefined;
+    const skipResult = { isError: false, output: 'New input arrived before this command started; it was not started. Read the new input before deciding whether to run it.' } as const;
+    if (skip && steer?.aborted === true) return skipResult;
+    const autoBackground = callerPolicy.canRunInBackground && this.autoBackgroundOnTimeout();
+    const foregroundTimeoutMs = normalizeTimeoutMs(args.timeout, false);
+    const timeoutMs = startsInBackground
+      ? args.disable_timeout ? undefined : normalizeTimeoutMs(args.timeout, true)
+      : resolveForegroundAutoDetachTimeoutMs(foregroundTimeoutMs, callerPolicy.autoBackgroundMainWait && autoBackground) ?? foregroundTimeoutMs;
+    const spawnBudgetMs = startsInBackground || (autoBackground && callerPolicy.autoBackgroundMainWait)
+      ? BASH_SPAWN_HANDSHAKE_TIMEOUT_MS
+      : Math.min(BASH_SPAWN_HANDSHAKE_TIMEOUT_MS, foregroundTimeoutMs);
+    const description = taskDescription(args);
+    const toolCallId = context.callerKind === 'user_shell' ? undefined : context.toolCallId;
+    const taskId = this.tasks.allocateTaskId!('bash');
+    const queuedAt = Date.now();
+    const builder = new ToolOutputAccumulator();
+    const approvedMode = this.permissionMode.mode;
+    const approvalBasis = () => JSON.stringify([
+      this.plan?.current?.isActive,
+      this.permissionRules?.current?.rules,
+      this.permissionRules?.current?.sessionApprovalRulePatterns,
+      this.config.get('permission'),
+    ]);
+    const approvedRules = approvalBasis();
+    const toolCall = { type: 'function', id: context.toolCallId, name: this.name, arguments: JSON.stringify(args) } as const;
+    const evaluate = (signal: AbortSignal) => this.permissionPolicy?.current?.evaluate({
+      args, execution, signal, toolCall, toolCalls: [toolCall], tool: this,
+      turnId: context.turnId, trace: context.trace,
+      permissionAuthority: context.callerKind === 'user_shell' ? 'owner' : undefined,
+    });
+    const before = context.revalidatePermission === undefined ? await evaluate(context.signal) : undefined;
+    if (before?.result.kind === 'deny') return { isError: true, output: before.result.message ?? 'Command denied.' };
+    if (context.signal.aborted) return { isError: true, output: 'Aborted before command started' };
+    if (skip && steer?.aborted === true) return skipResult;
+    let lease: RuntimeLease | undefined;
+    let admitted = false;
+    const queuedSubscriptions: Array<{ dispose(): void }> = [];
+    let releaseForeground: (() => void) | undefined;
+    let updates = !startsInBackground;
+    const releaseSlot = () => { releaseForeground?.(); releaseForeground = undefined; };
+    let admission;
+    try {
+      admission = scheduler.enqueue({
+        sessionId: this.ctx.sessionId, agentId: this.scope!.current!.agentId,
+        taskId, toolCallId, queuedAt, reason,
+      });
+    } catch (error) {
+      return { isError: true, output: error instanceof Error ? error.message : String(error) };
+    }
+    const wake = () => scheduler.wake();
+    const release = () => {
+      for (const subscription of queuedSubscriptions.splice(0)) subscription.dispose();
+      localForegroundSlotWakes.delete(wake);
+      releaseSlot();
+      if (lease !== undefined) {
+        if (!isConcurrencySafeBash(args.command)) lease.runtime.pathIndex?.notifyExternalChange();
+        lease.dispose();
+        lease = undefined;
+      }
+    };
+    const processTask = new QueuedBashProcess(args.command, description, queuedAt, reason, toolCallId, admission, release,
+      () => { releaseSlot(); wake(); },
+      (kind, text) => {
+        if (!updates) return;
+        context.onUpdate?.({ kind, text });
+        builder.write(text);
+        if (builder.totalChars > DEFAULT_TOOL_RESULT_MAX_CHARS) this.tasks.persistOutput(taskId);
+      });
+    const assertAuthority = (detached: boolean) => {
+      if (!this.toolPolicy.isToolActive('Bash') || this.permissionMode.mode !== approvedMode || approvalBasis() !== approvedRules ||
+          (detached && !this.allowBackground())) {
+        throw new Error('Command authorization changed while queued; it was not started.');
+      }
+    };
+    const cancelIfRevoked = () => {
+      const current = this.tasks.getTask(taskId);
+      if (admitted || current?.status !== 'queued') return;
+      try {
+        assertAuthority(current.detached === true);
+      } catch (error) {
+        void this.tasks.stop(taskId, error instanceof Error ? error.message : String(error)).catch(() => {});
+      }
+    };
+    const stopBeforeReceipt = () => { void this.tasks.stop(taskId, 'Aborted before command started').catch(() => {}); };
+    if (startsInBackground) context.signal.addEventListener('abort', stopBeforeReceipt, { once: true });
+    try {
+      await this.tasks.queueProcessTask!(processTask, {
+        taskId, queuedAt, detached: startsInBackground, lifetime: 'finite', timeoutMs,
+        autoBackgroundOnTimeout: autoBackground, detachTimeoutMs: this.detachTimeoutMs(),
+        signal: context.signal, steerSignal: steer, skipSteerBeforeStart: skip,
+        steerDetachable: callerPolicy.canRunInBackground,
+      }, (sink, control) => {
+        localForegroundSlotWakes.add(wake);
+        queuedSubscriptions.push(this.permissionMode.onDidChangeMode(cancelIfRevoked));
+        queuedSubscriptions.push(this.config.onDidSectionChange(({ domain }) => {
+          if (domain === 'permission' || domain === 'permissionRules' || domain === 'toolPolicy') queueMicrotask(cancelIfRevoked);
+        }));
+        admission.ready(() => {
+          sink.signal.throwIfAborted();
+          const detached = this.tasks.getTask(taskId)?.detached === true;
+          if (!detached) {
+            releaseForeground = tryLocalForegroundBashSlot();
+            if (releaseForeground === undefined) return false;
+          }
+          try {
+            assertAuthority(detached);
+            control.reserve();
+            admitted = true;
+            for (const subscription of queuedSubscriptions.splice(0)) subscription.dispose();
+            return true;
+          } catch (error) {
+            releaseSlot();
+            throw error;
+          }
+        });
+        return processTask.launch(sink, control, async (signal) => {
+          if (context.revalidatePermission !== undefined) {
+            await abortable(context.revalidatePermission(signal), signal);
+          } else {
+            const evaluation = await abortable(Promise.resolve(evaluate(signal)), signal);
+            if (evaluation?.result.kind === 'deny') throw new Error(evaluation.result.message ?? 'Command denied.');
+            if (evaluation?.result.kind !== 'approve' && (evaluation?.policyName !== before?.policyName ||
+                evaluation?.result.kind !== before?.result.kind || JSON.stringify(evaluation?.result.reason) !== JSON.stringify(before?.result.reason))) {
+              throw new Error('Command authorization changed while queued; it was not started.');
+            }
+          }
+          assertAuthority(this.tasks.getTask(taskId)?.detached === true);
+        }, (spawnSignal) => {
+          lease = acquireToolRuntime(this.runtime, args.host, ['process']);
+          const view = new RuntimeWorkspaceView(lease.runtime, inspectAgentWorkspaceRoots(this.runtime, this.workspaceCtx));
+          const effectiveCwd = view.resolve(args.cwd ?? view.workDir, view.workDir, this.permissionMode.mode === 'yolo');
+          if (lease.runtime.identity.runtimeId !== 'local' || lease.runtime.identity.workspaceId !== workspaceId || effectiveCwd !== execution.shellContext?.cwd) {
+            throw new Error('Command workspace changed while queued; it was not started.');
+          }
+          spawnSignal.throwIfAborted();
+          const env = lease.runtime.environment;
+          const command = env.osKind === 'Windows' && env.shellName === 'bash' ? rewriteWindowsNullRedirect(args.command) : args.command;
+          return this.spawn(lease.runtime.process!, env, effectiveCwd, command, true, undefined, true);
+        }, spawnBudgetMs, startsInBackground ? undefined : () => {
+          if (this.tasks.getTask(taskId)?.detached !== true) {
+            context.onForegroundTaskStart?.(taskId, callerPolicy.canRunInBackground ? undefined : { steerDetachable: false });
+          }
+        });
+      });
+    } catch (error) {
+      release();
+      admission.release();
+      return { isError: true, output: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (startsInBackground) context.signal.removeEventListener('abort', stopBeforeReceipt);
+    }
+
+    if (startsInBackground) {
+      if (context.signal.aborted) return { isError: true, output: 'Aborted before command started' };
+      return this.queuedResult(taskId, false);
+    }
+    context.onUpdate?.({ kind: 'status', text: `Local heavy task queued: ${taskId}` });
+    if (steer !== undefined && this.tasks.getTask(taskId)?.status === 'queued') context.onForegroundTaskQueued?.();
+    try {
+      const releaseReason = await this.tasks.waitForForegroundRelease(taskId);
+      const current = this.tasks.getTask(taskId);
+      if (releaseReason === 'detached' || releaseReason === 'timeout_detached') {
+        if (current?.kind === 'process' && current.pid !== undefined) {
+          return this.backgroundStartedResult(taskId, current.pid, description, { title: 'Moved to background', brief: `Backgrounded ${taskId}` }, builder,
+            steer?.aborted === true ? 'steer_detached' : 'foreground_detached');
+        }
+        return this.queuedResult(taskId, true);
+      }
+      if (skip && steer?.aborted === true && current?.startedAt === undefined && current?.cleanupPending !== true) return skipResult;
+      return await this.foregroundCompletionResult(taskId, undefined, builder, foregroundTimeoutMs);
+    } finally {
+      updates = false;
+      releaseSlot();
+      scheduler.wake();
+    }
+  }
+
+  private queuedResult(taskId: string, detachedForeground: boolean): ExecutableToolResult & { readonly brief: string } {
+    return {
+      isError: false,
+      allowsTurnEndWithSendMessage: detachedForeground ? undefined : true,
+      output: `task_id: ${taskId}\nstatus: queued\nLocal heavy task accepted; process start has not been confirmed. Completion arrives automatically.`,
+      brief: `Queued ${taskId}`,
+    };
   }
 
   private validateRunRequest(
@@ -725,12 +965,12 @@ export class BashTool implements IBashTool {
 
   private async foregroundCompletionResult(
     taskId: string,
-    proc: IHostProcess,
+    proc: IHostProcess | undefined,
     builder: ToolOutputAccumulator,
     foregroundTimeoutMs: number,
   ): Promise<ExecutableToolResult> {
     const current = this.tasks.getTask(taskId);
-    const exitCode = current?.kind === 'process' ? current.exitCode : proc.exitCode;
+    const exitCode = current?.kind === 'process' ? current.exitCode : proc?.exitCode ?? null;
     let result: ToolOutputAccumulatorResult;
     if (current?.cleanupPending === true) {
       const reason =
@@ -789,7 +1029,7 @@ export class BashTool implements IBashTool {
 
   private backgroundStartedResult(
     taskId: string,
-    proc: IHostProcess,
+    pid: number,
     description: string,
     labels: { title: string; brief: string },
     builder = new ToolOutputAccumulator(),
@@ -798,7 +1038,7 @@ export class BashTool implements IBashTool {
     const status = this.tasks.getTask(taskId)?.status ?? 'running';
     const metadata =
       `task_id: ${taskId}\n` +
-      `pid: ${String(proc.pid)}\n` +
+      `pid: ${String(pid)}\n` +
       `description: ${description}\n` +
       `status: ${status}\n` +
       `automatic_notification: true\n` +

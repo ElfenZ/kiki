@@ -191,6 +191,7 @@ export interface PromptSubmittedEvent {
 }
 
 export type TaskLifecycleStatus =
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -203,7 +204,9 @@ export interface TaskInfoBase {
   readonly description: string;
   readonly status: TaskLifecycleStatus;
   readonly detached?: boolean;
-  readonly startedAt: number;
+  readonly startedAt?: number;
+  readonly queuedAt?: number;
+  readonly heavyReason?: 'builtin' | 'agent' | 'rule';
   readonly endedAt: number | null;
   readonly stopReason?: string;
   readonly cleanupPending?: boolean;
@@ -214,7 +217,8 @@ export interface TaskInfoBase {
 export interface ProcessTaskInfo extends TaskInfoBase {
   readonly kind: 'process';
   readonly command: string;
-  readonly pid: number;
+  readonly pid?: number;
+  readonly toolCallId?: string;
   readonly exitCode: number | null;
 }
 

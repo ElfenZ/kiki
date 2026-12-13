@@ -1082,6 +1082,10 @@ export class KikiClient {
     return this.run(() => this.rest.sessions.endEphemeral(sessionId, { worktree }));
   }
 
+  getLocalHeavyTasks(sessionId?: string): Promise<import('@kiki/protocol').LocalHeavyTaskSnapshot> {
+    return this.run(() => this.rest.localHeavyTasks(sessionId));
+  }
+
   getRequestGovernance(): Promise<import('@kiki/protocol').RequestGovernanceSnapshot> {
     return this.run(() => this.rest.requestGovernance());
   }

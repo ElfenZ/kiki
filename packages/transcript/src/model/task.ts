@@ -5,6 +5,7 @@ import type { StepUsage } from './turn';
 export type TaskKind = 'shell' | 'subagent' | 'tool' | 'other';
 
 export type TaskState =
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -60,6 +61,8 @@ export interface TranscriptTask extends ContentWindow {
   readonly agentId?: AgentId;
   /** Tail of captured output; appended via `append { target: 'task' }`. */
   readonly outputTail: string;
+  readonly queuedAt?: string;
+  readonly heavyReason?: 'builtin' | 'agent' | 'rule';
   readonly startedAt?: string;
   readonly endedAt?: string;
   /** One-line result summary (`subagent.completed`). */

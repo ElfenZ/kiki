@@ -4,7 +4,7 @@
  * and stay unit-testable without a DOM.
  */
 
-import type { Task, Workspace } from '@kiki/protocol';
+import { isTaskActive, type Task, type Workspace } from '@kiki/protocol';
 
 /**
  * The three fields recency ordering reads. The metadata-only catalog entry
@@ -32,7 +32,7 @@ export function compareWorkspacesByRecency<T extends WorkspaceRecencyFields>(a: 
 }
 
 export function sortWorkspacesByRecency<T extends WorkspaceRecencyFields>(workspaces: readonly T[]): T[] {
-  return [...workspaces].sort(compareWorkspacesByRecency);
+  return [...workspaces].toSorted(compareWorkspacesByRecency);
 }
 
 /**
@@ -43,7 +43,7 @@ export function sortWorkspacesByRecency<T extends WorkspaceRecencyFields>(worksp
 export function sortWorkspacesByPinnedThenRecency<T extends WorkspaceRecencyFields & Pick<Workspace, 'pinned'>>(
   workspaces: readonly T[],
 ): T[] {
-  return [...workspaces].sort((a, b) => {
+  return [...workspaces].toSorted((a, b) => {
     if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
     return compareWorkspacesByRecency(a, b);
   });
@@ -69,9 +69,9 @@ export function filterWorkspaces<T extends Pick<Workspace, 'name' | 'root'>>(
 
 /** Running work first, then newest-created first within each status tier. */
 export function sortTasks(tasks: readonly Task[]): Task[] {
-  return [...tasks].sort((a, b) => {
-    if ((a.status === 'running') !== (b.status === 'running')) {
-      return a.status === 'running' ? -1 : 1;
+  return [...tasks].toSorted((a, b) => {
+    if (isTaskActive(a.status) !== isTaskActive(b.status)) {
+      return isTaskActive(a.status) ? -1 : 1;
     }
     return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
   });

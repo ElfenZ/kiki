@@ -718,7 +718,7 @@ export class AgentToolExecutorService implements IAgentToolExecutorService {
         task: {
           accesses: execution.schedulingAccesses ?? execution.accesses ?? ToolAccesses.all(),
           execute: async (taskSignal) =>
-            this.runSingleExecution(call, execution, executionMetadata, options, taskSignal, effectiveForegroundPolicy),
+            this.runSingleExecution(call, execution, executionMetadata, options, taskSignal, effectiveForegroundPolicy, decision?.revalidatePermission),
         },
         resolvedAccesses: execution.accesses,
         stopBatchAfterThis: execution.stopBatchAfterThis,
@@ -851,6 +851,7 @@ export class AgentToolExecutorService implements IAgentToolExecutorService {
     options: ToolExecutorExecuteOptions,
     signal: AbortSignal,
     foregroundPolicy: ToolForegroundPolicy,
+    revalidatePermission?: import('./toolHooks').DeferredPermissionCheck,
   ): Promise<ToolExecutionRunResult> {
     const foregroundStartedAt = Date.now();
     if (signal.aborted) {
@@ -956,16 +957,22 @@ export class AgentToolExecutorService implements IAgentToolExecutorService {
         steerSignal,
         skipUnstartedToolsOnInput: options.skipUnstartedToolsOnInput,
         foregroundStartedAt,
+        revalidatePermission,
         onUpdate: (update) => {
           if (effectiveSignal.aborted) return;
           this.dispatchToolProgress(call, update, options);
         },
+        onForegroundTaskQueued: foregroundPolicy === 'detachable_task' && steerSignal !== undefined
+          ? () => this.markPreemptibleForegroundTool(options.turnId, call.toolCall.id)
+          : undefined,
         onForegroundTaskStart: foregroundPolicy === 'detachable_task'
           ? (taskId, startOptions) => {
               registeredForegroundTaskId = taskId;
               registeredTaskSteerDetachable = startOptions?.steerDetachable ?? true;
               if (registeredTaskSteerDetachable && steerSignal !== undefined) {
                 this.markPreemptibleForegroundTool(options.turnId, call.toolCall.id);
+              } else {
+                this.unmarkPreemptibleForegroundTool(options.turnId, call.toolCall.id);
               }
               if (steerSignal?.aborted === true) detachRegisteredTaskOnSteer();
             }

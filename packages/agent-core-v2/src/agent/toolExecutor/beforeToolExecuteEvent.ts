@@ -11,6 +11,7 @@ import type {
 import type {
   BeforeExecuteDecision,
   BeforeToolExecuteEvent,
+  DeferredPermissionCheck,
   ResolvedToolExecutionHookContext,
 } from './toolHooks';
 
@@ -34,6 +35,7 @@ export class BeforeToolExecuteEventImpl implements BeforeToolExecuteEvent {
   private _vetoResult: ExecutableToolResult | undefined;
   private _finalAllowed = false;
   private _passMetadata: unknown;
+  private _permissionCheck?: DeferredPermissionCheck;
   private readonly _pendingVetos: PendingVetoFactory[] = [];
   private _open = true;
 
@@ -62,6 +64,15 @@ export class BeforeToolExecuteEventImpl implements BeforeToolExecuteEvent {
   pass(metadata?: unknown): void {
     this.assertOpen('pass');
     this._passMetadata ??= metadata;
+  }
+
+  revalidatePermission(check: DeferredPermissionCheck): void {
+    this.assertOpen('revalidatePermission');
+    this._permissionCheck = check;
+  }
+
+  get permissionCheck(): DeferredPermissionCheck | undefined {
+    return this._permissionCheck;
   }
 
   waitUntil(factory: PendingVetoFactory): void {
@@ -118,6 +129,8 @@ export class BeforeToolExecuteEmitter extends Emitter<BeforeToolExecuteEvent> {
       if (decision?.veto !== undefined) return { veto: decision.veto };
       passMetadata ??= decision?.executionMetadata;
     }
-    return passMetadata === undefined ? undefined : { executionMetadata: passMetadata };
+    return passMetadata === undefined && event.permissionCheck === undefined
+      ? undefined
+      : { executionMetadata: passMetadata, revalidatePermission: event.permissionCheck };
   }
 }

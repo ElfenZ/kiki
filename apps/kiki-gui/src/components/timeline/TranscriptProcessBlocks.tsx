@@ -45,10 +45,11 @@ import {
   TASK_SUMMARY_ROOTS,
 } from '../ContentContinuation';
 import { DisclosureChevron, Icon, OutcomeMark, Spinner } from '../icons';
+import { LocalHeavyToolQueue } from '../LocalHeavyTasksStatus';
 import { Markdown } from '../Markdown';
 import { RelativeTime } from '../RelativeTime';
 import { resolveSubagentToolCalls, type SubagentToolCalls } from '../subagentToolCalls';
-import { useContentContinuation, useTranscriptDetail } from '../transcriptDetail';
+import { useContentContinuation, useTranscriptDetail, useTranscriptTarget } from '../transcriptDetail';
 import { ActivityRow, ACTIVITY_BODY_INDENT, TimelineDivider } from './ActivityRow';
 import { AgentTurnOutcomeLine } from './AgentTurnOutcomeLine';
 import { CopyButton } from './ContentCopyButton';
@@ -86,6 +87,7 @@ if (import.meta.env.MODE === 'test') {
 
 export const ShellMessage = memo(function ShellMessage({ block }: { block: ShellBlock }) {
   const { t } = useI18n();
+  const target = useTranscriptTarget();
   const [open, setOpen] = useState(false);
   useFindReveal(block.id, open, setOpen);
   const preview = latestLineOf(block.output);
@@ -101,7 +103,7 @@ export const ShellMessage = memo(function ShellMessage({ block }: { block: Shell
 
   return (
     <ActivityRow
-      attrs={{ 'data-shell': true }}
+      attrs={{ 'data-shell': true, 'data-shell-call-id': block.commandId }}
       glyph={<Icon name="terminal" />}
       tone={block.done && block.isError === true ? 'danger' : 'plain'}
       label={t('transcript.shell')}
@@ -125,6 +127,9 @@ export const ShellMessage = memo(function ShellMessage({ block }: { block: Shell
       expanded={open}
       onToggle={() => { setOpen((value) => !value); }}
       ariaLabel={open ? t('transcript.showLess') : t('transcript.showMore')}
+      aside={!block.done && target !== undefined ? (
+        <LocalHeavyToolQueue sessionId={target.sessionId} agentId={target.agentId} toolCallId={block.commandId} />
+      ) : undefined}
       status={
         <OutcomeMark
           state={!block.done ? 'running' : block.isError === true ? 'failed' : 'done'}

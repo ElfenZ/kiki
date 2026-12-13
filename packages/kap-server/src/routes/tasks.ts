@@ -12,6 +12,7 @@ import {
   IAgentLifecycleService,
   IAgentTaskService,
   ISessionContext,
+  ILocalHeavyTaskService,
   ISessionIndex,
   MAIN_AGENT_ID,
   getLiveSessionById,
@@ -28,6 +29,7 @@ import {
   getTaskResponseSchema,
   listTasksQuerySchema,
   listTasksResponseSchema,
+  type CancelTaskQuery,
   type Task,
   type TaskKind,
   type TaskStatus,
@@ -116,7 +118,7 @@ export function registerTasksRoutes(app: RouteHost, core: Scope): void {
         return;
       }
       const all = resolved.tasks?.list(false, query.status === undefined ? offset + pageSize + 1 : undefined) ?? [];
-      const matching = query.status === undefined ? all : all.filter((task) => task.status === query.status);
+      const matching = query.status === undefined ? all : all.filter((task) => mapStatus(task.status) === query.status);
       const page = matching.slice(offset, offset + pageSize);
       const has_more = matching.length > offset + pageSize;
       const fresh = await mapBounded(page, LIVE_TASK_SNAPSHOT_CONCURRENCY, async (info) =>
@@ -232,7 +234,7 @@ export function registerTasksRoutes(app: RouteHost, core: Scope): void {
         return;
       }
 
-      const query = req.query as { agent_id?: string };
+      const query = req.query as CancelTaskQuery;
       const resolved = await resolveSessionTasks(core, session_id, query.agent_id);
       if (resolved.kind === 'session_not_found') {
         reply.send(sessionNotFound(session_id, req.id));
@@ -248,8 +250,16 @@ export function registerTasksRoutes(app: RouteHost, core: Scope): void {
         reply.send(taskNotFound(session_id, task_id, req.id));
         return;
       }
-      const wireStatus = toWireTask(session_id, found).status;
-      if (isTerminalStatus(wireStatus) && found.cleanupPending !== true) {
+      const wireStatus = mapStatus(found.status);
+      if (query.queued_only === true && (found.status !== 'queued' ||
+        !core.accessor.get(ILocalHeavyTaskService).snapshot().items.some((item) =>
+          item.sessionId === session_id && item.agentId === (query.agent_id ?? MAIN_AGENT_ID) &&
+          item.taskId === task_id && item.phase === 'queued'
+        ))) {
+        reply.send(taskAlreadyFinished(session_id, task_id, wireStatus, req.id, `Task ${task_id} is no longer waiting to start`));
+        return;
+      }
+      if ((query.cleanup_only === true || isTerminalStatus(wireStatus)) && found.cleanupPending !== true) {
         reply.send(taskAlreadyFinished(session_id, task_id, wireStatus, req.id));
         return;
       }
@@ -551,8 +561,9 @@ function mapKind(k: AgentTaskInfo['kind']): TaskKind {
 
 function mapStatus(s: AgentTaskInfo['status']): TaskStatus {
   switch (s) {
+    case 'queued':
     case 'running':
-      return 'running';
+      return s;
     case 'completed':
       return 'completed';
     case 'failed':
@@ -582,7 +593,11 @@ function toWireTask(
   output?: { preview: string; bytes: number },
 ): Task {
   const status = mapStatus(info.status);
-  const createdIso = new Date(info.startedAt).toISOString();
+  const startedIso = info.startedAt === undefined ? undefined : new Date(info.startedAt).toISOString();
+  const process = info.kind === 'process' ? info : undefined;
+  const queuedIso = process?.queuedAt === undefined ? undefined : new Date(process.queuedAt).toISOString();
+  const createdIso = queuedIso ?? startedIso;
+  if (createdIso === undefined) throw new Error('Missing task creation timestamp');
   const base: Task = {
     id: info.taskId,
     session_id: sessionId,
@@ -590,7 +605,10 @@ function toWireTask(
     description: info.description,
     status,
     created_at: createdIso,
-    started_at: createdIso,
+    started_at: startedIso,
+    queued_at: queuedIso,
+    heavy_reason: process?.heavyReason,
+    tool_call_id: info.kind === 'process' ? info.toolCallId : undefined,
     run_in_background: info.detached ?? true,
     cleanup_pending: info.cleanupPending,
     receipt: info.receipt,
@@ -657,10 +675,11 @@ function taskAlreadyFinished(
   tid: string,
   currentStatus: TaskStatus,
   requestId: string,
+  message = `task ${tid} already finished (status: ${currentStatus})`,
 ): unknown {
   return {
     code: ErrorCode.TASK_ALREADY_FINISHED,
-    msg: `task ${tid} already finished (status: ${currentStatus})`,
+    msg: message,
     data: { cancelled: false },
     request_id: requestId,
     details: { current_status: currentStatus },

@@ -322,6 +322,7 @@ export const getTasksPayloadSchema = /* @__PURE__ */ z.object({
 });
 
 const taskLifecycleStatusSchema = /* @__PURE__ */ z.enum([
+  'queued',
   'running',
   'completed',
   'failed',
@@ -335,7 +336,9 @@ const taskInfoBaseFields = {
   description: z.string(),
   status: taskLifecycleStatusSchema,
   detached: z.boolean().optional(),
-  startedAt: z.number(),
+  startedAt: z.number().optional(),
+  queuedAt: z.number().optional(),
+  heavyReason: z.enum(['builtin', 'agent', 'rule']).optional(),
   endedAt: z.union([z.number(), z.null()]),
   stopReason: z.string().optional(),
   cleanupPending: z.boolean().optional(),
@@ -350,7 +353,8 @@ export const agentTaskInfoSchema = /* @__PURE__ */ z.discriminatedUnion('kind', 
   z.object({
     kind: z.literal('process'),
     command: z.string(),
-    pid: z.number(),
+    pid: z.number().optional(),
+    toolCallId: z.string().optional(),
     exitCode: z.union([z.number(), z.null()]),
     ...taskInfoBaseFields,
   }),

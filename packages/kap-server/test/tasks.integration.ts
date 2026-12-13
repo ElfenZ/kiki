@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   IAgentLifecycleService,
   IAgentTaskService,
+  ILocalHeavyTaskService,
   ISessionContext,
   getLiveSessionById,
   IModelCatalog,
@@ -16,6 +17,8 @@ import {
   ISessionManager,
   type AgentTask,
 } from '@kiki/agent-core-v2';
+import type { QueuedProcessTaskControl } from '@kiki/agent-core-v2/agent/task/task';
+import type { AgentTaskSink } from '@kiki/agent-core-v2/agent/task/types';
 import { listAgentTasksResponseSchema, type ListAgentTasksResponse } from '@kiki/protocol';
 import { HttpChannel } from '@kiki/klient/http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -184,6 +187,55 @@ describe('server-v2 /api/sessions/{sid}/tasks', () => {
       },
     };
   }
+
+  it('cancels only the same waiting heavy task and rejects stale requests at starting and running', async () => {
+    const sessionId = await createSession();
+    const tasks = await mainAgentTasks(sessionId);
+    const heavyTasks = server!.core.accessor.get(ILocalHeavyTaskService);
+    const queue = async (taskId: string) => {
+      const queuedAt = Date.now();
+      const admission = heavyTasks.enqueue({ sessionId, agentId: 'main', taskId, queuedAt, reason: 'agent' });
+      const launched = Promise.withResolvers<{ sink: AgentTaskSink; control: QueuedProcessTaskControl }>();
+      await tasks.queueProcessTask!({
+        idPrefix: 'bash', kind: 'process', description: 'Controlled task',
+        start: () => { throw new Error('queued tasks use launch'); },
+        toInfo: (base) => ({ ...base, kind: 'process', command: 'echo fixture', queuedAt, exitCode: null }),
+        releaseAdmission: admission.release,
+      }, { taskId, queuedAt, skipSteerBeforeStart: false, terminalNotificationSuppressed: true }, async (sink, control) => {
+        launched.resolve({ sink, control });
+        await new Promise<void>((resolve) => sink.signal.addEventListener('abort', () => resolve(), { once: true }));
+        admission.release();
+        await sink.settle({ status: 'killed' });
+      });
+      return { admission, ...await launched.promise, path: `/api/sessions/${sessionId}/tasks/${taskId}:cancel` };
+    };
+    const waiting = await queue('bash-00000001');
+    expect((await postJson(waiting.path + '?queued_only=true')).body).toMatchObject({ code: 0, data: { cancelled: true } });
+    expect(waiting.sink.signal.aborted).toBe(true);
+
+    const starting = await queue('bash-00000002');
+    starting.admission.ready(() => { starting.control.reserve(); return true; });
+    await starting.admission.admitted;
+    expect(tasks.getTask('bash-00000002')?.status).toBe('queued');
+    expect((await postJson(starting.path + '?queued_only=true')).body).toMatchObject({ code: 40904, data: { cancelled: false } });
+    expect(starting.sink.signal.aborted).toBe(false);
+    starting.admission.running(starting.control.started());
+    expect((await postJson(starting.path + '?queued_only=true')).body).toMatchObject({ code: 40904, data: { cancelled: false } });
+    expect(starting.sink.signal.aborted).toBe(false);
+    expect((await postJson(starting.path)).body).toMatchObject({ code: 0, data: { cancelled: true } });
+    expect(starting.sink.signal.aborted).toBe(true);
+  });
+
+  it('does not interrupt a running task from a stale cleanup-only retry', async () => {
+    const sessionId = await createSession();
+    const tasks = await mainAgentTasks(sessionId);
+    const id = tasks.registerTask(fakeTask('process'));
+    await flush();
+    const path = `/api/sessions/${sessionId}/tasks/${id}:cancel`;
+    expect((await postJson(path + '?cleanup_only=true')).body).toMatchObject({ code: 40904, data: { cancelled: false } });
+    expect(tasks.getTask(id)?.status).toBe('running');
+    expect((await postJson(path)).body.code).toBe(0);
+  });
 
   it('returns an empty list when the session has no main agent (gap G10)', async () => {
     const id = await createSession();

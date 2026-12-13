@@ -63,6 +63,10 @@ import {
   TERMINAL_STATUSES,
   type AgentTaskInfoBase,
   type AgentTaskSettlement,
+  type AgentTaskSink,
+  type AgentTaskTerminalStatus,
+  type ProcessTaskInfoBase,
+  type QueuedProcessTask,
 } from './types';
 import { renderNotificationXml } from './notificationXml';
 
@@ -97,6 +101,8 @@ import {
   type ForegroundTaskReleaseReason,
   type IAgentTaskEntry,
   type RegisterAgentTaskOptions,
+  type QueueProcessTaskOptions,
+  type QueuedProcessTaskControl,
 } from './task';
 import { resolveAgentTaskConfig } from './configSection';
 import { readCommittedAgentRunOutcomes } from './agentOutcome';
@@ -246,6 +252,7 @@ interface BufferedTaskOutput {
 
 interface ManagedTask extends BufferedTaskOutput {
   readonly task: AgentTask | undefined;
+  readonly queuedTask?: QueuedProcessTask;
   readonly handle: ITaskHandle | undefined;
   readonly toInfoFn?: (base: AgentTaskInfoBase) => AgentTaskInfo;
   readonly forceStopFn?: () => Promise<void>;
@@ -253,7 +260,9 @@ interface ManagedTask extends BufferedTaskOutput {
   outputLimitTripped: boolean;
   status: AgentTaskStatus;
   options: RegisterAgentTaskOptions & { description?: string };
-  readonly startedAt: number;
+  startedAt?: number;
+  readonly queuedAt?: number;
+  reservedAt?: number;
   readonly ownerTurnId?: number;
   readonly goalId?: string;
   endedAt: number | null;
@@ -790,6 +799,25 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
   }
 
   registerTask(task: AgentTask, options: RegisterAgentTaskOptions = {}): string {
+    return this.registerTaskEntry(task, options).taskId;
+  }
+
+  async queueProcessTask(
+    task: QueuedProcessTask,
+    options: QueueProcessTaskOptions,
+    launch: (sink: AgentTaskSink, control: QueuedProcessTaskControl) => Promise<void>,
+  ): Promise<void> {
+    const durable = Promise.withResolvers<void>();
+    this.registerTaskEntry(task, options, { task, options, durable, launch });
+    await durable.promise;
+  }
+
+  private registerTaskEntry(task: AgentTask, options: RegisterAgentTaskOptions, queue?: {
+    readonly task: QueuedProcessTask;
+    readonly options: QueueProcessTaskOptions;
+    readonly durable: ReturnType<typeof Promise.withResolvers<void>>;
+    readonly launch: (sink: AgentTaskSink, control: QueuedProcessTaskControl) => Promise<void>;
+  }): ManagedTask {
     const detached = options.detached ?? true;
     const timeoutMs = options.timeoutMs ?? task.timeoutMs;
     const entryOptions: RegisterAgentTaskOptions = {
@@ -808,14 +836,16 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     const entry: ManagedTask = {
       taskId: options.taskId ?? generateTaskId(task.idPrefix),
       task,
+      queuedTask: queue?.task,
       handle: undefined,
       outputChunks: [],
       outputSizeBytes: 0,
       retainedOutputBytes: 0,
       outputLimitTripped: false,
-      status: 'running',
+      status: queue === undefined ? 'running' : 'queued',
       options: entryOptions,
-      startedAt: restored?.startedAt ?? Date.now(),
+      startedAt: queue === undefined ? restored?.startedAt ?? Date.now() : undefined,
+      queuedAt: queue?.options.queuedAt,
       ownerTurnId: restored === undefined ? (options.ownerTurnId ?? this.loop.status().activeTurnId) : restored.ownerTurnId,
       goalId: restored === undefined ? this.currentGoal()?.goalId : restored.goalId,
       terminalNotificationSuppressed: options.terminalNotificationSuppressed,
@@ -828,7 +858,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
       outputWriteQueue: Promise.resolve(),
       pendingOutput: [],
       pendingOutputBytes: 0,
-      outputPersistStarted: (detached || restored !== undefined) && options.deferVisibility !== true,
+      outputPersistStarted: queue === undefined && (detached || restored !== undefined) && options.deferVisibility !== true,
       waiters: [],
       terminalFired: false,
       timedOut: false,
@@ -840,13 +870,14 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     this.ghosts.delete(entry.taskId);
     this.fireWorkChange();
 
-    if (timeoutMs !== undefined && timeoutMs > 0) {
+    if (queue === undefined && timeoutMs !== undefined && timeoutMs > 0) {
       this.armManagerTimeout(entry, timeoutMs);
     }
 
-    entry.lifecyclePromise = Promise.resolve()
-      .then(() =>
-        task.start({
+    const initial = queue === undefined ? Promise.resolve() : this.persistQueued(entry, queue.durable);
+    entry.lifecyclePromise = initial
+      .then(() => {
+        const sink: AgentTaskSink = {
           signal: entry.abortController.signal,
           appendOutput: (chunk) => {
             this.appendOutput(entry, chunk);
@@ -856,11 +887,15 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
             entry.outputSizeBytes += Buffer.byteLength(text, 'utf-8');
             this.appendRetainedOutput(entry, text, Buffer.byteLength(text, 'utf-8'));
           },
-          settle: (settlement) =>
-            this.settleTask(entry, coerceTimeoutSettlement(entry, settlement)),
-        }),
-      )
+          settle: (settlement) => {
+            if (this.restoreDisposed) entry.queuedTask?.releaseAdmission();
+            return this.settleTask(entry, coerceTimeoutSettlement(entry, settlement));
+          },
+        };
+        return queue === undefined ? task.start(sink) : queue.launch(sink, this.queuedProcessControl(entry));
+      })
       .catch(async (error: unknown) => {
+        if (queue !== undefined && !entry.visible) return;
         if ((error as { code?: unknown } | null)?.code === 'os.process.kill_failed') {
           await this.retainCleanupFailure(entry, error);
           return;
@@ -879,15 +914,68 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
           stopReason: status === 'failed' ? errorMessage(error) : undefined,
         });
       });
-    if (detached && options.deferVisibility !== true) {
+    if (queue === undefined && detached && options.deferVisibility !== true) {
       void this.persistLive(entry);
       this.recordTaskStarted(this.toInfo(entry));
     }
-    this.installForegroundSignal(entry);
-    return entry.taskId;
+    this.installForegroundSignal(entry, queue?.options);
+    return entry;
   }
 
-  async recordCompletedTask(info: AgentTaskInfo & { readonly status: Exclude<AgentTaskStatus, 'running'> }, finalOutput: string): Promise<void> {
+  private persistQueued(entry: ManagedTask, durable: ReturnType<typeof Promise.withResolvers<void>>): Promise<void> {
+    const saved = this.persistence.writeTask(this.toInfo(entry));
+    entry.persistWriteQueue = saved.catch(() => {});
+    return saved.then(durable.resolve, (error) => {
+      entry.visible = false;
+      this.tasks.delete(entry.taskId);
+      this.localTaskIds.delete(entry.taskId);
+      entry.foregroundSignalCleanup?.();
+      this.fireWorkChange();
+      durable.reject(error);
+      throw error;
+    });
+  }
+
+  private queuedProcessControl(entry: ManagedTask): QueuedProcessTaskControl {
+    return {
+      reserve: () => {
+        entry.abortController.signal.throwIfAborted();
+        if (this.restoreDisposed || this.exitSuppressionArmed || this.executionControl.isHeld() || this.isSessionArchivedSafe()) {
+          throw new DOMException('Session is not accepting execution.', 'AbortError');
+        }
+        this.assertCanRegister(this.startsDetached(entry));
+        entry.reservedAt = Date.now();
+      },
+      started: () => {
+        const startedAt = Date.now();
+        entry.startedAt = startedAt;
+        entry.status = 'running';
+        const reservedAt = entry.reservedAt!;
+        entry.reservedAt = undefined;
+        this.fireWorkChange();
+        const timeoutMs = entry.options.timeoutMs;
+        if (timeoutMs !== undefined && timeoutMs > 0) {
+          const elapsed = this.isDetached(entry) ? 0 : Math.max(0, startedAt - reservedAt);
+          this.armManagerTimeout(entry, Math.max(1, timeoutMs - elapsed));
+        }
+        if (this.isDetached(entry)) {
+          this.startOutputPersist(entry);
+          this.recordTaskStarted(this.toInfo(entry));
+        }
+        void this.persistLive(entry);
+        return startedAt;
+      },
+      unconfirmedCleanup: (error) => this.retainCleanupFailure(entry, error),
+      confirmedCleanup: () => {
+        entry.cleanupFailure = undefined;
+        this.clearCleanupReverifyTimer(entry);
+        entry.cleanupReverifyAttempts = 0;
+        this.fireWorkChange();
+      },
+    };
+  }
+
+  async recordCompletedTask(info: AgentTaskInfo & { readonly status: AgentTaskTerminalStatus }, finalOutput: string): Promise<void> {
     const terminal = { ...info, detached: true,
       terminalNotificationSuppressed: info.terminalNotificationSuppressed || undefined };
     const wakeToken = terminal.terminalNotificationSuppressed !== true
@@ -1719,6 +1807,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     const foregroundRelease = entry.foregroundRelease;
     if (foregroundRelease === undefined) return this.toInfo(entry);
 
+    if (entry.status === 'queued' && entry.reservedAt === undefined) entry.options = { ...entry.options, detached: true };
     entry.foregroundRelease = undefined;
     this.fireWorkChange();
     entry.foregroundSignalCleanup?.();
@@ -1731,9 +1820,9 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
       onDetach?.();
     } catch {
     }
-    this.startOutputPersist(entry);
+    if (entry.status === 'running') this.startOutputPersist(entry);
     void this.persistLive(entry);
-    if (entry.visible) this.recordTaskStarted(this.toInfo(entry));
+    if (entry.visible && entry.status === 'running') this.recordTaskStarted(this.toInfo(entry));
     foregroundRelease.resolve(viaTimeout ? 'timeout_detached' : 'detached');
     return this.toInfo(entry);
   }
@@ -1743,14 +1832,14 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     if (timeoutMs === undefined) return;
     const effectiveTimeoutMs =
       timeoutMs > 0 && entry.options.detachTimeoutMode === 'total_budget'
-        ? timeoutMs - Math.max(0, Date.now() - entry.startedAt)
+        ? timeoutMs - Math.max(0, Date.now() - (entry.startedAt ?? Date.now()))
         : timeoutMs;
     entry.options = { ...entry.options, timeoutMs: Math.max(effectiveTimeoutMs, 0) };
     if (entry.timeoutHandle !== undefined) {
       clearTimeout(entry.timeoutHandle);
       entry.timeoutHandle = undefined;
     }
-    if (timeoutMs > 0) {
+    if (entry.startedAt !== undefined && timeoutMs > 0) {
       if (effectiveTimeoutMs <= 0) {
         void this.terminateWithGrace(entry, {
           abortReason: 'Timed out',
@@ -1788,7 +1877,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
       if (entry.options.timeoutMs !== undefined && detachTimeoutMs <= entry.options.timeoutMs) {
         return false;
       }
-      if (detachTimeoutMs - Math.max(0, Date.now() - entry.startedAt) <= 0) {
+      if (detachTimeoutMs - Math.max(0, Date.now() - (entry.startedAt ?? Date.now())) <= 0) {
         return false;
       }
     }
@@ -1957,7 +2046,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
         this.fireWorkChange();
       }
       await this.runWithWakeToken(this.pendingWakeTokenFor(entry), async () => {
-        if (entry.visible && (this.isDetached(entry) || entry.outputPersistStarted ||
+        if (entry.visible && (this.isDetached(entry) || entry.queuedAt !== undefined || entry.outputPersistStarted ||
           (entry.finalOutput !== undefined && Buffer.byteLength(entry.finalOutput, 'utf-8') > MAX_OUTPUT_BYTES))) {
           await this.commitTerminal(entry);
         }
@@ -2049,9 +2138,12 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
 
   async stopAllOnExit(reason: string): Promise<readonly AgentTaskInfo[]> {
     await this.suppressAllTerminalNotifications();
-    if (this.keepAliveOnExit()) return [];
-    if (this.executionControl.isHeld()) await this.syncPausedRequiredAgents();
-    const stopping = this.list(true).filter(info => !this.hasPausedExecution(info)).map(info => this.stopForSessionClose(info.taskId, reason));
+    const keepAlive = this.keepAliveOnExit();
+    if (!keepAlive && this.executionControl.isHeld()) await this.syncPausedRequiredAgents();
+    const stopping = this.list(true)
+      .filter(info => keepAlive ? info.status === 'queued' : !this.hasPausedExecution(info))
+      .map(info => this.stopForSessionClose(info.taskId, reason));
+    if (keepAlive) return (await Promise.all(stopping)).filter((info): info is AgentTaskInfo => info !== undefined);
     const stopped = await Promise.all(stopping);
     await Promise.all(this.pendingSettlements);
     const notifications = [...this.tasks.values()].map(entry => entry.notificationPromise).filter(pending => pending !== undefined);
@@ -2108,21 +2200,21 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     for (const entry of this.tasks.values()) {
       this.clearCleanupReverifyTimer(entry);
     }
-    if (!this.keepAliveOnExit()) {
-      for (const entry of this.tasks.values()) {
-        if (TERMINAL_STATUSES.has(entry.status) && entry.cleanupFailure === undefined) continue;
-        if (entry.timeoutHandle !== undefined) {
-          clearTimeout(entry.timeoutHandle);
-          entry.timeoutHandle = undefined;
-        }
-        if (this.hasPausedExecution(this.toInfo(entry))) continue;
-        if (entry.handle !== undefined) {
-          entry.handle.cancel();
-        } else {
-          entry.abortController.abort(SESSION_CLOSED_REASON);
-        }
-        this.forceStopOnDispose(entry);
+    const keepAlive = this.keepAliveOnExit();
+    for (const entry of this.tasks.values()) {
+      if (keepAlive && entry.status !== 'queued') continue;
+      if (TERMINAL_STATUSES.has(entry.status) && entry.cleanupFailure === undefined) continue;
+      if (entry.timeoutHandle !== undefined) {
+        clearTimeout(entry.timeoutHandle);
+        entry.timeoutHandle = undefined;
       }
+      if (this.hasPausedExecution(this.toInfo(entry))) continue;
+      if (entry.handle !== undefined) {
+        entry.handle.cancel();
+      } else {
+        entry.abortController.abort(SESSION_CLOSED_REASON);
+      }
+      this.forceStopOnDispose(entry);
     }
     return super.dispose();
   }
@@ -2132,7 +2224,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
       entry.forceStopFn ??
       (entry.task === undefined ? undefined : entry.task.forceStop?.bind(entry.task));
     if (forceStop === undefined) return;
-    void Promise.resolve().then(forceStop).catch((error) => this.retainCleanupFailure(entry, error));
+    void Promise.resolve().then(forceStop).then(() => entry.queuedTask?.releaseAdmission(), (error) => this.retainCleanupFailure(entry, error));
   }
 
   private keepAliveOnExit(): boolean {
@@ -2223,7 +2315,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
   private activeTaskCount(): number {
     let count = 0;
     for (const entry of this.tasks.values()) {
-      if (!TERMINAL_STATUSES.has(entry.status) && this.startsDetached(entry)) count++;
+      if ((entry.status === 'running' || (entry.reservedAt !== undefined && entry.status === 'queued')) && this.startsDetached(entry)) count++;
     }
     return count;
   }
@@ -2348,7 +2440,9 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
           status: 'lost',
           endedAt: info.endedAt ?? Date.now(),
           stopReason: [
-            info.kind === 'agent' && (info.executorProtocol ?? info.executorId ?? 'native') === 'native'
+            info.status === 'queued'
+              ? 'Interrupted when the host restarted before command start was confirmed. It will not be replayed.'
+              : info.kind === 'agent' && (info.executorProtocol ?? info.executorId ?? 'native') === 'native'
               ? 'Interrupted when the host process restarted before the subagent finished; resume this subagent to inspect its last persisted step and continue.'
               : 'Execution tracking was not reattached when this agent scope was restored. The external execution outcome is unconfirmed.',
             info.kind === 'agent' && info.agentId !== undefined
@@ -2630,6 +2724,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     const handoffToken = entry.visible && this.isDetached(entry) ? this.beginTimingHandoff(info) : undefined;
     let handedOff = false;
     entry.status = settlement.status;
+    entry.queuedTask?.releaseAdmission();
     entry.endedAt = Date.now();
     entry.stopReason =
       settlement.stopReason ?? (settlement.status === 'killed' ? entry.stopReason : undefined);
@@ -2652,7 +2747,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
           entry.terminalNotificationSuppressed = true;
           this.fireWorkChange();
         }
-        if (entry.visible && (this.isDetached(entry) || entry.outputPersistStarted ||
+        if (entry.visible && (this.isDetached(entry) || entry.queuedAt !== undefined || entry.outputPersistStarted ||
           (entry.finalOutput !== undefined && Buffer.byteLength(entry.finalOutput, 'utf-8') > MAX_OUTPUT_BYTES))) {
           await this.commitTerminal(entry);
         }
@@ -2805,13 +2900,14 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
   }
 
   private recordTaskTerminated(info: AgentTaskInfo, outputTail?: string): void {
+    if (info.status === 'queued') return;
     void this.dispatcher.dispatch(new TaskTerminated({ info, outputTail }));
     const errorMessage =
       info.stopReason === undefined ? undefined : extractRedactedErrorSummary(info.stopReason, 240);
     this.telemetry.track2('background_task_completed', {
       task_id: info.taskId,
       kind: info.kind,
-      duration_ms: info.endedAt !== null ? info.endedAt - info.startedAt : null,
+      duration_ms: info.endedAt !== null && info.startedAt !== undefined ? info.endedAt - info.startedAt : null,
       status: info.status,
       ...(errorMessage === undefined ? {} : { error_message: errorMessage }),
     });
@@ -3264,7 +3360,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     for (const resolve of waiters) resolve();
   }
 
-  private installForegroundSignal(entry: ManagedTask): void {
+  private installForegroundSignal(entry: ManagedTask, queued?: QueueProcessTaskOptions): void {
     const signal = entry.options.signal;
     const steerSignal = entry.options.steerSignal;
     if (signal === undefined && steerSignal === undefined) return;
@@ -3306,7 +3402,13 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
     if (steerSignal !== undefined) {
       const detachFromSteer = (): void => {
         if (this.isDetached(entry) || signal?.aborted === true) return;
-        this.detachEntry(entry, false);
+        if (queued?.skipSteerBeforeStart === true && entry.status === 'queued') {
+          void this.stop(entry.taskId, 'New input arrived before the command started.').catch((error) => {
+            this.log.error('could not cancel queued task', { taskId: entry.taskId, error });
+          });
+        } else if (queued?.steerDetachable !== false) {
+          this.detachEntry(entry, false);
+        }
       };
       if (steerSignal.aborted) {
         detachFromSteer();
@@ -3327,7 +3429,7 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
   }
 
   private toInfo(entry: ManagedTask): AgentTaskInfo {
-    const base: AgentTaskInfoBase = {
+    const base: ProcessTaskInfoBase = {
       taskId: entry.taskId,
       description: entry.task?.description ?? entry.options.description ?? '',
       status: entry.status,
@@ -3346,8 +3448,10 @@ export class AgentTaskService extends Disposable implements IAgentTaskService {
       receipt: entry.receipt,
       receiptVerification: entry.receiptVerification,
     };
-    if (entry.toInfoFn) return entry.toInfoFn(base);
-    return entry.task!.toInfo(base);
+    if (entry.queuedTask !== undefined) return entry.queuedTask.toInfo(base);
+    const startedBase = { ...base, startedAt: entry.startedAt! };
+    if (entry.toInfoFn) return entry.toInfoFn(startedBase);
+    return entry.task!.toInfo(startedBase);
   }
 }
 
@@ -3609,7 +3713,7 @@ function buildAgentTaskNotificationBody(info: AgentTaskInfo, continuation?: Agen
     return `${baseLine} The child is currently running a local turn and cannot be resumed concurrently.`;
   }
   if (info.kind === 'process') {
-    const elapsed = info.endedAt === null ? 'unknown' : String(Math.max(0, info.endedAt - info.startedAt));
+    const elapsed = info.endedAt === null || info.startedAt === undefined ? 'unknown' : String(Math.max(0, info.endedAt - info.startedAt));
     return `${baseLine} Exit code: ${info.exitCode ?? 'unavailable'}. Duration: ${elapsed} ms.`;
   }
   return baseLine;

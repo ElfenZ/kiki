@@ -7,7 +7,7 @@ import {
   type AgentTaskInfo, type Scope, type SessionSummary,
 } from '@kiki/agent-core-v2';
 import {
-  agentTaskSummarySchema, taskReceiptSchema, agentRunSourceSchema,
+  agentTaskSummarySchema, taskReceiptSchema, agentRunSourceSchema, localHeavyTaskReasonSchema,
   type AgentTaskSummary, type AgentTasksFailure, type ListAgentTasksQuery,
   type ListAgentTasksResponse,
 } from '@kiki/protocol';
@@ -131,14 +131,16 @@ async function mapBounded<T, R>(
 
 const storedBaseSchema = z.object({
   taskId: z.string().regex(taskIdPattern), description: z.string(),
-  status: z.enum(['running', 'completed', 'failed', 'timed_out', 'killed', 'lost']),
-  startedAt: z.number().min(0).max(8640000000000000),
+  status: z.enum(['queued', 'running', 'completed', 'failed', 'timed_out', 'killed', 'lost']),
+  startedAt: z.number().min(0).max(8640000000000000).optional(),
+  queuedAt: z.number().min(0).max(8640000000000000).optional(),
+  heavyReason: localHeavyTaskReasonSchema.optional(),
   endedAt: z.number().min(0).max(8640000000000000).nullable(),
   detached: z.boolean().optional(), cleanupPending: z.boolean().optional(), stopReason: z.string().optional(), ownerAgentId: z.string().optional(),
   receipt: z.unknown().optional(), receiptVerification: z.enum(['verified', 'legacy_unverified', 'invalid']).optional(),
 });
 const storedTaskSchema = z.discriminatedUnion('kind', [
-  storedBaseSchema.extend({ kind: z.literal('process'), command: z.string(), exitCode: z.number().int().nullable() }),
+  storedBaseSchema.extend({ kind: z.literal('process'), command: z.string(), toolCallId: z.string().optional(), exitCode: z.number().int().nullable() }),
   storedBaseSchema.extend({ kind: z.literal('agent'), agentId: z.string().optional(), profile: z.string().optional(), subagentType: z.string().optional(), model: z.string().optional(), thinkingEffort: z.string().optional(), thinkingEffortExplicit: z.boolean().optional(), executorId: z.string().optional(), executorProtocol: z.string().optional(), parentToolCallId: z.string().optional(), sourceRef: agentRunSourceSchema.optional() }),
   storedBaseSchema.extend({ kind: z.literal('question') }),
   storedBaseSchema.extend({ kind: z.literal('media') }),
@@ -170,14 +172,16 @@ function storedTask(value: unknown, taskId: string): z.infer<typeof storedTaskSc
 
 function toSummary(sessionId: string, ownerId: string, source: 'live' | 'persisted', info: z.infer<typeof storedTaskSchema>): AgentTaskSummary {
   const receipt = taskReceiptSchema.safeParse(info.receipt);
-  const created = new Date(info.startedAt).toISOString();
+  const started = info.startedAt === undefined ? undefined : new Date(info.startedAt).toISOString();
+  const queued = info.queuedAt === undefined ? undefined : new Date(info.queuedAt).toISOString();
   return agentTaskSummarySchema.parse({
     id: info.taskId, session_id: sessionId, owner_agent_id: ownerId, source,
     kind: info.kind === 'process' ? 'bash' : info.kind === 'agent' ? 'subagent' : 'tool',
     description: info.description,
     status: info.status === 'killed' ? 'cancelled'
       : info.status === 'timed_out' || info.status === 'lost' ? 'failed' : info.status,
-    created_at: created, started_at: created,
+    created_at: queued ?? started, started_at: started, queued_at: queued, heavy_reason: info.heavyReason,
+    tool_call_id: info.kind === 'process' ? info.toolCallId : undefined,
     completed_at: info.endedAt === null ? undefined : new Date(info.endedAt).toISOString(),
     run_in_background: info.detached ?? true,
     cleanup_pending: info.cleanupPending,

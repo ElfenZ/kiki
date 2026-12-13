@@ -71,6 +71,7 @@ export const CONNECTION_OPERATIONS = {
   modelAliases: ['GET', '/model-aliases'], modelAlias: ['GET', '/model-aliases/{aliasName}'],
   providers: ['GET', '/providers'], auth: ['GET', '/auth'],
   configRead: ['GET', '/config'], usage: ['GET', '/usage'], requestGovernance: ['GET', '/usage/realtime'],
+  localHeavyTasks: ['GET', '/usage/realtime/local-heavy-tasks'],
   agentActivity: ['GET', '/usage/realtime/agents'],
   usagePricing: ['GET', '/usage/pricing'], usageRescanStatus: ['GET', '/usage/rescan'],
   usageImportList: ['GET', '/usage/imports'], usageImportExport: ['POST', '/usage/imports:export'],

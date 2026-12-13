@@ -331,8 +331,8 @@ export function countLostSubtreeTasks(
       if (task.status !== 'lost') continue;
       if (seenTaskIds.has(task.taskId)) continue;
       if (agentId === root.id && task.ownerTurnId !== undefined && task.ownerTurnId !== receipt.turnId) continue;
-      const taskTimestamp = task.endedAt ?? task.startedAt;
-      if (task.startedAt < receipt.startedAt && taskTimestamp < receipt.startedAt) continue;
+      const taskTimestamp = task.endedAt ?? task.startedAt ?? 0;
+      if ((task.startedAt ?? taskTimestamp) < receipt.startedAt && taskTimestamp < receipt.startedAt) continue;
       if (task.kind === 'agent' && task.agentId !== undefined) {
         const childCompletedAt = agents?.[task.agentId]?.completedAt;
         if (childCompletedAt !== undefined && childCompletedAt > taskTimestamp) continue;

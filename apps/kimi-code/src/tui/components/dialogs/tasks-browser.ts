@@ -54,6 +54,7 @@ export interface TasksBrowserProps {
 }
 
 const STATUS_LABEL: Record<BackgroundTaskStatus, string> = {
+  queued: 'queued',
   running: 'running',
   completed: 'completed',
   failed: 'failed',
@@ -78,6 +79,7 @@ function statusColor(status: BackgroundTaskStatus): 'success' | 'textMuted' | 'e
   switch (status) {
     case 'running':
       return 'success';
+    case 'queued':
     case 'completed':
       return 'textMuted';
     case 'failed':
@@ -133,8 +135,10 @@ function compareTasks(a: BackgroundTaskInfo, b: BackgroundTaskInfo): number {
   const aTerminal = isTerminal(a.status);
   const bTerminal = isTerminal(b.status);
   if (aTerminal !== bTerminal) return aTerminal ? 1 : -1;
-  if (!aTerminal) return a.startedAt - b.startedAt;
-  return (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt);
+  const aCreated = a.queuedAt ?? a.startedAt ?? 0;
+  const bCreated = b.queuedAt ?? b.startedAt ?? 0;
+  if (!aTerminal) return aCreated - bCreated;
+  return (b.endedAt ?? bCreated) - (a.endedAt ?? aCreated);
 }
 
 interface StatusCounts {
@@ -561,13 +565,15 @@ export class TasksBrowserApp extends Container implements Focusable {
       }
     }
     const timing =
-      task.status === 'running'
-        ? `running ${formatRelativeTime(task.startedAt)}`
+      task.status === 'queued' && task.queuedAt !== undefined
+        ? `queued ${formatRelativeTime(task.queuedAt)}`
+        : task.status === 'running' && task.startedAt !== undefined
+          ? `running ${formatRelativeTime(task.startedAt)}`
         : task.endedAt !== null && task.endedAt !== undefined
           ? `finished ${formatRelativeTime(task.endedAt)}`
           : '';
     if (timing.length > 0) lines.push(`${label('Time:')}${currentTheme.fg('textMuted', timing)}`);
-    if (task.kind === 'process' && task.pid > 0) {
+    if (task.kind === 'process' && task.pid !== undefined && task.pid > 0) {
       lines.push(`${label('Pid:')}${currentTheme.fg('textMuted', String(task.pid))}`);
     }
     if (task.kind === 'process' && task.exitCode !== null) {

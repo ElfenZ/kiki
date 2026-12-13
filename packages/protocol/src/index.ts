@@ -95,6 +95,7 @@ export * from './rest/usage';
 export * from './rest/usage-export';
 export * from './rest/provider-quota';
 export * from './rest/requestGovernance';
+export * from './rest/localHeavyTasks';
 export * from './rest/agentActivity';
 export * from './rest/autoCompact';
 export * from './contextStrategy';

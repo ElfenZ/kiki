@@ -27,6 +27,7 @@ export type BackgroundTaskTranscriptPhase = 'started' | 'updated' | 'terminal';
 
 function phaseFromStatus(status: BackgroundTaskStatus): BackgroundAgentStatusPhase {
   switch (status) {
+    case 'queued':
     case 'running':
       return 'started';
     case 'completed':
@@ -49,6 +50,8 @@ function subjectFor(info: BackgroundTaskInfo): string {
 function headlineFor(info: BackgroundTaskInfo): string {
   const subject = subjectFor(info);
   switch (info.status) {
+    case 'queued':
+      return `${subject} queued`;
     case 'running':
       return `${subject} started in background`;
     case 'completed':

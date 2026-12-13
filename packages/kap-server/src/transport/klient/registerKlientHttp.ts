@@ -1,6 +1,6 @@
 import { PassThrough } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
-import { getLiveSessionById, ISessionApprovalService, ISessionInteractionService, type Scope } from '@kiki/agent-core-v2';
+import { getLiveSessionById, ISessionApprovalService, ISessionInteractionService, LOCAL_HEAVY_TASKS_SECTION, type ConfigChangedEvent, type Scope } from '@kiki/agent-core-v2';
 import { HTTP_REQUEST_BODY_LIMIT_BYTES } from '@kiki/klient/http';
 import {
   createKlientDispatcher,
@@ -396,6 +396,14 @@ class KlientHttpConnection {
           }
           if (this.browser && source.kind === 'stream' && source.name === 'events' &&
             (data as { type?: string } | null)?.type === RemoteConnectionsChanged.type) return;
+          if (source.kind === 'emitter' && source.service === 'configService' &&
+            (source.event === 'onDidSectionChange' || source.event === 'onDidChangeConfiguration')) {
+            const event = data as ConfigChangedEvent;
+            if (event.domain === LOCAL_HEAVY_TASKS_SECTION) {
+              this.send({ type: 'event', id, data: { domain: event.domain, source: event.source, value: null, previousValue: null } });
+              return;
+            }
+          }
           this.send({ type: 'event', id, data });
         },
         (error) => {

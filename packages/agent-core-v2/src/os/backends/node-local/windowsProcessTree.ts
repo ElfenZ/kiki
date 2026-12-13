@@ -9,7 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { Writable, type Readable } from 'node:stream';
 
 import { BufferedReadable } from '@kiki/kaos/exec-env';
-import { HostProcessError, HostProcessErrorCode, type IHostProcess } from '#/os/interface/hostProcess';
+import { HostProcessError, HostProcessErrorCode, HostProcessLaunchCleanupError, type IHostProcess } from '#/os/interface/hostProcess';
 
 import { quoteWindowsArgument } from './windowsCommandLine';
 
@@ -486,6 +486,7 @@ async function launchWindowsProcessTreeOnce(
   options: SpawnOptions,
   mergeStderr: boolean,
   ownerLifetime: boolean,
+  confirmLaunchCleanup: boolean,
 ): Promise<WindowsProcessTree> {
   const signal = options.signal ?? undefined;
   signal?.throwIfAborted();
@@ -520,6 +521,16 @@ async function launchWindowsProcessTreeOnce(
     await processTree.initialize(signal, HELPER_INIT_TIMEOUT_MS);
     return processTree;
   } catch (error) {
+    if (confirmLaunchCleanup && processTree !== undefined) {
+      const tree = processTree;
+      const cleanup = async () => { await tree.kill(); await tree.dispose(); };
+      try {
+        await cleanup();
+      } catch (cleanupError) {
+        throw new HostProcessLaunchCleanupError(new AggregateError([error, cleanupError]), cleanup);
+      }
+      throw error;
+    }
     child.kill();
     for (const socket of sockets) socket.destroy();
     if (processTree !== undefined) {
@@ -529,7 +540,7 @@ async function launchWindowsProcessTreeOnce(
   } finally { child.off('error', onError); }
 }
 
-export async function spawnWindowsProcessTree(command: string, args: readonly string[], options: SpawnOptions, mergeStderr: boolean, ownerLifetime = false): Promise<WindowsProcessTree> {
+export async function spawnWindowsProcessTree(command: string, args: readonly string[], options: SpawnOptions, mergeStderr: boolean, ownerLifetime = false, confirmLaunchCleanup = false): Promise<WindowsProcessTree> {
   const helper = process.env['KIKI_WINDOWS_PROCESS_HELPER'] ?? [
     './windows-process-helper.exe',
     './native/windows-process-helper.exe',
@@ -544,8 +555,9 @@ export async function spawnWindowsProcessTree(command: string, args: readonly st
   const encoded = [command, commandLine, resolve(options.cwd?.toString() ?? process.cwd())]
     .map((value) => Buffer.from(value).toString('base64'));
   try {
-    return await launchWindowsProcessTreeOnce(helper, encoded, options, mergeStderr, ownerLifetime);
+    return await launchWindowsProcessTreeOnce(helper, encoded, options, mergeStderr, ownerLifetime, confirmLaunchCleanup);
   } catch (error) {
+    if (error instanceof HostProcessLaunchCleanupError) throw error;
     throw new HostProcessError(HostProcessErrorCode.SpawnFailed, `Failed to start Windows Bash process helper: ${error instanceof Error ? error.message : String(error)}`, {
       details: { command, helper, phase: 'launch' }, cause: error,
     });

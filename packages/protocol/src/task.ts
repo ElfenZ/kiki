@@ -2,17 +2,23 @@ import { z } from 'zod';
 
 import { isoDateTimeSchema } from './time';
 import { agentRunSourceSchema } from './agentReference';
+import { localHeavyTaskReasonSchema } from './rest/localHeavyTasks';
 
 export const taskKindSchema = /* @__PURE__ */ z.enum(['subagent', 'bash', 'tool']);
 export type TaskKind = z.infer<typeof taskKindSchema>;
 
 export const taskStatusSchema = /* @__PURE__ */ z.enum([
+  'queued',
   'running',
   'completed',
   'failed',
   'cancelled',
 ]);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
+
+export function isTaskActive(status: TaskStatus): boolean {
+  return status === 'queued' || status === 'running';
+}
 
 export const taskReceiptSchema = /* @__PURE__ */ z.object({
   schemaVersion: z.literal(1),
@@ -35,6 +41,8 @@ export const taskSchema = /* @__PURE__ */ z.object({
   command: z.string().optional(),
   created_at: isoDateTimeSchema,
   started_at: isoDateTimeSchema.optional(),
+  queued_at: isoDateTimeSchema.optional(),
+  heavy_reason: localHeavyTaskReasonSchema.optional(),
   completed_at: isoDateTimeSchema.optional(),
   output_preview: z.string().optional(),
   output_bytes: z.number().int().nonnegative().optional(),

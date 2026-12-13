@@ -3,12 +3,14 @@ import type { SnapshotSubagent } from '@kiki/protocol';
 import { resolveSubagentDisplayName, subagentParentAgentId, subagentUserLabel } from '@kiki/transcript-live';
 import { detachSlicedString } from '../lib/detachString';
 
-function terminalStatus(status: string | undefined): SnapshotSubagent['status'] | undefined {
+type TerminalStatus = 'completed' | 'failed' | 'cancelled';
+
+function terminalStatus(status: string | undefined): TerminalStatus | undefined {
   if (status === 'completed' || status === 'failed' || status === 'cancelled') return status;
   return undefined;
 }
 
-function lastTurnOutcome(activity: AgentActivityState | undefined, trackedStart: number | undefined): SnapshotSubagent['status'] | undefined {
+function lastTurnOutcome(activity: AgentActivityState | undefined, trackedStart: number | undefined): TerminalStatus | undefined {
   const lastTurn = activity?.lastTurn;
   if (lastTurn === undefined || (trackedStart !== undefined && lastTurn.at < trackedStart)) return undefined;
   switch (lastTurn.reason) {

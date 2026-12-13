@@ -36,6 +36,7 @@ Reloading a file and applying a setting have different timing:
 | [`session_access`](#session-access) | Applies immediately; setting `enabled = false` revokes all active tokens and rejects token requests; `terminal_handoff = false` clears tickets, refuses ticket requests and exchange, and revokes terminal-channel tokens without affecting owner-issued tokens; `terminal_control = false` revokes live terminal tokens holding `interact` or `control` and narrows future terminal exchanges to `read`, `prompt`, and `abort` |
 | [`cpu_workers`](#cpu-workers) | Next process start; the pool reads the section when the App service is created |
 | [`session_residency`](#session-residency) | The next restore or eviction decision; changing restore limits wakes queued restores, but does not interrupt an active restore. The sweep timer interval is set when the service starts |
+| [`local_heavy_tasks`](#local-heavy-tasks) | Immediately; raising `max_concurrent` releases waiting commands, lowering it leaves running commands alone |
 | [`transcript_memory`](#transcript-memory) | The next cache admission, eviction, or residency-maintenance pass; an in-progress read is not canceled |
 | Session defaults such as `default_model`, `default_permission_mode`, and `default_plan_mode` | New sessions; an existing session keeps its own choices |
 | [`identity`](#identity) | Next process start |
@@ -303,6 +304,7 @@ Fields in the config file fall into two categories: **top-level scalars** that d
 | `token_counting` | `table` | — | Which context token count is reported externally → [`token_counting`](#token-counting) |
 | `transcript_memory` | `table` | — | Server-side transcript history memory budgets → [`transcript_memory`](#transcript-memory) |
 | `background` | `table` | — | Background task runtime parameters → [`background`](#background) |
+| `local_heavy_tasks` | `table` | Disabled | Cap on concurrent local builds and tests → [`local_heavy_tasks`](#local-heavy-tasks) |
 | `subagent` | `table` | — | Subagent run defaults and limits → [`subagent`](#subagent) |
 | `agents` | `table` | — | Delegation-notice defaults → [`agents`](#agents) |
 | `thread_communication` | `table` | unset | Allow peer-thread tools; default stays off → [`thread_communication`](#thread-communication) |
@@ -795,6 +797,40 @@ Each restore has a 60-second deadline, including its queue wait. A timed-out res
 `keep_alive_on_exit` can be overridden by the `KIKI_BACKGROUND_KEEP_ALIVE_ON_EXIT` environment variable, and `max_running_tasks` by `KIKI_BACKGROUND_MAX_RUNNING_TASKS`; both take higher priority than `config.toml`.
 
 In print mode (`kiki -p "<prompt>"`), Kiki stays alive after the main agent's turn as long as background tasks are still pending: each completion is fed back to the main agent as a synthetic user message, steering it into a new turn (`print_background_mode = "steer"` by default), and the run exits once a turn ends with nothing pending. The loop is bounded by `print_wait_ceiling_s` and `print_max_turns`, both effectively unbounded by default. Background work is never killed by a wall-clock cap in print mode either: background `Bash` tasks default to no timeout (`bash_task_timeout_s = 0`), and subagents run without a timeout (`[subagent] timeout_ms = 0`), so only the model itself stops a task. Set `print_background_mode` to `"drain"` to wait for tasks without feeding results back, or `"exit"` to end the run as soon as the main agent finishes.
+
+## `local_heavy_tasks`
+
+`local_heavy_tasks` caps how many local builds and tests run at once in one Kiki service. The limit belongs to the server process that owns the sessions: every session on that server shares it, and a separate Kiki process — another CLI instance or another computer — keeps its own. It is off by default. While `enabled` is `false` nothing is matched and nothing is queued, so a command that would wait here takes its ordinary execution path instead.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | `boolean` | `false` | Turn local heavy-task admission on or off |
+| `max_concurrent` | positive `integer` | `2` | How many matching commands may run at the same time in this service |
+| `rules` | `array<table>` | `[]` | Project-specific matches, written as `[[local_heavy_tasks.rules]]`; each has a required `workspace_id` and a non-empty `argv` array |
+
+```toml
+[local_heavy_tasks]
+enabled = true
+max_concurrent = 2
+
+[[local_heavy_tasks.rules]]
+workspace_id = "wd_example_000000000000"
+argv = ["python", "scripts/build.py"]
+```
+
+A rule matches the start of a command: `argv` must equal the program and its leading arguments, in order, so `["python", "scripts/build.py"]` matches `python scripts/build.py --fast` and not `echo "python scripts/build.py"`. Copy `workspace_id` from the project list in Settings or from `GET /api/workspaces`. Rules apply to commands issued after the save; a queued or running command keeps the decision it was admitted with.
+
+Only a finite command on the local runtime is considered. A command on an SSH host, and a call that declares `lifetime = "service"` for a server, watcher or listener, is never matched, because those are meant to keep running.
+
+Detection reads the command without running it, looking through `env`, `npx`, `bunx` and `<manager> exec` wrappers. A package-manager `build`, `test`, `typecheck` or `lint` script, `dotnet build`/`test`/`publish`, `vite build`, `next build`, `playwright test`, `jest`, `tsc`, `webpack`, `pytest`, `make`, `ninja`, `cmake --build`, `cargo build`/`test`, `go build`/`test`, and `vitest --run` are treated as heavy. Servers and watchers are left alone: `dev`, `serve`, `start` and `watch` scripts, plain `vite` or `vite preview`, plain `vitest`, `next dev`, `tsc -w`, `dotnet watch`, and any `--watch` flag. Help, version, listing and dry-run flags (`--help`, `-h`, `--version`, `--list`, `--list-tests`, `--listTests`, `--dry-run`) never match, and neither does a command quoted inside another one, such as `echo "dotnet build"`. To queue a command detection does not recognize, pass `heavy: true` on the `Bash` call; `heavy: false` cannot cancel a detection, and neither value overrides a server or watcher command or one of the ignored forms.
+
+A matched command becomes a `queued` task carrying its ID, session and match reason (`builtin` for detection, `rule` for a project rule, `agent` for `heavy: true`), and starts automatically when a slot frees. With `max_concurrent = 2`, two matching commands run and a third waits until one of them finishes. At most 128 commands wait; a further call fails with "The local heavy-task queue is full; command was not started." instead of starting. A background call returns its `queued` task ID right away, while a foreground call keeps the turn waiting as an ordinary foreground command does. A queued command does not use up its timeout while it waits: the budget starts when it leaves the queue, so a queued task has no start time or PID yet. Stopping a queued task, from the queue's **Cancel queue** action or `TaskStop`, ends it without spawning anything. A queued command keeps the authorization it was admitted with: a permission-mode, rule, tool-policy, workspace or working-directory change cancels it before it starts. A queued task that a host restart interrupts is reported as `lost` and is not replayed.
+
+One slot covers one managed command. The slot is released once Kiki confirms that command's cleanup, which covers the command Kiki started and does not establish that every process it spawned has exited. When cleanup cannot be confirmed, the task keeps its slot and reports itself as cleaning; retry with that row's **Retry cleanup** action, or with `TaskStop` on the same task ID, before replacing its work.
+
+Changes apply without a restart. Raising `max_concurrent` releases waiting commands immediately; lowering it leaves running commands alone. Turning `enabled` off stops matching and admission but keeps the commands already running or waiting: a waiting command starts as soon as its ordinary execution checks pass, so Settings asks before you turn the limit off. The same values are edited on **Models & agents → Models → Defaults → Concurrency limits**.
+
+The session's **Run** panel lists only that session's commands, each with its wait time and **Cancel queue**. Its **Open in Live** link carries no session, so it opens **Usage → Live** for the whole service, where commands in private, ephemeral, delegation-seat or unloaded sessions are counted but not listed. Add `session_id=<id>` to that address to filter the list to one session: a private session is then listed, while a session that is no longer loaded still has no entry.
 
 ## `cron`
 
@@ -1365,7 +1401,7 @@ terminal_control = true
 
 ## `[request_governance]`
 
-`request_governance` limits either native model requests (`resource = "model_request"`) or running agents (`resource = "agent_execution"`). No rule means no concurrency cap; existing rules without `resource` remain model-request rules. In the GUI, **Usage → Live** shows running and queued requests and includes **Concurrency limits** to add, edit, pause, or delete rules. **History** shows token usage and estimated cost, and **Live** is the tab that opens by default. See [Usage](../guides/settings.md#usage) for the diagnostic workflow.
+`request_governance` limits either native model requests (`resource = "model_request"`) or running agents (`resource = "agent_execution"`). No rule means no concurrency cap; existing rules without `resource` remain model-request rules. In the GUI, add, edit, pause, or delete them on **Models → Defaults → Concurrency limits**. **Usage → Live** shows the running and queued requests those rules govern, and its **Manage concurrency rules** fold opens the same editor in place. **History** shows token usage and estimated cost, and **Live** is the tab that opens by default. See [Usage](../guides/settings.md#usage) for the diagnostic workflow.
 
 A `global` rule shares capacity across sessions in the same Kiki service process. An `each_session` rule gives each session its own bucket. These limits do not span independent Kiki processes, set requests-per-minute, or impose token or spending budgets. For search and fetch calls, use [`nb_search.execution`](#nb-search).
 

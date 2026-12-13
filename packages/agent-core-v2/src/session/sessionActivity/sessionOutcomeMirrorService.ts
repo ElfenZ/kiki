@@ -432,7 +432,7 @@ export class SessionOutcomeMirror extends Disposable implements ISessionOutcomeM
       for (const task of taskService.list(false)) {
         if (task.status !== 'lost' || seenLostTasks.has(task.taskId)) continue;
         if (acknowledgedLostTaskIds.has(task.taskId)) continue;
-        if ((task.endedAt ?? task.startedAt) < recoveryWatermark) continue;
+        if ((task.endedAt ?? task.startedAt ?? 0) < recoveryWatermark) continue;
         seenLostTasks.add(task.taskId);
         lostTasks += 1;
         lostByOwner.set(handle.id, (lostByOwner.get(handle.id) ?? 0) + 1);

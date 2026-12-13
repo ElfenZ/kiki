@@ -3,12 +3,12 @@ import type { Readable } from 'node:stream';
 import { toErrorDisplayMessage } from '#/_base/errors/errorMessage';
 import type {
   AgentTask,
-  AgentTaskInfoBase,
+  ProcessTaskInfoBase,
   AgentTaskSink,
   AgentTaskSettlement,
   ProcessTaskInfo,
 } from '#/agent/task/types';
-import type { IHostProcess } from '#/os/interface/hostProcess';
+import { HostProcessError, HostProcessErrorCode, type IHostProcess } from '#/os/interface/hostProcess';
 
 export type { ProcessTaskInfo } from '#/agent/task/types';
 
@@ -24,6 +24,7 @@ export type ProcessTaskOutputCallback = (
 export interface ProcessTaskOptions {
   readonly targetPlatform?: 'posix' | 'win32';
   readonly remote?: boolean;
+  readonly onCleaning?: () => void;
 }
 
 const STREAM_DRAIN_GRACE_MS = 250;
@@ -79,6 +80,7 @@ export class ProcessTask implements AgentTask {
     void streamDrained.catch(() => {});
 
     const requestStop = (): void => {
+      this.options?.onCleaning?.();
       this.stopPromise = this.proc.kill('SIGTERM');
       void this.stopPromise.catch(() => {});
     };
@@ -91,12 +93,14 @@ export class ProcessTask implements AgentTask {
     let settlement: AgentTaskSettlement;
     try {
       const exitCode = await this.proc.wait();
+      this.options?.onCleaning?.();
       await waitForStreamDrain(streamDrained, activity);
       this.exitCode = exitCode;
       settlement = {
         status: sink.signal.aborted ? 'killed' : exitCode === 0 ? 'completed' : 'failed',
       };
     } catch (error: unknown) {
+      this.options?.onCleaning?.();
       await waitForStreamDrainSettled(streamDrained, activity);
       this.exitCode = this.proc.exitCode;
       settlement = {
@@ -130,13 +134,19 @@ export class ProcessTask implements AgentTask {
       }
     }
     if (stopError !== undefined && !this.cleanupConfirmed) {
-      throw stopError instanceof Error ? stopError : new Error(typeof stopError === 'string' ? stopError : 'Process stop failed');
+      if (this.options?.onCleaning !== undefined) {
+        throw new HostProcessError(HostProcessErrorCode.KillFailed, 'Could not confirm cleanup of a local heavy command.', { cause: stopError });
+      }
+      throw stopError instanceof Error ? stopError : new Error(toErrorDisplayMessage(stopError), { cause: stopError });
     }
     try {
       await this.disposeProcess();
       this.cleanupConfirmed = true;
     } catch (error) {
       this.cleanupConfirmed = false;
+      if (this.options?.onCleaning !== undefined) {
+        throw new HostProcessError(HostProcessErrorCode.KillFailed, 'Could not confirm cleanup of a local heavy command.', { cause: error });
+      }
       throw error;
     }
     await sink.settle(settlement);
@@ -150,11 +160,12 @@ export class ProcessTask implements AgentTask {
     } finally {
       this.stopPromise = undefined;
     }
+    if (this.options?.onCleaning !== undefined && process.platform !== 'win32') await this.proc.wait().catch(() => {});
     await this.disposeProcess();
     this.cleanupConfirmed = true;
   }
 
-  toInfo(base: AgentTaskInfoBase): ProcessTaskInfo {
+  toInfo(base: ProcessTaskInfoBase): ProcessTaskInfo {
     return {
       ...base,
       kind: 'process',

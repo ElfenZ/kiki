@@ -12,7 +12,7 @@ type TrackedSubagent = Omit<SnapshotSubagent, 'status' | 'subagent_phase'> & {
   subagent_phase?: TrackedSubagentPhase;
 };
 
-function projectTaskStatus(status: AgentTaskInfo['status']): {
+function projectTaskStatus(status: Exclude<AgentTaskInfo['status'], 'queued'>): {
   readonly status: SnapshotSubagent['status'];
   readonly phase: SnapshotSubagent['subagent_phase'];
   readonly terminal: boolean;
@@ -474,6 +474,7 @@ export class SubagentRosterTracker {
     if (info.kind !== 'agent' || info.agentId === undefined || info.agentId === '') return;
     const startedAtValue = finiteTime(info.startedAt);
     if (startedAtValue === undefined) return;
+    if (info.status === 'queued') return;
     const projection = projectTaskStatus(info.status);
     const roster = this.roster(sessionId);
     const existing = roster.get(info.agentId);

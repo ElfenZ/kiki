@@ -5,6 +5,7 @@
  */
 
 export type BackgroundTaskStatus =
+  | 'queued'
   | 'running'
   | 'completed'
   | 'failed'
@@ -21,7 +22,9 @@ export interface BackgroundTaskInfoBase {
    * foreground. Omitted legacy records should be treated as detached.
    */
   readonly detached?: boolean;
-  readonly startedAt: number;
+  readonly startedAt?: number;
+  readonly queuedAt?: number;
+  readonly heavyReason?: 'builtin' | 'agent' | 'rule';
   readonly endedAt: number | null;
   /** Human-readable reason for the terminal status, when available. */
   readonly stopReason?: string;
@@ -34,7 +37,8 @@ export interface BackgroundTaskInfoBase {
 export interface ProcessBackgroundTaskInfo extends BackgroundTaskInfoBase {
   readonly kind: 'process';
   readonly command: string;
-  readonly pid: number;
+  readonly pid?: number;
+  readonly toolCallId?: string;
   readonly exitCode: number | null;
 }
 

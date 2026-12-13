@@ -15,6 +15,7 @@ export interface HostProcessOptions {
   readonly timeout?: number;
   readonly ownedProcessTree?: boolean;
   readonly ownedProcessLifetime?: 'process' | 'owner';
+  readonly confirmLaunchCleanup?: true;
   readonly signal?: AbortSignal;
 }
 
@@ -85,5 +86,12 @@ export class HostProcessError extends Error2 {
   constructor(code: HostProcessErrorCode, message: string, options?: Error2Options) {
     super(code, message, options);
     this.name = 'HostProcessError';
+  }
+}
+
+export class HostProcessLaunchCleanupError extends HostProcessError {
+  constructor(cause: unknown, readonly retryCleanup: () => Promise<void>) {
+    super(HostProcessErrorCode.KillFailed, 'Could not confirm cleanup after the process launch failed.', { cause });
+    this.name = 'HostProcessLaunchCleanupError';
   }
 }

@@ -36,6 +36,7 @@ export interface TaskOutputViewerProps {
 }
 
 export const STATUS_LABEL: Record<BackgroundTaskStatus, string> = {
+  queued: 'queued',
   running: 'running',
   completed: 'completed',
   failed: 'failed',
@@ -48,6 +49,7 @@ export function statusColor(status: BackgroundTaskStatus): 'success' | 'textMute
   switch (status) {
     case 'running':
       return 'success';
+    case 'queued':
     case 'completed':
       return 'textMuted';
     case 'failed':

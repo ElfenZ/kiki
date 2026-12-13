@@ -41,6 +41,7 @@ export const BashInputSchema = z
       .enum(['finite', 'service'])
       .optional()
       .describe('For a background command: finite (default) for work that ends, service for a server, watcher or listener that keeps running. Ignored in the foreground.'),
+    heavy: z.boolean().optional().describe('Mark a finite local command as heavy when it is not detected automatically. False does not override detection.'),
     disable_timeout: z
       .boolean()
       .optional()
