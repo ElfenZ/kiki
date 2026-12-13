@@ -624,8 +624,14 @@ export function MediaPreviewProvider({
     revealPreview();
   }, [cwd, revealPreview]);
 
+  const currentOfficeOwner = useMemo(() => ({
+    client: connection?.client, sessionId, scopeId: connection?.scopeId,
+    serverHomeId: connection?.meta?.server_home_id, agentId: snapshotAgentId,
+  }), [connection?.client, connection?.meta?.server_home_id, connection?.scopeId, sessionId, snapshotAgentId]);
+  const officeOwner = useRef(currentOfficeOwner);
+  officeOwner.current = currentOfficeOwner;
   const openFile = useCallback(
-    (input: string | FileReference, searchName?: string) => {
+    (input: string | FileReference, searchName?: string, confirmedOfficeRuntime?: string) => {
       const raw = typeof input === 'string' ? { path: input } : input;
       const trimmedPath = raw.path.trim();
       if (/^https?:\/\//iu.test(trimmedPath)) {
@@ -633,12 +639,27 @@ export function MediaPreviewProvider({
         return;
       }
       const resource = hostFileResource(raw.path, cwd, searchName);
-      const resolvedPath = resource.source.kind === 'host-file' ? resource.source.path : resolveHostPath(raw.path, cwd);
-      const isDirectory = raw.isDirectory ?? (/[\\/]$/.test(trimmedPath) ? true : undefined);
-      openResource(
-        resource,
-        isDirectory === true ? { ...raw, path: resolvedPath, isDirectory: true } : { ...raw, path: resolvedPath },
-      );
+      const { source } = resource;
+      const directory = raw.isDirectory ?? (/[\\/]$/.test(trimmedPath) ? true : undefined);
+      const resolvedPath = source.kind === 'host-file' ? source.path : resolveHostPath(raw.path, cwd);
+      const nextNavigation = { ...raw, path: resolvedPath, isDirectory: directory };
+      if (source.kind !== 'host-file' || source.office === undefined || directory === true) {
+        openResource(resource, nextNavigation);
+        return;
+      }
+      const owner = officeOwner.current;
+      const signal = owner.client?.officeSourceConnectionSignal;
+      const openPinned = (runtimeId?: string) => {
+        if (officeOwner.current !== owner || signal?.aborted) return;
+        openResource({ ...resource, source: { ...source, office: {
+          path: source.office!.path, runtimeId, sessionId: owner.sessionId, scopeId: owner.scopeId, serverHomeId: owner.serverHomeId,
+        } } }, nextNavigation);
+      };
+      if (confirmedOfficeRuntime !== undefined || owner.client === undefined || owner.sessionId === undefined) {
+        openPinned(confirmedOfficeRuntime);
+        return;
+      }
+      void owner.client.resolveOfficeRuntime(owner.sessionId, owner.agentId).then(openPinned, () => { openPinned(); });
     },
     [cwd, openResource, openWeb],
   );

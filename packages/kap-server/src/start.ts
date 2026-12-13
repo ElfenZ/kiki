@@ -1437,6 +1437,7 @@ async function bootServer(shutdownController: AbortController, opts: ServerStart
     enableTerminals,
     terminalTransportAllowed,
     allowExternalHostDocumentPaths: opts.sshManaged !== true && opts.disableAuth !== true,
+    officeSourceLocalOwnerToken: localOwnerToken,
     guiStore,
     notifications,
     imSessions,

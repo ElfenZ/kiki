@@ -870,6 +870,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/sessions/{session_id}/document-preview/runtime",
+    ],
+    [
+      "GET",
       "/api/sessions/{session_id}/events",
     ],
     [
@@ -2179,6 +2183,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "POST",
       "/api/sessions/{session_id}/document-preview",
+    ],
+    [
+      "POST",
+      "/api/sessions/{session_id}/document-preview/source",
     ],
     [
       "POST",

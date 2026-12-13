@@ -42,6 +42,7 @@ import { DocumentTabView } from './preview/DocumentTabView';
 import { ImageTabView } from './preview/ImageTabView';
 import { AudioTabView, VideoTabView } from './preview/MediaTabView';
 import { TabContextMenu } from './preview/ResourceHeader';
+import { OfficeDownloadActions, type OfficeDownloadAction } from './preview/officeSandbox/downloadActions';
 import {
   canReadPreviewDirectory,
   clampPreviewWidth,
@@ -175,6 +176,7 @@ export function PreviewWorkspace({
     setActionsSlot(node);
   }, []);
   const [measuredPaneWidth, setMeasuredPaneWidth] = useState<number | null>(null);
+  const officeDownloads = useRef(new Map<string, OfficeDownloadAction>());
   const [menu, setMenu] = useState<{ tab: PreviewTabModel; x: number; y: number } | null>(null);
   const [uncontrolledFullscreen, setUncontrolledFullscreen] = useState(false);
   const isFullscreen = controlledFullscreen ?? uncontrolledFullscreen;
@@ -467,6 +469,7 @@ export function PreviewWorkspace({
           onOpenContextMenu={(tab, x, y) => { setMenu({ tab, x, y }); }}
         />
       ) : null}
+      <OfficeDownloadActions.Provider value={officeDownloads.current}>
       <PreviewHeaderSlotProvider value={headerSlotValue}>
       {normalizedTabs.map((tab) => {
         const key = previewTabKey(tab, cwd);
@@ -600,12 +603,14 @@ export function PreviewWorkspace({
         );
       })}
       </PreviewHeaderSlotProvider>
+      </OfficeDownloadActions.Provider>
       {menu !== null ? (
         <TabContextMenu
           menu={menu}
           cwd={cwd}
           sessionId={sessionId}
           readState={tabReadStates[previewTabKey(menu.tab, cwd)]}
+          officeDownload={officeDownloads.current.get(previewTabKey(menu.tab, cwd))}
           workspaceNavigation={workspaceNavigation}
           onOpenCurrentFile={openLiveFile}
           onReloadTab={bumpTabReload}
@@ -756,8 +761,10 @@ function PreviewResourceTabView({
   }
   return (
     <HostFileResourceTabView
+      tabKey={tabKey}
       path={resource.source.path}
       searchName={resource.source.searchName}
+      officeSource={resource.source.office}
       resourceType={resource.type}
       workspaceRoot={workspaceRoot}
       visible={visible}
@@ -777,8 +784,10 @@ function PreviewResourceTabView({
 }
 
 function HostFileResourceTabView({
+  tabKey,
   path,
   searchName,
+  officeSource,
   resourceType,
   workspaceRoot,
   visible,
@@ -794,8 +803,10 @@ function HostFileResourceTabView({
   onScrollPosition,
   sessionId,
 }: {
+  readonly tabKey: string;
   readonly path: string;
   readonly searchName?: string;
+  readonly officeSource?: Extract<PreviewResource['source'], { kind: 'host-file' }>['office'];
   readonly resourceType: PreviewResource['type'];
   readonly workspaceRoot?: string;
   readonly visible: boolean;
@@ -817,14 +828,15 @@ function HostFileResourceTabView({
   const preview = useMediaPreview();
   const openRecoveredFile = (candidate: string) => {
     if (preview === null) return;
-    preview.openFile({ ...navigation, path: candidate });
+    preview.openFile({ ...navigation, path: candidate }, undefined, officeSource?.runtimeId);
     onCloseTab?.();
   };
   const openRecoveredRef = useRef(openRecoveredFile);
   openRecoveredRef.current = openRecoveredFile;
   const autoOpenRecovered = searchName !== undefined;
   const recoverName = searchName ?? basenameOf(filePath);
-  const canRecover = preview !== null && recoverName !== '' && sessionId !== undefined;
+  const canRecover = preview !== null && recoverName !== '' && sessionId !== undefined &&
+    (officeSource === undefined || officeSource.runtimeId !== undefined);
   const [missing, setMissing] = useState(false);
   const [candidates, setCandidates] = useState<readonly string[]>([]);
   const connection = useOptionalConnection();
@@ -858,7 +870,11 @@ function HostFileResourceTabView({
     },
     [canBrowse, canRecover, filePath, onReadStateChange],
   );
-  const client = connection?.client;
+  const officeScopeMatches = (officeSource?.scopeId === undefined || officeSource.scopeId === connection?.scopeId) &&
+    (officeSource?.sessionId === undefined || officeSource.sessionId === sessionId) &&
+    (officeSource?.serverHomeId === undefined || officeSource.serverHomeId === connection?.meta?.server_home_id);
+  const client = officeScopeMatches ? connection?.client : undefined;
+  const officeRuntimeId = officeSource?.runtimeId;
   useEffect(() => {
     if (!canRecover || !visible || !missing || isDirectory || client === undefined || sessionId === undefined) return;
     const abort = new AbortController();
@@ -867,12 +883,12 @@ function HostFileResourceTabView({
       const matches = new Set<string>();
       let cursor: string | undefined;
       do {
-        const page = normalizeFsSearchPage(await client.fsSearch(sessionId, fsSearchRequestBody(recoverName, { cursor }), abort.signal));
+        const page = normalizeFsSearchPage(await client.fsSearch(sessionId, { ...fsSearchRequestBody(recoverName, { cursor }), runtime_id: officeRuntimeId }, abort.signal));
         if (abort.signal.aborted) return;
         for (const hit of page.items) {
           if (hit.kind !== 'file' || hit.name !== recoverName) continue;
-          const match = resolveHostPath(hit.path, workspaceRoot);
-          if (match !== filePath) matches.add(match);
+          const match = officeRuntimeId === undefined ? resolveHostPath(hit.path, workspaceRoot) : hit.path;
+          if (resolveHostPath(match, workspaceRoot) !== filePath) matches.add(match);
         }
         cursor = page.nextCursor;
       } while (cursor !== undefined);
@@ -882,7 +898,7 @@ function HostFileResourceTabView({
     };
     void recover().catch(() => {});
     return () => { abort.abort(); };
-  }, [autoOpenRecovered, canRecover, client, filePath, isDirectory, missing, recoverName, sessionId, visible, workspaceRoot]);
+  }, [autoOpenRecovered, canRecover, client, filePath, isDirectory, missing, officeRuntimeId, recoverName, sessionId, visible, workspaceRoot]);
   const handleDetectDirectory = useCallback(() => {
     setLatchedDirPath(filePath);
   }, [filePath]);
@@ -951,10 +967,11 @@ function HostFileResourceTabView({
         />
       ) : resourceType === 'pdf' || resourceType === 'office' ? (
         <DocumentTabView
-          source={{ kind: 'workspace', path: filePath }}
-          sessionId={sessionId}
+          officeTabKey={tabKey}
+          source={{ kind: 'workspace', path: officeSource?.path ?? filePath, runtimeId: officeSource?.runtimeId }}
+          sessionId={officeSource?.sessionId ?? sessionId}
           workspaceRoot={workspaceRoot}
-          client={connection?.client}
+          client={client}
           active={visible}
           fileWriteEpoch={fileWriteEpoch}
           externalReloadNonce={externalReloadNonce}

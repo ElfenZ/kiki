@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { DEFAULT_VITEST_EXCLUDE, defaultVitestMaxWorkers } from '../../build/vitest-default-excludes.mjs';
 import { pdfAssetsPlugin } from './vite/pdfAssets';
+import { officeSandboxPlugin } from './vite/officeSandbox';
 
 const defaultMaxWorkers = defaultVitestMaxWorkers(6);
 
@@ -27,7 +28,7 @@ const protocolZod = createRequire(import.meta.url).resolve('zod', {
 const sessionCoreSrc = fileURLToPath(new URL('../../packages/session-core/src', import.meta.url));
 
 export default defineConfig({
-  plugins: [pdfAssetsPlugin()],
+  plugins: [pdfAssetsPlugin(), officeSandboxPlugin()],
   resolve: {
     alias: [
       { find: 'zod', replacement: protocolZod },

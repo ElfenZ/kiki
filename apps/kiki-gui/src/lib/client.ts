@@ -40,6 +40,7 @@ import type { PromptConfig } from '@kiki/agent-profiles/promptConfig';
 import { contentOriginalFileId, type ContentRef } from '@kiki/transcript';
 import { createSessionTransport } from '@kiki/session-core/session/klientTransport';
 import { documentPreviewAssetPath } from './previewAssets';
+import type { OfficePreviewSourceRequest } from '@kiki/protocol';
 import type {
   ActivateSkillRequest,
   ActivateSkillResult,
@@ -3006,7 +3007,7 @@ export class KikiClient {
   /** Session-scoped fuzzy file search. */
   fsSearch(
     sessionId: string,
-    body: { query: string; limit?: number; cursor?: string },
+    body: { query: string; limit?: number; cursor?: string; runtime_id?: string },
     signal?: AbortSignal,
   ): Promise<FsSearchResponse> {
     return this.run(this.rest.sessions.fsSearch(sessionId, body, { signal }));
@@ -3041,7 +3042,7 @@ export class KikiClient {
   /** Session-less fuzzy file search for the /new draft. */
   workspaceFsSearch(
     workspace: string,
-    body: { query: string; limit?: number; cursor?: string },
+    body: { query: string; limit?: number; cursor?: string; runtime_id?: string },
     signal?: AbortSignal,
   ): Promise<FsSearchResponse> {
     return this.run(this.rest.filesystem.workspaceFsSearch(workspace, body, { signal }));
@@ -3427,6 +3428,31 @@ export class KikiClient {
     const bytes = new Uint8Array(await response.arrayBuffer());
     requestSignal.throwIfAborted();
     return { bytes, mime: response.headers.get('content-type') ?? 'application/octet-stream' };
+  }
+
+  get officeSourceConnectionSignal(): AbortSignal { return this.connection.signal.signal; }
+
+  async resolveOfficeRuntime(sessionId: string, agentId: string): Promise<string> {
+    const binding = await this.memoryRequest<import('@kiki/protocol').RuntimeBindingResponse>(
+      'GET', `/sessions/${encodeURIComponent(sessionId)}/document-preview/runtime`, { query: { agent_id: agentId } },
+    );
+    return binding.runtime_id;
+  }
+
+  openOfficeSource(sessionId: string, request: OfficePreviewSourceRequest, signal: AbortSignal): Promise<Response> {
+    const connection = this.connection;
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/document-preview/source`;
+    const root = connection.baseUrl.replace(/\/+$/u, '');
+    const url = new URL(root === '' ? path : `${root}${path}`, globalThis.location?.origin ?? 'http://localhost');
+    const headers = new Headers({ 'content-type': 'application/json', accept: 'application/octet-stream' });
+    if (connection.token !== undefined) headers.set('authorization', `Bearer ${connection.token}`);
+    const timeoutMs = this.readingOptions().timeoutMs;
+    const combined = anySignal(timeoutMs > 0
+      ? [connection.signal.signal, signal, AbortSignal.timeout(timeoutMs)]
+      : [connection.signal.signal, signal]);
+    return (this.transport?.fetch ?? fetch)(url, {
+      method: 'POST', headers, body: JSON.stringify(request), signal: combined, redirect: 'error', cache: 'no-store',
+    });
   }
 
   /**

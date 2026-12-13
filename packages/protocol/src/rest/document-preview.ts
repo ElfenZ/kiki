@@ -32,6 +32,24 @@ export const documentPreviewRequestSchema = /* @__PURE__ */ z.object({
 });
 export type DocumentPreviewRequest = z.infer<typeof documentPreviewRequestSchema>;
 
+export const officePreviewSourceRequestSchema = /* @__PURE__ */ z.object({
+  source: documentPreviewSourceSchema,
+  intent: z.enum(['preview', 'download']),
+}).strict();
+export type OfficePreviewSourceRequest = z.infer<typeof officePreviewSourceRequestSchema>;
+export const OFFICE_PREVIEW_MAX_BYTES = 64 * 1024 * 1024;
+export function officePreviewFormat(name: string | undefined, mime?: string): 'docx' | 'pptx' | 'xlsx' | undefined {
+  const ext = name?.toLowerCase().match(/\.(docx|pptx|xlsx)$/u)?.[1];
+  if (ext === 'docx' || ext === 'pptx' || ext === 'xlsx') return ext;
+  if (mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'pptx';
+  if (mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'xlsx';
+  return undefined;
+}
+
+export const OFFICE_PREVIEW_RUNTIME_HEADER = 'x-kiki-preview-runtime';
+
+
 export const documentPreviewAssetSchema = /* @__PURE__ */ z.object({
   asset_id: z.string().min(1),
   mime: z.string().min(1),

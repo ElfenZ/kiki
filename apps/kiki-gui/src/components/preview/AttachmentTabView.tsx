@@ -1,3 +1,4 @@
+import { officePreviewFormat } from '@kiki/protocol';
 /**
  * Session-copy / URL resource preview view — renders `session-copy` and `url`
  * `PreviewResource` instances driven by `resource.type` (`classifyResource`),
@@ -128,10 +129,12 @@ export function PreviewAttachmentView({
 
   const html = resource.type === 'html';
   const markdown = resource.type === 'markdown';
+  const officeFormat = officePreviewFormat(name, resource.mime);
   const documentPreview =
-    (resource.type === 'pdf' || resource.type === 'office' || resource.type === 'table') &&
+    (officeFormat !== undefined || resource.type === 'pdf' || resource.type === 'office' || resource.type === 'table') &&
     fileId !== undefined &&
     sessionId !== undefined;
+  const builtInOffice = officeFormat !== undefined;
   const textPreview =
     !html &&
     !documentPreview &&
@@ -660,6 +663,7 @@ export function PreviewAttachmentView({
     >
       {documentPreview ? (
         <DocumentTabView
+          officeTabKey={tabKey}
           source={{
             kind: 'session-media',
             fileId: fileId!,
@@ -678,7 +682,7 @@ export function PreviewAttachmentView({
             ) : undefined
           }
           headerActions={
-            openCurrentButton !== null || moreButton !== null ? (
+            !builtInOffice && (openCurrentButton !== null || moreButton !== null) ? (
               <>
                 {openCurrentButton}
                 {moreButton}

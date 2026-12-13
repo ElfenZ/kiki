@@ -499,7 +499,7 @@ export function resolveHostPath(path: string, cwd?: string): string {
  * Use literalPath for prose/inline-code citations: their percent characters are
  * filename bytes, unlike URL-encoded hrefs. Explicit file:// URIs decode once.
  */
-export function resolveFileReference(href: string, cwd: string | undefined, literalPath = false): FileReference | undefined {
+export function resolveFileReference(href: string, cwd: string | undefined, literalPath = false, keepRelative = false): FileReference | undefined {
   const value = href.trim();
   if (
     value === ''
@@ -539,7 +539,9 @@ export function resolveFileReference(href: string, cwd: string | undefined, lite
     RELATIVE_FILE_RE.test(path)
     || isRelativeDirectoryPath(path, false, !literalPath)
     || isWellKnownExtensionlessPath(path, literalPath);
-  if (cwd === undefined || cwd.trim() === '' || !isRelativeTarget) return undefined;
+  if (!isRelativeTarget) return undefined;
+  if (keepRelative) return withDirectoryFlag(path);
+  if (cwd === undefined || cwd.trim() === '') return undefined;
   const base = WINDOWS_ROOTED_RE.test(cwd) ? cwd.slice(1) : cwd;
   return withDirectoryFlag(joinPath(base, path));
 }

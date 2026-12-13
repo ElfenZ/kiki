@@ -61,7 +61,16 @@ function readPreviewResource(raw: unknown): PreviewResource | undefined {
   const rawSource = raw['source'];
   let source: PreviewResourceSource;
   if (rawSource['kind'] === 'host-file' && typeof rawSource['path'] === 'string') {
-    source = { kind: 'host-file', path: rawSource['path'] };
+    const office = rawSource['office'];
+    source = { kind: 'host-file', path: rawSource['path'],
+      office: record(office) && typeof office['path'] === 'string' ? {
+        path: office['path'],
+        scopeId: typeof office['scopeId'] === 'string' ? office['scopeId'] : undefined,
+        sessionId: typeof office['sessionId'] === 'string' ? office['sessionId'] : undefined,
+        serverHomeId: typeof office['serverHomeId'] === 'string' ? office['serverHomeId'] : undefined,
+        runtimeId: typeof office['runtimeId'] === 'string' ? office['runtimeId'] : undefined,
+      } : undefined };
+
   } else if (
     rawSource['kind'] === 'session-copy' &&
     typeof rawSource['sessionId'] === 'string' &&

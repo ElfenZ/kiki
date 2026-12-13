@@ -110,6 +110,7 @@ export interface RegisterApiV1RoutesOptions {
   readonly enableTerminals?: boolean;
   readonly terminalTransportAllowed: (request: IncomingMessage) => boolean;
   readonly allowExternalHostDocumentPaths?: boolean;
+  readonly officeSourceLocalOwnerToken?: string;
   readonly guiStore: IGuiStoreService;
   readonly notifications: NotificationService;
   readonly afterFirstView?: Promise<void>;
@@ -348,6 +349,7 @@ export async function registerApiV1Routes(
         core,
         opts.allowExternalHostDocumentPaths === true,
         opts.transcriptService,
+        opts.officeSourceLocalOwnerToken,
       );
       registerFsRoutes(apiV1, core);
       registerGuiStoreRoutes(apiV1, opts.guiStore);

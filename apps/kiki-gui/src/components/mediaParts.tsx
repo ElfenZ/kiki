@@ -1,3 +1,4 @@
+import { officePreviewFormat } from '@kiki/protocol';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import {
@@ -1373,8 +1374,10 @@ export function buildResourceMenuEntries({
   if (onOpenPreview !== undefined) {
     entries.push({ key: 'open-preview', label: t('file.openPreview'), run: onOpenPreview });
   }
+  const office = officePreviewFormat(resource.name ?? (resource.source.kind === 'host-file' ? resource.source.path : undefined), resource.mime) !== undefined;
   const hostEntries: MiniMenuEntry[] = [];
   for (const action of actions) {
+    if (office && (action.id === 'download' || action.id === 'open-current-file' || action.id === 'show-on-this-computer' || action.id === 'open-with-default-app')) continue;
     if (action.id === 'open-current-file' && trustedPath !== undefined && onOpenCurrentFile !== undefined) {
       entries.push({
         key: 'open-current-file',

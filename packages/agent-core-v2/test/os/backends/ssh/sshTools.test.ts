@@ -550,6 +550,38 @@ describe('SSH tools over a real ssh2 transport', () => {
     expect(await f.remote.fs.readText(path)).toBe('first\nsecond\n');
   });
 
+  it('streams the remote Office source independently from the local namesake and aborts a stalled first block', async () => {
+    const f = await fixture();
+    const path = '/home/tester/deck.pptx';
+    const expected = Buffer.alloc(46 * 1024 * 1024, 0x72);
+    expected.write('remote Office source');
+    f.files.set(path, expected);
+    const local = join(f.home, 'deck.pptx');
+    await f.localFs.writeBytes(local, Buffer.from('local Office source'));
+    await f.remote.connect();
+    const fs = f.remote.fs;
+    const resolved = await fs.realpath(path);
+    const stat = await fs.stat(resolved);
+    const controller = new AbortController();
+    let size = 0;
+    for await (const chunk of fs.readByteStream(resolved, { expected: stat, start: 0, end: stat.size - 1, signal: controller.signal })) {
+      expect(Buffer.from(chunk).equals(expected.subarray(size, size + chunk.byteLength))).toBe(true);
+      size += chunk.byteLength;
+    }
+    expect(size).toBe(expected.length);
+    expect(await f.localFs.readText(local)).toBe('local Office source');
+
+    f.response.suspendReads = true;
+    const observed = new Promise<void>((resolve) => { f.response.onRead = resolve; });
+    const pending = fs.readByteStream(resolved, { expected: stat, start: 0, end: stat.size - 1, signal: controller.signal }).next();
+    await observed;
+    controller.abort(new Error('Office source cancelled'));
+    await expect(pending).rejects.toThrow('Office source cancelled');
+    await vi.waitFor(() => { expect(f.io.handles).toBe(0); });
+    f.response.suspendReads = false;
+    expect(Buffer.from(await fs.readBytes(resolved, 19)).toString()).toBe('remote Office sourc');
+  }, 90_000);
+
   it('preserves a UTF-8 BOM when editing over SSH', async () => {
     const f = await fixture();
     const path = '/home/tester/bom.ps1';

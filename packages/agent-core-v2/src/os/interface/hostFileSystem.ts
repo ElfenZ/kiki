@@ -13,6 +13,13 @@ export interface HostFileStat {
   readonly uid?: number;
 }
 
+export interface HostByteStreamOptions {
+  readonly expected: HostFileStat;
+  readonly start: number;
+  readonly end: number;
+  readonly signal: AbortSignal;
+}
+
 export interface HostDirEntry {
   readonly name: string;
   readonly isFile: boolean;
@@ -33,6 +40,7 @@ export interface IHostFileSystem {
   appendText(path: string, data: string): Promise<void>;
   readBytes(path: string, n?: number, offset?: number): Promise<Uint8Array>;
   writeBytes(path: string, data: Uint8Array): Promise<void>;
+  readByteStream?(path: string, options: HostByteStreamOptions): AsyncGenerator<Uint8Array>;
   /** Copy a file directly without buffering its full contents in memory when supported by the host filesystem. */
   copyFile?(src: string, dest: string): Promise<void>;
   readLines(
@@ -57,12 +65,12 @@ export interface IHostFileSystem {
     options: { tailLines: number; fileSize?: number; encoding?: 'utf-8' | 'utf8'; errors?: TextDecodeErrors; signal?: AbortSignal },
   ): Promise<{ startLine: number; totalLines: number; lines: AsyncGenerator<string> }>;
   createExclusive(path: string, data: Uint8Array): Promise<boolean>;
-  stat(path: string): Promise<HostFileStat>;
+  stat(path: string, signal?: AbortSignal): Promise<HostFileStat>;
   lstat(path: string): Promise<HostFileStat>;
   readdir(path: string): Promise<readonly HostDirEntry[]>;
   mkdir(path: string, options?: { readonly recursive?: boolean }): Promise<void>;
   remove(path: string): Promise<void>;
-  realpath(path: string): Promise<string>;
+  realpath(path: string, signal?: AbortSignal): Promise<string>;
   isWritable?(path: string): Promise<boolean>;
 }
 

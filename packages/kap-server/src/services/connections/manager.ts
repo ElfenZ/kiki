@@ -122,6 +122,7 @@ const UNTIMED_FORWARD_OPERATIONS: ReadonlySet<ConnectionOperation> = new Set([
   'mediaPreview',
   'documentPreview',
   'documentPreviewAsset',
+  'officePreviewSource',
   'htmlPreviewResource',
   'appearanceAsset',
 ]);
@@ -2038,6 +2039,9 @@ export class RemoteConnectionManager {
       const reverseGrantId = record.reversePeerGrantId ?? (record.transport?.kind === 'peer_socket' ? record.transport.grantId : undefined);
       if (reverseGrantId === undefined) return undefined;
       if (!this.peerBridgeRegistry.supportsCapability(reverseGrantId, PEER_BRIDGE_CAPABILITY_GUI_FORWARD_V1, 'gui_forward')) return undefined;
+      if (operation === 'officePreviewSource') {
+        return Response.json({ code: 50001, msg: 'office_preview_requires_binary_transport', data: null }, { status: 501 });
+      }
       const credential = await this.secrets.read<Credential>({ connectionId: record.credentialRef, purpose: 'gui' }).catch(() => undefined);
       if (credential === undefined) return undefined;
       const relativeUrl = new URL(connectionOperationPath(operation, input.params), 'http://peer.invalid');
@@ -2084,7 +2088,7 @@ export class RemoteConnectionManager {
       }
     };
     const runWithRetry = async (leaseSignal: AbortSignal, deadlineSignal: AbortSignal, onBeforeStrike?: () => void): Promise<{ readonly response: Response; readonly carriedBySsh: boolean }> => {
-      if ((this.reversePreferredUntil.get(id) ?? 0) > Date.now()) {
+      if (operation !== 'officePreviewSource' && (this.reversePreferredUntil.get(id) ?? 0) > Date.now()) {
         try {
           const reverseRes = await tryReversePeerSocketForward(deadlineSignal);
           if (reverseRes !== undefined) {
@@ -2113,7 +2117,7 @@ export class RemoteConnectionManager {
           try {
             const reverseRes = await tryReversePeerSocketForward(deadlineSignal);
             if (reverseRes !== undefined) {
-              this.reversePreferredUntil.set(id, Date.now() + 30_000);
+              if (operation !== 'officePreviewSource') this.reversePreferredUntil.set(id, Date.now() + 30_000);
               return { response: reverseRes, carriedBySsh: false };
             }
           } catch (reverseError) {

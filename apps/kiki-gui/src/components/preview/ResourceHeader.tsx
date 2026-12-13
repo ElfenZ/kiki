@@ -1,3 +1,4 @@
+import { officePreviewFormat } from '@kiki/protocol';
 /**
  * Resource header action controls and the tab right-click context menu.
  */
@@ -57,6 +58,7 @@ export function TabContextMenu({
   cwd,
   sessionId,
   readState,
+  officeDownload,
   workspaceNavigation,
   onOpenCurrentFile,
   onReloadTab,
@@ -69,6 +71,7 @@ export function TabContextMenu({
   readonly cwd: string | undefined;
   readonly sessionId: string | undefined;
   readonly readState: PreviewReadState | undefined;
+  readonly officeDownload?: () => void;
   readonly workspaceNavigation: AgentWorkspaceNavigation | undefined;
   readonly onOpenCurrentFile: (path: string) => void;
   readonly onReloadTab?: (key: string) => void;
@@ -96,7 +99,9 @@ export function TabContextMenu({
       readableFromDevice: true,
       originalReadable: true,
     };
+    const office = officePreviewFormat(resource.name ?? (resource.source.kind === 'host-file' ? resource.source.path : undefined), resource.mime) !== undefined;
     const actions = resourceActions(resource, environment, effectiveReadState);
+    if (office && officeDownload !== undefined) entries.push({ key: 'download', label: t('media.download'), run: officeDownload });
     const isCopy = resourceMutability(resource) === 'copy';
     const trustedPath =
       resource.origin !== undefined && resource.origin.trusted
@@ -106,6 +111,7 @@ export function TabContextMenu({
           : undefined;
     const actionEntries: MiniMenuEntry[] = [];
     for (const action of actions) {
+      if (office && (action.id === 'download' || action.id === 'open-current-file' || action.id === 'open-with-default-app' || action.id === 'show-on-this-computer')) continue;
       if (action.id === 'open-current-file' && trustedPath !== undefined) {
         actionEntries.push({
           key: 'open-current-file',

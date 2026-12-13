@@ -64,6 +64,8 @@ export const CONNECTION_OPERATIONS = {
   mediaPreview: ['GET', '/sessions/{sessionId}/media/{fileId}/preview'],
   documentPreview: ['POST', '/sessions/{sessionId}/document-preview'],
   documentPreviewAsset: ['GET', '/sessions/{sessionId}/document-preview/assets/{assetId}'],
+  officePreviewRuntime: ['GET', '/sessions/{sessionId}/document-preview/runtime'],
+  officePreviewSource: ['POST', '/sessions/{sessionId}/document-preview/source'],
   fileUpload: ['POST', '/files'], file: ['GET', '/files/{fileId}'],
   tools: ['GET', '/tools'], models: ['GET', '/models'], providers: ['GET', '/providers'], auth: ['GET', '/auth'],
   configRead: ['GET', '/config'], usage: ['GET', '/usage'], requestGovernance: ['GET', '/usage/realtime'],
