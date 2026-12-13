@@ -142,11 +142,30 @@ describe('SearchableSelect', () => {
     await act(async () => { trigger(container).click(); });
     expect(options(container).map((row) => row.dataset['optionValue'])).toEqual(['west']);
   });
+  it('distinguishes equal provider names and keeps the active model by ID through reordering', async () => {
+    const first = { value: 'first', label: 'Model 2', group: 'Acme', groupId: 'account-a' };
+    const second = { value: 'second', label: 'Model 10', group: 'Acme', groupId: 'account-a' };
+    const other = { value: 'other', label: 'Other account model', group: 'Acme', groupId: 'account-b' };
+    const { container, root, onChange } = await renderSelect({
+      groupSidebar: true, value: first.value, options: [first, second, other],
+    });
+    await act(async () => { trigger(container).click(); });
+    expect(openPanel().querySelectorAll('[data-select-source]')).toHaveLength(2);
+    expect(options(container).map((row) => row.dataset['optionValue'])).toEqual(['first', 'second']);
+    await press(searchInput(container), 'ArrowDown');
+    await act(async () => {
+      root.render(<I18nProvider><SearchableSelect id="test-select" groupSidebar value={first.value}
+        options={[other, second, first]} onChange={onChange} ariaLabel="Pick one" /></I18nProvider>);
+    });
+    await press(searchInput(container), 'Enter');
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('second');
+  });
+
   it('focuses once on open and does not steal focus from a panel action on rerender', async () => {
     const { container, root } = await renderSelect({ panelFooter: <button id="panel-action">Action</button> });
     await act(async () => { trigger(container).click(); });
     expect(document.activeElement).toBe(searchInput(container));
-    const action = document.getElementById('panel-action')!;
+    const action = document.querySelector('#panel-action')!;
     action.focus();
     await act(async () => { root.render(<I18nProvider><SearchableSelect id="test-select" options={[...EIGHT_OPTIONS]} value="b" onChange={() => {}} panelFooter={<button id="panel-action">Action</button>} /></I18nProvider>); });
     expect(document.activeElement).toBe(action);
@@ -176,21 +195,31 @@ describe('SearchableSelect', () => {
       matches: query === '(pointer: coarse) and (max-width: 639px)' || query === '(pointer: coarse)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
     }));
     try {
-      const { container } = await renderSelect({
+      const { container, onChange } = await renderSelect({
         groupSidebar: true,
         value: 'b',
-        recentValues: ['b'],
+        recentValues: ['b', 'disabled'],
         recentLabel: 'Recent',
         panelFooter: <button type="button" data-model-configure>Configure models</button>,
-        options: [{ value: 'a', label: 'Alpha', group: 'East' }, { value: 'b', label: 'Beta', group: 'West' }],
+        options: [
+          { value: '', label: 'Default model' },
+          { value: 'disabled', label: 'Current inactive model', disabled: true },
+          { value: 'a', label: 'Alpha', group: 'East', groupId: 'east' },
+          { value: 'b', label: 'Beta', group: 'West', groupId: 'west' },
+        ],
       });
       await act(async () => { trigger(container).click(); });
       expect(trigger(container).textContent).toContain('Beta');
       expect(openPanel().querySelector('[data-select-sources]')).toBeNull();
-      expect(options(container).map((row) => row.dataset['optionValue'])).toEqual(['b', 'a']);
+      expect(options(container).map((row) => row.dataset['optionValue'])).toEqual(['b', '', 'disabled', 'a']);
       expect(openPanel().querySelector('[data-model-configure]')?.textContent).toBe('Configure models');
       await typeIn(searchInput(container), 'Alpha');
       expect(options(container).map((row) => row.dataset['optionValue'])).toEqual(['a']);
+      await press(searchInput(container), 'Escape');
+      await press(searchInput(container), 'ArrowDown');
+      await press(searchInput(container), 'ArrowDown');
+      await press(searchInput(container), 'Enter');
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('a');
     } finally {
       window.matchMedia = original;
     }

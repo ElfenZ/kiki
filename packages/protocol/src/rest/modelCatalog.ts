@@ -80,8 +80,10 @@ export type RefreshProviderModelsResponse = z.infer<
 
 export const probeProviderRequestSchema = /* @__PURE__ */ z.object({
   type: providerWireTypeSchema,
-  base_url: z.string().trim().min(1),
+  base_url: z.string(),
   api_key: z.string(),
+  provider_id: z.string().min(1).optional(),
+  clear_api_key: z.boolean().optional(),
 }).strict();
 export type ProbeProviderRequest = z.infer<typeof probeProviderRequestSchema>;
 

@@ -866,6 +866,7 @@ export const commonEn = {
   'val.modelContextSize': 'Model {model} needs a positive whole context size.',
   'val.modelDuplicate': 'Duplicate model: {model}.',
   'val.modelIdEmpty': 'Model IDs cannot be empty.',
+  'val.modelInputSize': 'The maximum input token count for model {model} must be a positive integer.',
   'val.modelRequestIdentity': 'Model {model} has invalid or empty request identity overrides.',
   'val.modelUnnamed': '(unnamed)',
   'val.modelsEmpty': 'Add at least one model.',

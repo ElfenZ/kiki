@@ -90,15 +90,15 @@ describe('configured provider API key resolution', () => {
 describe('generic provider model metadata', () => {
   const row = { id: 'example-model', display_name: 'Example Model', context_window: 262144, max_output_tokens: 32768 };
   const cases = [
-    { data: [row] },
-    { models: [{ name: 'models/example-model', displayName: 'Example Model', inputTokenLimit: 262144, outputTokenLimit: 32768 }] },
-    [{ id: 'example-model', displayName: 'Example Model', contextWindow: 262144, maxTokens: 32768 }],
-    { data: [{ id: 'example-model', display_name: 'Example Model', context_length: 262144, max_tokens: 32768 }] },
+    { payload: { data: [row] }, sizes: { maxContextSize: 262144 } },
+    { payload: { models: [{ name: 'models/example-model', displayName: 'Example Model', inputTokenLimit: 262144, outputTokenLimit: 32768 }] }, sizes: { maxInputSize: 262144 } },
+    { payload: [{ id: 'example-model', displayName: 'Example Model', contextWindow: 262144, maxTokens: 32768 }], sizes: { maxContextSize: 262144 } },
+    { payload: { data: [{ id: 'example-model', display_name: 'Example Model', context_length: 262144, max_tokens: 32768 }] }, sizes: { maxContextSize: 262144 } },
   ];
 
-  it.each(cases)('preserves metadata through probe and refresh for %j', async (payload) => {
+  it.each(cases)('preserves metadata through probe and refresh for $payload', async ({ payload, sizes }) => {
     vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(payload)));
-    const expected = { remoteId: 'example-model', displayName: 'Example Model', maxContextSize: 262144, maxOutputSize: 32768 };
+    const expected = { remoteId: 'example-model', displayName: 'Example Model', maxOutputSize: 32768, ...sizes };
     expect(await probeProviderModels({ type: 'openai', baseUrl: 'https://example.test/v1', apiKey: 'YOUR_API_KEY' })).toEqual({
       ok: true, models: ['example-model'], details: [expected],
     });

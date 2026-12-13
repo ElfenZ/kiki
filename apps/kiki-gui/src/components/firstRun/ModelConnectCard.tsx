@@ -67,6 +67,7 @@ export function ModelConnectCard({
   initialLane = null,
   configuredProviderIds,
   onOpenCustomForm,
+  onPrepareCatalog,
 }: {
   /** A way in connected something, named when the lane knows its name. Called before the model queries refresh. */
   readonly onConnected: (name: string | undefined) => void;
@@ -82,6 +83,7 @@ export function ModelConnectCard({
   readonly configuredProviderIds?: ReadonlySet<string>;
   /** Inside Settings, opens the full custom-provider form in place instead of navigating to Settings. */
   readonly onOpenCustomForm?: () => void;
+  readonly onPrepareCatalog?: (item: import('@kiki/protocol').CatalogProviderItem, apiKey: string) => void;
 }) {
   const { client, scopeId } = useConnection();
   const host = useHost();
@@ -191,7 +193,7 @@ export function ModelConnectCard({
               )}
               <div className="px-4 pt-1 pb-4">
                 {current.id === 'account' ? <AccountLane methods={listed} configuredProviderIds={configuredProviderIds} onConnected={connected} /> : null}
-                {current.id === 'key' ? <KeyLane onConnected={connected} onHold={onHold} onOpenCustomForm={onOpenCustomForm} /> : null}
+                {current.id === 'key' ? <KeyLane onConnected={connected} onHold={onHold} onOpenCustomForm={onOpenCustomForm} onPrepareCatalog={onPrepareCatalog} /> : null}
                 {current.id === 'local' ? <LocalSignInLane check={localCheck} remote={remote} /> : null}
               </div>
             </div>
@@ -276,10 +278,11 @@ function AccountLane({ methods, configuredProviderIds, onConnected }: {
  * before the press (added elsewhere meanwhile) is never removed, though the
  * import has put the failed key on it.
  */
-function KeyLane({ onConnected, onHold, onOpenCustomForm }: {
+function KeyLane({ onConnected, onHold, onOpenCustomForm, onPrepareCatalog }: {
   readonly onConnected: (name: string | undefined) => Promise<void>;
   readonly onHold: () => void;
   readonly onOpenCustomForm?: () => void;
+  readonly onPrepareCatalog?: (item: import('@kiki/protocol').CatalogProviderItem, apiKey: string) => void;
 }) {
   const { client } = useConnection();
   const { t, tp, locale } = useI18n();
@@ -309,6 +312,11 @@ function KeyLane({ onConnected, onHold, onOpenCustomForm }: {
 
   const connect = async () => {
     if (service === undefined) return;
+    const apiKey = key.mode === 'set' ? key.value.trim() : '';
+    if (onPrepareCatalog !== undefined) {
+      onPrepareCatalog(service, apiKey);
+      return;
+    }
     setStep('saving');
     setFeedback(null);
     setLeftBehind(null);
@@ -316,7 +324,6 @@ function KeyLane({ onConnected, onHold, onOpenCustomForm }: {
     let created: string | undefined;
     try {
       const existing = await client.listProviders();
-      const apiKey = key.mode === 'set' ? key.value.trim() : '';
       const imported = await client.importCatalogProvider({ catalog_id: service.id, api_key: apiKey === '' ? undefined : apiKey });
       const providerId = imported.provider.id;
       if (leftByCard.current.has(providerId) || !existing.items.some((provider) => provider.id === providerId)) created = providerId;

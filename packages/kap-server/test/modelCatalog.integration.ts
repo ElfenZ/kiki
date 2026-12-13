@@ -78,6 +78,7 @@ describe('server-v2 /api model/provider catalog', () => {
 
   afterEach(async () => {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     if (server !== undefined) {
       await server.close();
       server = undefined;
@@ -769,7 +770,7 @@ base = ${JSON.stringify(baseHome)}
       const credential = new Headers(init?.headers).get('Authorization');
       if (credential === 'Bearer draft-success') return Response.json({ models: [
         'id-only',
-        { id: 'remote/team-model', displayName: 'Team model', inputTokenLimit: 32768, outputTokenLimit: 4096, capabilities: ['thinking', 'tool_use'], supportEfforts: ['low', 'high'], defaultEffort: 'low' },
+        { id: 'remote/team-model', displayName: 'Team model', contextWindow: 32768, inputTokenLimit: 28672, outputTokenLimit: 4096, capabilities: ['thinking', 'tool_use'], supportEfforts: ['low', 'high'], defaultEffort: 'low' },
       ] });
       if (credential === 'Bearer draft-401') return Response.json({ error: 'draft-401' }, { status: 401 });
       if (credential === 'Bearer draft-404') return new Response('missing', { status: 404 });
@@ -780,7 +781,7 @@ base = ${JSON.stringify(baseHome)}
     const success = await postJson<ProbeProviderResponse>('/api/providers:probe', draft);
     expect(success.status).toBe(200);
     expect(success.body.code).toBe(0);
-    const model = { remote_id: 'remote/team-model', display_name: 'Team model', max_context_size: 32768, max_output_size: 4096, capabilities: ['thinking', 'tool_use'], support_efforts: ['low', 'high'], default_effort: 'low' };
+    const model = { remote_id: 'remote/team-model', display_name: 'Team model', max_context_size: 32768, max_input_size: 28672, max_output_size: 4096, capabilities: ['thinking', 'tool_use'], support_efforts: ['low', 'high'], default_effort: 'low' };
     expect(success.body.data).toEqual({ ok: true, models: ['id-only', model.remote_id], details: [{ remote_id: 'id-only' }, model] });
     const unauthorized = await postJson<unknown>('/api/providers:probe', { ...draft, api_key: 'draft-401' });
     expect(unauthorized.body.data).toEqual({ ok: false, error: {
@@ -805,6 +806,80 @@ base = ${JSON.stringify(baseHome)}
     const loaded = await getJson<ModelEntity>(`/api/models/${encodeURIComponent('gateway/remote/team-model')}`);
     expect(loaded.body.code).toBe(0);
     expect(loaded.body.data).toMatchObject({ ...model, id: 'gateway/remote/team-model', provider_id: 'gateway' });
+  });
+
+  it('reuses a stored probe key only for the unchanged connection and never follows redirects', async () => {
+    const upstream = Fastify();
+    const received: Array<string | undefined> = [];
+    let redirect = false;
+    let redirectHits = 0;
+    upstream.get('/v1/models', (request, reply) => {
+      received.push(request.headers.authorization ?? request.headers['x-api-key'] as string | undefined);
+      if (redirect) return reply.redirect('/redirect-target', 302);
+      return { data: [{ id: 'id-only' }] };
+    });
+    upstream.get('/redirect-target', () => {
+      redirectHits += 1;
+      return { data: [{ id: 'redirected' }] };
+    });
+    const origin = await upstream.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      await boot(CATALOG_TOML + `\n[providers.gateway]\ntype = "anthropic"\nbase_url = "${origin}/v1"\napi_key = "stored-fixture-key"\n`);
+      const configPath = join(home!, 'config.toml');
+      const before = await readFile(configPath, 'utf8');
+      const draft = { type: 'anthropic', base_url: `${origin}/v1`, api_key: '', provider_id: 'gateway' };
+      const probe = async (patch: Record<string, unknown> = {}) => {
+        const { body } = await postJson<ProbeProviderResponse>('/api/providers:probe', { ...draft, ...patch });
+        expect(body.code).toBe(0);
+        expect(JSON.stringify(body)).not.toContain('stored-fixture-key');
+        return body.data;
+      };
+      expect(await probe()).toEqual({ ok: true, models: ['id-only'], details: [{ remote_id: 'id-only' }] });
+      await probe({ api_key: 'draft-fixture-key' });
+      await probe({ clear_api_key: true });
+      await probe({ base_url: `${draft.base_url}/` });
+      await probe({ base_url: ` ${draft.base_url}` });
+      await probe({ provider_id: 'missing' });
+      await probe({ type: 'openai' });
+      expect(received).toEqual(['stored-fixture-key', 'draft-fixture-key', undefined, undefined, undefined, undefined, undefined]);
+      redirect = true;
+      expect(await probe()).toMatchObject({ ok: false });
+      expect(redirectHits).toBe(0);
+      expect(await readFile(configPath, 'utf8')).toBe(before);
+      expect((await getJson<{ items: unknown[] }>('/api/discovered-models')).body.data.items).toEqual([]);
+    } finally {
+      await upstream.close();
+    }
+  });
+
+  it('probes only the trusted default for a stored connection with no explicit base URL', async () => {
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+    await boot(CATALOG_TOML + '\n[providers.default-gateway]\ntype = "openai"\napi_key = "stored-default-fixture"\n');
+    const originalFetch = globalThis.fetch;
+    const attempts: Array<[string, string | null, RequestRedirect | undefined]> = [];
+    vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const href = input instanceof Request ? input.url : String(input);
+      if (href.startsWith(`${base}/api/`)) return originalFetch(input, init);
+      attempts.push([href, new Headers(init?.headers).get('Authorization'), init?.redirect]);
+      return Response.json({ data: [{ id: 'id-only' }] });
+    });
+    const endpoint = 'https://api.openai.com/v1';
+    const alternate = 'https://alternate.example.test/v1';
+    const probe = async (base_url: string) => (await postJson<ProbeProviderResponse>('/api/providers:probe', {
+      type: 'openai', base_url, api_key: '', provider_id: 'default-gateway',
+    })).body.data;
+    expect(await probe('')).toMatchObject({ ok: true });
+    expect(await probe(endpoint)).toMatchObject({ ok: true });
+    expect(await probe(alternate)).toMatchObject({ ok: true });
+    vi.stubEnv('OPENAI_BASE_URL', alternate);
+    expect(await probe('')).toMatchObject({ ok: false, error: { kind: 'endpoint' } });
+    expect(await probe(endpoint)).toMatchObject({ ok: true });
+    expect(attempts).toEqual([
+      [`${endpoint}/models`, 'Bearer stored-default-fixture', 'error'],
+      [`${endpoint}/models`, 'Bearer stored-default-fixture', 'error'],
+      [`${alternate}/models`, null, 'error'],
+      [`${endpoint}/models`, null, 'error'],
+    ]);
   });
 
   it('forwards a draft key on single-provider refresh without adding it to collection refresh', async () => {

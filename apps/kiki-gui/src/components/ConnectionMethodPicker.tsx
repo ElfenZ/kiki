@@ -33,6 +33,7 @@ export function ConnectionMethodPicker({
   onPickDecision,
   onAccountChanged,
   onImported,
+  onPrepareCatalog,
   configuredIds,
   dense = false,
   initialMethod = 'api',
@@ -43,6 +44,7 @@ export function ConnectionMethodPicker({
   onAccountChanged?: () => Promise<void> | void;
   /** A directory pick wrote a connection; the page re-reads its lists. */
   onImported?: () => Promise<void> | void;
+  onPrepareCatalog?: (item: import('@kiki/protocol').CatalogProviderItem) => void;
   /** Ids already configured, so a directory pick can say it updates one. */
   configuredIds?: ReadonlySet<string>;
   /** Onboarding density: stacked protocol list, no quick-start chips. */
@@ -121,6 +123,7 @@ export function ConnectionMethodPicker({
             {source === 'directory' ? (
               <CatalogImportPicker
                 configuredIds={configuredIds ?? new Set<string>()}
+                onPrepare={onPrepareCatalog}
                 onImported={async () => { await onImported?.(); }} />
             ) : (
               <PresetGrid dense={dense} onPick={onPickApi} onPickDecision={onPickDecision} />

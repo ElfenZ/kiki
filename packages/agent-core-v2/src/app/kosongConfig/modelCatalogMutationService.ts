@@ -911,6 +911,9 @@ export class ModelCatalogMutationService
         if (entry.max_context_size !== undefined) {
           assertTokenBudget('max_context_size', entry.max_context_size);
         }
+        if (entry.max_input_size !== undefined) {
+          assertTokenBudget('max_input_size', entry.max_input_size);
+        }
         if (entry.max_output_size !== undefined) {
           assertTokenBudget('max_output_size', entry.max_output_size);
         }
@@ -921,6 +924,7 @@ export class ModelCatalogMutationService
         if (entry.context_strategy !== undefined) record.contextStrategy = entry.context_strategy;
         if (entry.switch_mode !== undefined) record.switchMode = entry.switch_mode;
         if (entry.capabilities !== undefined) record.capabilities = [...entry.capabilities];
+        if (entry.max_input_size !== undefined) record.maxInputSize = entry.max_input_size;
         if (entry.max_output_size !== undefined) record.maxOutputSize = entry.max_output_size;
         if (entry.support_efforts !== undefined) {
           record.supportEfforts = [...entry.support_efforts];

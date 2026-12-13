@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import type { Block, ToolBlock } from '@kiki/session-core/session';
@@ -138,6 +138,7 @@ export function LiftTheHoodSheet({
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null);
   const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
 
   // Every open starts from the caller's tab and file; nothing lingers from the last visit.
   useEffect(() => {
@@ -170,11 +171,17 @@ export function LiftTheHoodSheet({
     staleTime: 60_000,
     queryFn: () => loadMobileModelPicker(client),
   });
-  const selectableModels = modelsQuery.data?.filter((model) => model.enabled !== false) ?? [];
+  const modelGroups = modelsQuery.data?.groups ?? [];
+  const modelItems = modelsQuery.data?.items ?? [];
   const activeModel = selectedModel ?? currentModel;
-  const activeModelEntry = activeModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data ?? [], activeModel);
-  const boundModelEntry = currentModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data ?? [], currentModel);
-  const inactiveCurrent = activeModel !== undefined && (activeModelEntry?.enabled === false || selectableModels.length === 0);
+  const activeModelEntry = activeModel === undefined ? undefined : resolveCatalogModel(modelItems, activeModel);
+  const boundModelEntry = currentModel === undefined ? undefined : resolveCatalogModel(modelItems, currentModel);
+  const inactiveCurrent = activeModel !== undefined && (activeModelEntry?.enabled === false || modelGroups.length === 0);
+  const selectModel = (model: string | undefined) => {
+    onSelectModel(model);
+    setModelPickerOpen(false);
+    modelTriggerRef.current?.focus();
+  };
 
   if (!open) return null;
 
@@ -241,6 +248,8 @@ export function LiftTheHoodSheet({
               ) : null}
               <button
                 type="button"
+                ref={modelTriggerRef}
+                aria-expanded={modelPickerOpen}
                 onClick={() => { setModelPickerOpen((prev) => !prev); }}
                 className="flex min-h-12 w-full items-center justify-between gap-3 px-3.5 py-3 text-left"
               >
@@ -266,33 +275,32 @@ export function LiftTheHoodSheet({
                     ) : null}
                     {modelsQuery.isError ? (
                       <p className="px-2 py-3 text-[13px] text-ink-faint">{t('composer.modelAvailabilityUnknown')}</p>
-                    ) : selectableModels.length === 0 ? (
+                    ) : modelGroups.length === 0 ? (
                       <p className="px-2 py-3 text-[13px] text-ink-faint">{t('composer.noEnabledModels')}</p>
                     ) : null}
-                    {selectableModels.length > 0 && boundModelEntry?.enabled !== false ? <button
+                    {modelGroups.length > 0 && boundModelEntry?.enabled !== false ? <button
                       type="button"
-                      onClick={() => {
-                        onSelectModel(undefined);
-                        setModelPickerOpen(false);
-                      }}
+                      onClick={() => { selectModel(undefined); }}
                       className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-[14px] text-ink hover:bg-ink/[0.04]"
                     >
                       <span>{t('mobile.chat.defaultModel')}</span>
                       {selectedModel === undefined ? <Icon name="check" size={14} /> : null}
                     </button> : null}
-                    {selectableModels.map((model) => (
-                      <button
-                        key={model.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectModel(model.id);
-                          setModelPickerOpen(false);
-                        }}
-                        className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-[14px] text-ink hover:bg-ink/[0.04]"
-                      >
-                        <span className="min-w-0 truncate">{model.display_name || model.id}</span>
-                        {selectedModel === model.id ? <Icon name="check" size={14} className="shrink-0" /> : null}
-                      </button>
+                    {modelGroups.map((group) => (
+                      <div key={group.id} role="group" aria-label={group.name}>
+                        <p className="truncate px-3 pt-2 pb-0.5 text-[12px] text-ink-faint" title={group.name}>{group.name}</p>
+                        {group.models.map((model) => (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={() => { selectModel(model.id); }}
+                            className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-left text-[14px] text-ink hover:bg-ink/[0.04]"
+                          >
+                            <span className="min-w-0 truncate">{model.display_name || model.id}</span>
+                            {selectedModel === model.id ? <Icon name="check" size={14} className="shrink-0" /> : null}
+                          </button>
+                        ))}
+                      </div>
                     ))}
                   </>
                 )}

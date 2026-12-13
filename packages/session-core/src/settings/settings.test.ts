@@ -6,7 +6,7 @@ import { computerControlPreference, computerControlPreferencePatch, computerCont
 import { isBrowserControlEnabled, browserControlEnabledPatch, browserControlVerdict, isBrowserToolPolicyDenied, isBrowserToolPolicyPartiallyDenied, isBrowserConnectionEffectiveAllowed, effectiveAllowedBrowserCount, browserSourceOfConnectionType } from './browserControl';
 import { branchAllowPatch, branchUsagePreference, branchUsagePreferencePatch, isBranchEnabled } from './branchControl';
 import { normalizeSelectableModelAlias, projectedProfileModelRuleSource, projectedProfileModelState } from './agentSettings';
-import { patchConfigRequestSchema, settingsTransferPreferencesSchema } from '@kiki/protocol';
+import { createModelRequestSchema, createProviderRequestSchema, getModelResponseSchema, modelCatalogItemSchema, patchConfigRequestSchema, patchModelRequestSchema, settingsTransferPreferencesSchema } from '@kiki/protocol';
 import { MEMORY_ADVISOR_RANGES, memoryAdvisorEndpointIssue, memoryAdvisorModelBaseUrl, memoryAdvisorModePatch, memoryAdvisorNumberValue, memoryAdvisorOn, memoryAdvisorSelectorFromDraft, memoryAdvisorView, parseMemoryAdvisorNumber } from './memoryAdvisor';
 import {
   DECISION_JUDGES_ROUTE,
@@ -826,6 +826,43 @@ describe('settings persistence and validation', () => {
     expect(validateProviderDraft({ ...next, models: [{ ...renamed, maxContextSize: -2 }] }, baseline)?.key).toBe('val.modelContextSize');
     expect(validateProviderDraft({ ...next, models: [{ ...renamed, requestIdentityOverridesJson: '[1]' }] }, baseline)?.key).toBe('val.modelRequestIdentity');
     expect(validateProviderDraft({ ...next, models: [{ ...renamed, id: '' }] }, baseline)?.key).toBe('val.modelIdEmpty');
+  });
+
+  it('validates the optional model input limit on create and only when edited on patch', () => {
+    const baseline = providerDraft();
+    const row = baseline.models[0]!;
+    for (const maxInputSize of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      const draft = { ...baseline, models: [{ ...row, maxInputSize }] };
+      const issue = { key: 'val.modelInputSize', params: { model: row.id } };
+      expect(validateNewProviderDraft(draft)).toEqual(issue);
+      expect(validateProviderDraft(draft, baseline)).toEqual(issue);
+    }
+    const legacy = { ...baseline, models: [{ ...row, maxInputSize: -1 }] };
+    expect(validateProviderDraft({ ...legacy, apiKey: 'YOUR_API_KEY' }, legacy)).toBeNull();
+    expect(validateProviderDraft(baseline, legacy)).toBeNull();
+  });
+
+  it('round-trips Astra input limits separately from context and output limits', () => {
+    const budgets = { max_context_size: 1_050_000, max_input_size: 922_000, max_output_size: 128_000 };
+    const model = { id: 'example/gpt-6.3-astra', provider_id: 'example', remote_id: 'gpt-6.3-astra', ...budgets };
+    const listRow = providerModelDraftFromCatalog(modelCatalogItemSchema.parse(model));
+    const row = providerModelDraftFromCatalog(getModelResponseSchema.parse({
+      ...model, provider_source: 'provider', effective_parameters: {}, parameter_sources: {}, revision: '1', issues: [],
+    }));
+    expect(listRow.maxInputSize).toBe(922_000);
+    expect(row).toMatchObject({ maxContextSize: 1_050_000, maxInputSize: 922_000, maxOutputSize: 128_000 });
+
+    const draft = providerDraft({ models: [row], defaultModel: row.id });
+    expect(validateNewProviderDraft(draft)).toBeNull();
+    expect(createProviderRequestSchema.parse(providerCreateBody(draft)).models?.[0]).toMatchObject(budgets);
+    expect(createModelRequestSchema.parse(modelCreateBody(draft.id, row))).toMatchObject(budgets);
+    const cleared = { ...row, maxInputSize: undefined };
+    expect(JSON.parse(JSON.stringify(providerCreateBody({ ...draft, models: [cleared] }))).models[0]).not.toHaveProperty('max_input_size');
+    expect(JSON.parse(JSON.stringify(modelCreateBody(draft.id, cleared)))).not.toHaveProperty('max_input_size');
+    expect(isProviderDraftDirty({ ...draft, models: [cleared] }, draft)).toBe(true);
+    expect(modelPatchBody(row, row)).toBeNull();
+    expect(patchModelRequestSchema.parse(modelPatchBody(row, cleared))).toEqual({ max_input_size: 922_000 });
+    expect(patchModelRequestSchema.parse(modelPatchBody(cleared, row))).toEqual({ max_input_size: null });
   });
 
   it('maps authored image policies and preserves model inheritance', () => {

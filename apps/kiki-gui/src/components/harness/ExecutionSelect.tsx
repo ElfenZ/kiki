@@ -57,7 +57,7 @@ import { ComposerAliasActions } from '../ComposerAliasActions';
 import { ModelPicker } from '../ModelPicker';
 import { type SearchableSelectOption } from '../SearchableSelect';
 import { SelectRowCheck } from '../select/selectPrimitives';
-import { buildAliasModelOptions, useProviderGroupLabel } from '../modelSelectOptions';
+import { buildAliasModelOptions, buildCatalogModelOptions, useModelPickerProviders } from '../modelSelectOptions';
 import { Icon } from '../icons';
 import { formatThinkingEffortWord } from '../../lib/thinkingEffort';
 
@@ -162,7 +162,7 @@ export function ExecutionSelect({
 }: ExecutionSelectProps) {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
-  const providerGroupLabel = useProviderGroupLabel();
+  const { groupLabel: providerGroupLabel, disabledProviders } = useModelPickerProviders();
   const optConnection = useOptionalConnection();
   const memory = useModelPickerMemory(optConnection);
 
@@ -469,20 +469,24 @@ export function ExecutionSelect({
     };
     if (showSetupNotice) return [defaultRow];
     if (isNative) {
-      const aliasRows = buildAliasModelOptions(aliases, models, t, {
+      const aliasOptions = buildAliasModelOptions(aliases, models, t, {
         groupLabel: providerGroupLabel,
         currentId: activeAlias?.name ?? boundModel,
-      }).map((opt): SearchableSelectOption => ({
-        ...opt,
-        dataAttrs: {
-          'data-menu-row': '',
-          'data-execution-model': opt.value,
-          ...opt.dataAttrs,
-        },
-      }));
-      const nativeRows = models.flatMap((m): SearchableSelectOption[] => {
-        const opt = optionByValue.get(m.id);
-        if (modelOptions !== undefined && opt === undefined) return [];
+      });
+      const aliasRows = aliasOptions.map((alias): SearchableSelectOption => {
+        const option = optionByValue.get(alias.value) ?? alias;
+        return { ...option, dataAttrs: { ...option.dataAttrs, 'data-menu-row': '', 'data-execution-model': option.value } };
+      });
+      const orderedOptions = modelOptions ?? buildCatalogModelOptions(models, t, {
+        groupLabel: providerGroupLabel,
+        currentId: resolvedCurrentModel?.id,
+        disabledProviders,
+        availabilityUnknown: modelAvailabilityUnknown,
+      });
+      const modelById = new Map(models.map((model) => [model.id, model]));
+      const nativeRows = orderedOptions.flatMap((opt): SearchableSelectOption[] => {
+        const m = modelById.get(opt.value);
+        if (m === undefined) return [];
 
         const modelLabel = m.display_name ?? m.id;
         const showDistinctId = Boolean(m.display_name && m.display_name !== m.id);
@@ -491,8 +495,9 @@ export function ExecutionSelect({
         return [{
           value: m.id,
           label: modelLabel,
-          disabled: opt?.disabled,
-          group: opt === undefined ? (m.provider_id ? providerGroupLabel(m.provider_id) : undefined) : opt.group,
+          disabled: opt.disabled,
+          group: opt.group,
+          groupId: opt.groupId,
           hint: showDistinctId ? m.id : (showOptText ? optText : undefined),
           description: showDistinctId && showOptText ? optText : undefined,
           badges: opt?.badges,
@@ -535,6 +540,7 @@ export function ExecutionSelect({
   }, [
     t,
     allModelsDisabled,
+    modelAvailabilityUnknown,
     pickerValue,
     showSetupNotice,
     isNative,
@@ -543,6 +549,8 @@ export function ExecutionSelect({
     aliases,
     activeAlias?.name,
     boundModel,
+    resolvedCurrentModel,
+    disabledProviders,
     models,
     modelOptions,
     providerGroupLabel,
@@ -775,13 +783,7 @@ export function ExecutionSelect({
         rootClassName="relative flex min-w-0 max-w-full"
         options={pickerOptions}
         groupSidebar={isNative}
-        initialGroup={
-          activeAlias !== undefined
-            ? t('composer.alias.group')
-            : resolvedCurrentModel?.provider_id
-              ? providerGroupLabel(resolvedCurrentModel.provider_id)
-              : undefined
-        }
+        initialGroup={activeAlias !== undefined ? t('composer.alias.group') : resolvedCurrentModel?.provider_id}
         recentValues={isNative ? memory.recent.slice(0, memory.limit) : undefined}
         recentLabel={t('modelPicker.recent')}
         value={pickerValue}

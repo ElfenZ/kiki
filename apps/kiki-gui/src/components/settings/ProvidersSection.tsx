@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { ModelCatalogItem, ProviderCatalogItem } from '@kiki/protocol';
@@ -7,22 +7,26 @@ import { errorText } from '@kiki/session-core/i18n';
 import { DECISION_CONNECTION_PARAM, decisionProtocolOf, isDecisionConnection } from '@kiki/session-core/settings';
 
 import { useI18n } from '../../i18n';
+import { compareProviderOrder } from '../../lib/providerOrder';
+import { useModelSpecs } from '../../lib/useModelSpecs';
 import { useConnection } from '../../state/connection';
 import { AccountSignIn, OAUTH_METHODS_QUERY_KEY } from '../AccountSignIn';
 import { accountState, accountStateKey } from '../accountSignInState';
-import { FeedbackLine, type Feedback } from '../controls';
+import { Hint } from '../controls';
+import { ProviderDialog, ProviderDialogActions } from '../ProviderDialog';
+import { useGuardedNavigate } from '../dirtyGuard';
 import { ModelConnectCard } from '../firstRun/ModelConnectCard';
 import { DisclosureChevron, Icon } from '../icons';
 import { NewProviderWizard, PROVIDER_HEALTH_QUERY_KEY, ProviderEditor } from '../ProviderFields';
 import { connectionKind, isLocalBaseUrl, vendorLabelFor, type ConnectionKind } from '../providerPresets';
-import { SidePanel } from '../SidePanel';
 import { SECONDARY_BUTTON } from '../ui';
 import { useOAuthFlow } from '../useOAuthFlow';
 import { DecisionConnectionEditor } from './DecisionConnections';
 import { connectionNeedsAttention } from './DefaultModelBar';
 import { ExternalEnginesList, ExternalEnginesVisibilitySwitch } from './ExternalEnginesSection';
-import { ListBody, ListEmpty, ListToolbar, useListView, type ListFilterSpec, type ListSortSpec } from './list';
-import { MODEL_QUERY_PARAM, ModelDetailSplit, ModelMaintenance, ProviderModelList } from './ModelsSection';
+import { ListBody, ListEmpty, ListToolbar, useListView, type ListFilterSpec } from './list';
+import { ADVANCED_MODEL_QUERY_PARAM, MODEL_QUERY_PARAM, ModelDetailSplit, ModelMaintenance } from './ModelsSection';
+import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
 import { PluginProviderRow, pluginProviderPanelHref } from './PluginProviderRow';
 import { SectionCard, SettingsCardMountContext } from './SectionCard';
 import { SettingsLoadFailure, SettingsLoading, TEXT_BUTTON } from './SettingsPrimitives';
@@ -67,14 +71,18 @@ export function OAuthAccountCard({
  */
 export function ProvidersSection() {
   const { client } = useConnection();
-  const { t, locale } = useI18n();
-  const { hash, search } = useLocation();
+  const { t, locale, time } = useI18n();
+  const { hash, search, pathname, key: locationKey } = useLocation();
+  const navigate = useNavigate();
+  const navigateGuarded = useGuardedNavigate();
+  const specs = useModelSpecs(true);
   const params = new URLSearchParams(search);
   const requestedModel = params.get(MODEL_QUERY_PARAM);
+  const requestedAdvancedModel = params.get(ADVANCED_MODEL_QUERY_PARAM);
   const requestedEngine = params.get('engine');
   const requestedDecision = params.get(DECISION_CONNECTION_PARAM);
   const queryClient = useQueryClient();
-  const [feedback, setFeedback] = useState<Feedback>(null);
+  const [editor, setEditor] = useState<{ provider: ProviderCatalogItem; focusKey?: boolean; initialModelId?: string; linkKey?: string }>();
   const [focusKeyRequest, setFocusKeyRequest] = useState<{ providerId: string; nonce: number } | null>(null);
   const [openRowRequest, setOpenRowRequest] = useState<string | null>(null);
 
@@ -86,6 +94,7 @@ export function ProvidersSection() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['providers'] }),
       queryClient.invalidateQueries({ queryKey: ['models'] }),
+      queryClient.invalidateQueries({ queryKey: ['mobile-models'] }),
       queryClient.invalidateQueries({ queryKey: ['generation-entity'] }),
       queryClient.invalidateQueries({ queryKey: ['provider-entity'] }),
       queryClient.invalidateQueries({ queryKey: ['auth'] }),
@@ -98,7 +107,7 @@ export function ProvidersSection() {
   const oauthFlow = useOAuthFlow(refreshProviderData);
 
   const allProviders = providersQuery.data?.items ?? [];
-  const providerItems = allProviders;
+
   const chatProviders = useMemo(() => allProviders.filter((provider) => !isDecisionConnection(provider)), [allProviders]);
   const allProviderIds = useMemo(() => new Set(allProviders.map((provider) => provider.id)), [allProviders]);
   const chatProviderIds = useMemo(() => new Set(chatProviders.map((provider) => provider.id)), [chatProviders]);
@@ -126,12 +135,22 @@ export function ProvidersSection() {
     return map;
   }, [modelsQuery.data]);
   const modelCount = (providerId: string) => modelsByProvider.get(providerId)?.length ?? 0;
-  const empty = providersQuery.isSuccess && providerItems.length === 0;
+  const empty = providersQuery.isSuccess && allProviders.length === 0;
 
+  const nameOf = useCallback((provider: ProviderCatalogItem) => provider.label ?? methodFor(provider.id)?.label
+    ?? (isDecisionConnection(provider) ? provider.id : vendorLabelFor(provider.base_url) ?? provider.id), [methodFor]);
+  const providerItems = useMemo(() => allProviders.toSorted((a, b) => compareProviderOrder(
+    { name: nameOf(a), enabled: a.enabled !== false, id: a.id },
+    { name: nameOf(b), enabled: b.enabled !== false, id: b.id },
+  )), [allProviders, nameOf]);
   const attentionItems = useMemo(
     () => providerItems.filter((provider) => connectionNeedsAttention(provider, methodFor(provider.id))),
     [providerItems, methodFor],
   );
+  const health = useQuery({ queryKey: PROVIDER_HEALTH_QUERY_KEY, queryFn: () => client.listProviderHealth(),
+    enabled: typeof client.listProviderHealth === 'function', staleTime: 30_000, retry: false });
+  const discovered = useQuery({ queryKey: ['discovered-models'], queryFn: () => client.listDiscoveredModels(),
+    enabled: typeof client.listDiscoveredModels === 'function', staleTime: 30_000, retry: false });
 
   const keyOf = useCallback((provider: ProviderCatalogItem) => provider.id, []);
   const textOf = useCallback(
@@ -153,14 +172,7 @@ export function ProvidersSection() {
       test: (provider: ProviderCatalogItem) => connectionNeedsAttention(provider, methodFor(provider.id)),
     },
   ], [t, accountProviders, methodFor]);
-  const sorts = useMemo<readonly ListSortSpec<ProviderCatalogItem>[]>(() => [
-    {
-      id: 'kind', label: t('st.list.sort.order'),
-      compare: (a, b) => KIND_ORDER.indexOf(connectionKind(a, accountProviders)) - KIND_ORDER.indexOf(connectionKind(b, accountProviders))
-        || a.id.localeCompare(b.id),
-    },
-    { id: 'name', label: t('st.list.sort.name'), compare: (a, b) => a.id.localeCompare(b.id) },
-  ], [t, accountProviders]);
+  const sorts = [] as const;
   const view = useListView({ listId: 'connections', items: providerItems, keyOf, textOf, filters, sorts });
 
   const renderProvider = (provider: ProviderCatalogItem) => {
@@ -190,44 +202,84 @@ export function ProvidersSection() {
       );
     }
     const method = methodFor(provider.id);
-    const providerModels = modelsByProvider.get(provider.id) ?? EMPTY_MODELS;
-    const modelRequested = requestedModel !== null
-      && providerModels.some((model) => model.id === requestedModel);
+    const checked = health.data?.items.find((item) => item.provider_id === provider.id);
+    const discoveryFailed = discovered.data?.items.find((item) => item.provider_id === provider.id)?.failure_reason !== undefined;
+    const account = method === undefined ? undefined : accountState(method, undefined);
+    const needsKey = method === undefined && !isLocalBaseUrl(provider.base_url) && !provider.has_api_key && provider.api_key_env === undefined;
+    const setup = provider.status === 'unconfigured' || needsKey;
+    const failed = checked === undefined ? provider.status === 'error' || discoveryFailed : !checked.ok;
+    const tone = (account === undefined && failed) || account?.state === 'failed' ? 'error'
+      : (account === undefined && setup) || account?.state === 'signIn' || account?.state === 'reconnect' ? 'setup' : 'ok';
+    const status = account === undefined
+      ? t(setup ? (needsKey ? 'st.connections.statusNeedsKey' : 'st.connections.statusSetup')
+        : failed ? 'st.connections.statusError' : 'st.connections.statusOk')
+      : t(accountStateKey(account));
     return (
-      <ProviderEditor
-        provider={provider}
-        models={providerModels}
-        defaultOpen={modelRequested || requestedDecision === provider.id || openRowRequest === provider.id}
-        openFocusKeySignal={focusKeyRequest?.providerId === provider.id ? focusKeyRequest.nonce : 0}
-        modelList={(
-          <ProviderModelList providerId={provider.id} models={providerModels} />
-        )}
-        managed={accountProviders.has(provider.id)}
-        modelCount={providerModels.length}
-        onSaved={refreshProviderData}
-        accountLabel={method?.label}
-        accountMethod={method}
-        density={view.density}
-      />
+      <div data-connection-row={provider.id} data-connection-kind={connectionKind(provider, accountProviders)} data-connection-health={tone}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+        <span className="min-w-0 flex-1 break-words text-[13px] text-ink">{nameOf(provider)}</span>
+        <span data-connection-status={tone} className={`shrink-0 text-[12px] ${tone === 'error' ? 'text-danger' : tone === 'setup' ? 'text-amber-ink' : 'text-ink-soft'}`}>{status}</span>
+        <span className="shrink-0 text-[12px] text-ink-faint">{t('st.connections.modelCount', { count: modelCount(provider.id) })}</span>
+        <PickerAvailabilityToggle kind="provider" item={provider} />
+        <button type="button" className={SECONDARY_BUTTON} data-provider-manage={provider.id}
+          aria-label={t('st.connections.manageName', { name: nameOf(provider) })} onClick={() => setEditor({ provider })}>
+          {t('st.connections.manage')}
+        </button>
+      </div>
     );
   };
 
+  const linkedModel = requestedModel === null ? undefined : modelsQuery.data?.items.find((model) => model.id === requestedModel);
+  const linkedProvider = linkedModel === undefined ? undefined : chatProviders.find((provider) => provider.id === linkedModel.provider_id);
+  const editorForLocation = editor?.linkKey === undefined || editor.linkKey === locationKey ? editor : undefined;
+  const linkedTarget = linkedProvider !== undefined && linkedProvider.plugin === undefined ? linkedProvider : undefined;
+  const editorTarget = editorForLocation ?? (linkedTarget === undefined ? undefined : {
+    provider: linkedTarget, initialModelId: linkedModel?.id, linkKey: locationKey,
+  });
+  const editing = requestedAdvancedModel === null && editorTarget !== undefined
+    ? chatProviders.find((provider) => provider.id === editorTarget.provider.id) ?? editorTarget.provider
+    : undefined;
+  useEffect(() => {
+    if (editorForLocation === undefined && linkedTarget !== undefined) {
+      setEditor({ provider: linkedTarget, initialModelId: linkedModel?.id, linkKey: locationKey });
+    }
+  }, [editorForLocation, linkedTarget, linkedModel?.id, locationKey]);
+  const changeModelParam = (name?: string, id?: string) => {
+    const next = new URLSearchParams(search);
+    next.delete(MODEL_QUERY_PARAM);
+    next.delete(ADVANCED_MODEL_QUERY_PARAM);
+    if (name !== undefined && id !== undefined) next.set(name, id);
+    const value = next.toString();
+    return { pathname, hash, search: value === '' ? '' : `?${value}` };
+  };
+  const closeEditor = () => {
+    setEditor(undefined);
+    if (requestedModel !== null) void navigate(changeModelParam(), { replace: true });
+  };
+  useEffect(() => {
+    if (requestedModel === null || !providersQuery.isSuccess || !modelsQuery.isSuccess || linkedProvider !== undefined || editorForLocation !== undefined) return;
+    void navigate(changeModelParam(), { replace: true });
+  }, [requestedModel, providersQuery.isSuccess, modelsQuery.isSuccess, linkedProvider, editorForLocation]);
+
   const [adding, setAdding] = useState(false);
   const [customFormOpen, setCustomFormOpen] = useState(false);
+  const [catalogSelection, setCatalogSelection] = useState<Parameters<typeof NewProviderWizard>[0]['initialCatalog']>();
   const [linkClosed, setLinkClosed] = useState<string | null>(null);
   const decisionAddHash = hash === '#decision-connection-add';
   const wanted = hash === '#st-card-auth' || hash === '#st-card-providers-add' || decisionAddHash;
-  const linked = wanted && linkClosed !== hash;
-  const addOpen = adding || empty || linked;
+  const linked = wanted && linkClosed !== locationKey;
+  useEffect(() => { if (requestedAdvancedModel !== null) setEditor(undefined); }, [requestedAdvancedModel]);
+  const addOpen = adding || customFormOpen || linked;
   const closeAdd = () => {
     setAdding(false);
     setCustomFormOpen(false);
-    setLinkClosed(hash);
+    setCatalogSelection(undefined);
+    setLinkClosed(locationKey);
   };
   const openAdd = () => {
     setCustomFormOpen(false);
+    setCatalogSelection(undefined);
     setAdding(true);
-    setFeedback(null);
   };
 
   const enginesLinked = hash === '#st-card-engines' || requestedEngine !== null;
@@ -240,31 +292,39 @@ export function ProvidersSection() {
     if (addOpen && (hash === '#st-card-providers-add' || decisionAddHash)) onCardMount?.('st-card-providers-add');
   }, [addOpen, hash, decisionAddHash, onCardMount]);
 
-  const addContent = customFormOpen || (decisionAddHash && linkClosed !== hash) ? (
+  const prepareCatalog = (item: NonNullable<typeof catalogSelection>['item'], apiKey: string) => {
+    setCatalogSelection({ item, apiKey });
+    setCustomFormOpen(true);
+  };
+  const custom = customFormOpen || (decisionAddHash && linked);
+  const addContent = custom ? (
     <NewProviderWizard
-      key={decisionAddHash && linkClosed !== hash ? 'decision-add' : 'custom'}
+      key={decisionAddHash && linked ? 'decision-add' : 'custom'}
       initialMethod="api"
-      initialDecisionPreset={decisionAddHash && linkClosed !== hash ? 'openai_decisions' : undefined}
+      initialCatalog={catalogSelection}
+      initialDecisionPreset={decisionAddHash && linked ? 'openai_decisions' : undefined}
       configuredIds={allProviderIds}
       onSaved={async () => { await refreshProviderData(); closeAdd(); }}
-      onImported={refreshProviderData}
       onAccountChanged={refreshProviderData}
     />
   ) : (
+    <>
     <ModelConnectCard
       key={hash === '#st-card-auth' ? 'account' : 'lanes'}
       surface="settings"
       initialLane={hash === '#st-card-auth' ? 'account' : null}
       configuredProviderIds={chatProviderIds}
-      onConnected={async () => {
-        await refreshProviderData();
-        if (!empty) closeAdd();
+      onConnected={() => {
+        void refreshProviderData().then(() => { if (!empty) closeAdd(); });
       }}
       onOpenCustomForm={() => { setCustomFormOpen(true); }}
+      onPrepareCatalog={prepareCatalog}
     />
+    <ProviderDialogActions />
+    </>
   );
 
-  const addButton = !empty && !addOpen ? (
+  const addButton = !empty ? (
     <button
       type="button"
       data-add-connection
@@ -281,6 +341,8 @@ export function ProvidersSection() {
       .find((row) => row.dataset['connectionRow'] === providerId) ?? null;
 
   const openProviderKeyField = (providerId: string) => {
+    const provider = chatProviders.find((item) => item.id === providerId);
+    if (provider !== undefined) { setEditor({ provider, focusKey: true }); return; }
     if (view.narrowed && !view.visible.some((item) => item.id === providerId)) {
       view.clear();
     }
@@ -292,6 +354,8 @@ export function ProvidersSection() {
   };
 
   const openProviderRow = (providerId: string) => {
+    const provider = chatProviders.find((item) => item.id === providerId);
+    if (provider !== undefined) { setEditor({ provider }); return; }
     if (view.narrowed && !view.visible.some((item) => item.id === providerId)) {
       view.clear();
     }
@@ -408,11 +472,20 @@ export function ProvidersSection() {
         </section>
       ) : null}
 
+      <div data-model-specs-status className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-faint">
+        <span role="status">
+          {t('st.connections.specsSource')}{' · '}
+          {specs.lastSuccess === null
+            ? t('st.connections.specsBuiltin')
+            : t('st.connections.specsLastSuccess', { time: time.absoluteTime(new Date(specs.lastSuccess).toISOString()) ?? '' })}
+          {specs.refreshing ? ` · ${t('st.connections.specsRefreshing')}` : specs.failed ? ` · ${t('st.connections.specsFailed')}` : ''}
+        </span>
+        <button type="button" className={SECONDARY_BUTTON} disabled={specs.refreshing} onClick={specs.refresh}>{t('st.connections.specsRefresh')}</button>
+      </div>
       {empty ? (
         <div id="st-card-providers" data-providers-zone="connections">
-          <div id={hash === '#st-card-auth' ? 'st-card-auth' : 'st-card-providers-add'}>
-            {addContent}
-          </div>
+          <ModelConnectCard surface="settings" configuredProviderIds={chatProviderIds}
+            onConnected={() => { void refreshProviderData(); }} onOpenCustomForm={() => setCustomFormOpen(true)} onPrepareCatalog={prepareCatalog} />
         </div>
       ) : (
         <div data-providers-zone="connections">
@@ -459,7 +532,6 @@ export function ProvidersSection() {
                   />
                 </div>
               ))}
-              <FeedbackLine feedback={feedback} />
             </div>
           </SectionCard>
         </div>
@@ -501,23 +573,31 @@ export function ProvidersSection() {
     </div>
   );
 
+  const editingModels = editing === undefined ? EMPTY_MODELS : (modelsByProvider.get(editing.id) ?? EMPTY_MODELS);
+  const pageWithDetail = requestedAdvancedModel === null ? page : (
+    <ModelDetailSplit list={page} models={modelsQuery.data?.items ?? []} providers={allProviders}
+      ready={modelsQuery.isSuccess} onChanged={refreshProviderData} queryParam={ADVANCED_MODEL_QUERY_PARAM}
+      providerLabel={(id) => { const item = allProviders.find((entry) => entry.id === id); return item === undefined ? id : nameOf(item); }} />
+  );
   return (
     <>
-      <ModelDetailSplit list={page} models={modelsQuery.data?.items ?? []} providers={allProviders}
-        ready={modelsQuery.isSuccess} onChanged={refreshProviderData}
-        providerLabel={(id) => methodFor(id)?.label ?? id} />
-      {addOpen && !empty ? (
-        <SidePanel
-          title={t('st.connections.addTitle')}
-          overlayId="settings-add-connection"
-          onClose={closeAdd}
-          width="lg"
-          data={{ 'data-add-connection-panel': '' }}
-        >
-          <div id={hash === '#st-card-auth' ? 'st-card-auth' : 'st-card-providers-add'}>
-            {addContent}
-          </div>
-        </SidePanel>
+      {pageWithDetail}
+      {editing !== undefined ? (
+        <ProviderDialog key={`${editing.id}:${editorTarget?.initialModelId ?? ''}`} title={t('st.connections.manageName', { name: nameOf(editing) })}
+          mode="edit" onClose={closeEditor}>
+          {!modelsQuery.isSuccess ? <Hint>{t('st.ai.status.loading')}</Hint> : (
+            <ProviderEditor provider={editing} models={editingModels} initialModelId={editorTarget?.initialModelId}
+              focusKey={editorForLocation?.focusKey} managed={accountProviders.has(editing.id)} accountMethod={methodFor(editing.id)}
+              onSaved={refreshProviderData} onCommitted={closeEditor}
+              onAdvancedModel={(id) => {
+                void navigateGuarded(changeModelParam(ADVANCED_MODEL_QUERY_PARAM, id), undefined, () => {});
+              }} />
+          )}
+        </ProviderDialog>
+      ) : addOpen ? (
+        <ProviderDialog title={t('st.connections.addTitle')} mode="add" onClose={closeAdd}>
+          <div id={hash === '#st-card-auth' ? 'st-card-auth' : 'st-card-providers-add'}>{addContent}</div>
+        </ProviderDialog>
       ) : null}
     </>
   );

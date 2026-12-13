@@ -8,7 +8,7 @@ import {
 import { IRequestAdmission, type RequestAdmissionPort } from './requestAdmission';
 import { ref, type LiveRef } from '#/_base/di/instantiation';
 import { IModelAliasService } from '#/app/modelAliases/modelAlias';
-import { Disposable, type IDisposable } from '#/_base/di/lifecycle';
+import { Disposable, type ISyncDisposable } from '#/_base/di/lifecycle';
 import { IPluginLlmDirectoryService, type PluginLlmProviderEntry, type PluginModelLookup } from './pluginLlmDirectory';
 import { applyModelSettings } from './modelSettings';
 import { explainModelProtocol, type ExplainedModelProtocol } from './modelProtocol';
@@ -189,7 +189,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
   private nameIndexModelsRef: Readonly<Record<string, ModelRecord>> | undefined;
   private nameIndexPluginRevision = -1;
   private nameIndex: Map<string, string[]> | undefined;
-  private pluginSubscription: IDisposable | undefined;
+  private pluginSubscription: ISyncDisposable | undefined;
 
   constructor(
     @IProviderService private readonly providers: IProviderService,
@@ -844,6 +844,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
       remote_id: wireName,
       display_name: effective.displayName ?? wireName,
       max_context_size: effective.maxContextSize,
+      max_input_size: record.maxInputSize,
       auto_compact: effective.autoCompact,
       context_strategy: effective.contextStrategy,
       switch_mode: effective.switchMode,

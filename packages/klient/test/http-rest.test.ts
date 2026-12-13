@@ -681,12 +681,17 @@ describe('HTTP REST domains', () => {
       ]);
     } finally { await channel.close(); }
   });
-  it('exposes catalog listing/import and standalone managed quota, preserving business errors', async () => {
+  it('exposes catalog listing/import, public specs and standalone managed quota, preserving business errors', async () => {
+    const specs = { specs: [], last_success: null, failed: false, refreshing: false, refresh_due: true };
     const calls: { path: string; body: unknown }[] = [];
     const fetchMock = vi.fn(async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       calls.push({ path: url.pathname + url.search, body: init?.body === undefined ? undefined : jsonRequestBody(init.body) });
       if (url.pathname === '/api/catalog/providers') return envelope({ items: [] });
+      if (url.pathname === '/api/catalog/model-specs') {
+        expect(init?.method ?? 'GET').toBe(init?.body === undefined ? 'GET' : 'POST');
+        return envelope(specs);
+      }
       if (url.pathname === '/api/oauth/usage') return envelope({ kind: 'error', message: 'Not signed in' });
       if (url.pathname === '/api/providers:import_catalog') return envelope({ provider: { id: 'example' }, models_imported: 2 });
       if (url.pathname === '/api/providers:import_registry') return envelope(null, 40001);
@@ -695,11 +700,15 @@ describe('HTTP REST domains', () => {
     const channel = new HttpChannel({ endpoint: 'http://example.test', fetch: fetchMock as typeof fetch });
     try {
       await expect(channel.rest.catalog.list()).resolves.toEqual({ items: [] });
+      await expect(channel.rest.catalog.modelSpecs()).resolves.toEqual(specs);
+      await expect(channel.rest.catalog.refreshModelSpecs(true)).resolves.toEqual(specs);
       await expect(channel.rest.catalog.importProvider({ catalog_id: 'example', id: 'local', base_url: 'https://example.test', api_key: 'YOUR_API_KEY' })).resolves.toMatchObject({ models_imported: 2 });
       await expect(channel.rest.catalog.importRegistry({ url: 'https://example.test/api.json' })).rejects.toMatchObject({ code: 40001 });
       await expect(channel.rest.oauth.usage('example')).resolves.toEqual({ kind: 'error', message: 'Not signed in' });
       expect(calls).toEqual([
         { path: '/api/catalog/providers', body: undefined },
+        { path: '/api/catalog/model-specs', body: undefined },
+        { path: '/api/catalog/model-specs', body: { force: true } },
         { path: '/api/providers:import_catalog', body: { catalog_id: 'example', id: 'local', base_url: 'https://example.test', api_key: 'YOUR_API_KEY' } },
         { path: '/api/providers:import_registry', body: { url: 'https://example.test/api.json' } },
         { path: '/api/oauth/usage?provider=example', body: undefined },

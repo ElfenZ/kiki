@@ -44,7 +44,7 @@ export async function probeProviderModels(draft: DraftProviderProbe): Promise<Dr
   }
   let response: Response;
   try {
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
+    response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15_000) });
   } catch {
     return { ok: false, error: { kind: 'network', message: 'Could not reach the provider endpoint (or the request timed out).' } };
   }

@@ -70,6 +70,7 @@ export interface DiscoveredModel {
   readonly remoteId: string;
   readonly displayName?: string;
   readonly maxContextSize?: number;
+  readonly maxInputSize?: number;
   readonly maxOutputSize?: number;
   readonly defaultEffort?: string;
   readonly capabilities?: readonly string[];

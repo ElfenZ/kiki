@@ -72,7 +72,8 @@ export function parseProviderModels(payload: unknown): DiscoveredModel[] {
     const prior = models.get(remoteId);
     const displayName = prior?.displayName ?? stringField(row, ['display_name', 'displayName']);
     const limits = isRecord(row['limit']) ? row['limit'] : {};
-    const maxContextSize = prior?.maxContextSize ?? tokenField(row, ['max_context_size', 'context_window', 'context_length', 'inputTokenLimit', 'contextWindow']) ?? tokenField(limits, ['context']);
+    const maxContextSize = prior?.maxContextSize ?? tokenField(row, ['max_context_size', 'context_window', 'context_length', 'contextWindow']) ?? tokenField(limits, ['context']);
+    const maxInputSize = prior?.maxInputSize ?? tokenField(row, ['max_input_size', 'max_input_tokens', 'inputTokenLimit']) ?? tokenField(limits, ['input']);
     const maxOutputSize = prior?.maxOutputSize ?? tokenField(row, ['max_output_size', 'max_output_tokens', 'max_tokens', 'outputTokenLimit', 'maxTokens']) ?? tokenField(limits, ['output']);
     const capabilities = prior?.capabilities ?? stringsField(row, ['capabilities'], KNOWN_CAPABILITIES, identity);
     const supportEfforts = prior?.supportEfforts ?? stringsField(row, ['support_efforts', 'supportEfforts'], KNOWN_EFFORTS, lowerCase);
@@ -82,6 +83,7 @@ export function parseProviderModels(payload: unknown): DiscoveredModel[] {
       remoteId,
       ...(displayName === undefined ? {} : { displayName }),
       ...(maxContextSize === undefined ? {} : { maxContextSize }),
+      ...(maxInputSize === undefined ? {} : { maxInputSize }),
       ...(maxOutputSize === undefined ? {} : { maxOutputSize }),
       ...(capabilities === undefined ? {} : { capabilities }),
       ...(supportEfforts === undefined ? {} : { supportEfforts }),

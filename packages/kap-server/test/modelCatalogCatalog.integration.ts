@@ -1,9 +1,11 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { parse as parseToml } from 'smol-toml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { IModelSpecsCatalog } from '@kiki/agent-core-v2';
+import type { ModelSpecsResponse } from '@kiki/protocol';
 
 import {
   resetModelsDevUpstreamForTest,
@@ -196,6 +198,99 @@ describe('server-v2 /api catalog browse + import endpoints', () => {
     }
     throw new Error('waitForServerState timed out');
   }
+
+  it('serves local specs immediately, shares a refresh, and restores the last success offline', async () => {
+    const day = 24 * 60 * 60 * 1000;
+    let now = 1_800_000_000_000;
+    const updated = {
+      ...CATALOG,
+      openai: {
+        ...CATALOG.openai,
+        models: {
+          ...CATALOG.openai.models,
+          'gpt-6.3-astra': { id: 'gpt-6.3-astra', limit: { context: 1 } },
+          'gpt-6.2-sol': { id: 'gpt-6.2-sol', limit: { context: 512_000 } },
+        },
+      },
+    };
+    let downloads = 0;
+    let fetchResponse = () => Promise.resolve(Response.json(updated));
+    setModelsDevUpstreamForTest({
+      now: () => now,
+      builtInCatalog: { bundled: { models: { 'bundled-chat': { id: 'bundled-chat', limit: { context: 64000 } } } } },
+      fetchImpl: async (url, init) => {
+        expect(url).toBe('https://models.dev/api.json');
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        downloads++;
+        return fetchResponse();
+      },
+    });
+    const endpoint = '/api/catalog/model-specs';
+    const read = async () => (await getJson<ModelSpecsResponse>(endpoint)).body.data;
+    const refresh = async (force: boolean) => (await postJson<ModelSpecsResponse>(endpoint, { force })).body.data;
+    await boot();
+    const local = await read();
+    expect(local).toMatchObject({ last_success: null, failed: false, refreshing: false, refresh_due: true });
+    expect(local.specs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'bundled-chat', provider: 'bundled', source: 'models.dev' }),
+      expect.objectContaining({ id: 'gpt-6.3-astra', provider: 'openai', source: 'official', context: 1_050_000, input: 922_000, output: 128_000 }),
+    ]));
+    expect(downloads).toBe(0);
+
+    const deferredFetch = Promise.withResolvers<Response>();
+    fetchResponse = () => deferredFetch.promise;
+    const auto = refresh(false);
+    let manual: Promise<ModelSpecsResponse> | undefined;
+    try {
+      await waitForServerState(async () => (await read()).refreshing && downloads === 1);
+      manual = server!.core.accessor.get(IModelSpecsCatalog).refresh(true);
+      expect(await read()).toMatchObject({ refreshing: true, specs: local.specs });
+    } finally {
+      deferredFetch.resolve(Response.json(updated));
+    }
+    const first = await auto;
+    expect(await manual).toEqual(first);
+    expect(first).toMatchObject({ last_success: now, refresh_due: false, refreshing: false, failed: false });
+    expect(first.specs.filter(({ id }) => id === 'gpt-6.3-astra')).toEqual(local.specs.filter(({ id }) => id === 'gpt-6.3-astra'));
+    expect(first.specs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'gpt-6.2-sol', provider: 'openai', source: 'models.dev', context: 512_000 }),
+      expect.objectContaining({ id: 'claude-sonnet', provider: 'bedrock', source: 'models.dev', context: 200_000 }),
+    ]));
+    expect(first.specs.find(({ id }) => id === 'gpt-6.2-sol')).not.toHaveProperty('capabilities');
+    expect(downloads).toBe(1);
+
+    const firstSuccessTime = now;
+    now += day - 1;
+    expect(await refresh(false)).toEqual(first);
+    expect(downloads).toBe(1);
+
+    now += 1;
+    fetchResponse = () => Promise.resolve(Response.json({ bad: { models: { 'invalid-output': { id: 'invalid-output', limit: { output: '128000' } } } } }));
+    expect(await refresh(false)).toMatchObject({ last_success: firstSuccessTime, specs: first.specs, failed: true, refresh_due: false });
+    await refresh(false);
+    expect(downloads).toBe(2);
+
+    const cache = join(home as string, 'cache', 'model-specs-v1.json');
+    await rename(cache, `${cache}.saved`);
+    await mkdir(cache);
+    fetchResponse = () => Promise.resolve(Response.json(updated));
+    expect(await refresh(true)).toMatchObject({ last_success: firstSuccessTime, specs: first.specs, failed: true });
+    expect(downloads).toBe(3);
+    await rm(cache, { recursive: true });
+    await rename(`${cache}.saved`, cache);
+    expect(await refresh(true)).toMatchObject({ last_success: now, specs: first.specs, failed: false });
+    expect(downloads).toBe(4);
+
+    await server?.close();
+    server = undefined;
+    fetchResponse = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+    await boot();
+    expect(await read()).toMatchObject({ last_success: now, specs: first.specs, failed: false });
+    expect(downloads).toBe(4);
+    now += day;
+    expect(await refresh(false)).toMatchObject({ last_success: now - day, specs: first.specs, failed: true });
+    expect(downloads).toBe(5);
+  });
 
   it('lists pruned directory entries with import eligibility resolved', async () => {
     await boot();
@@ -603,7 +698,7 @@ describe('server-v2 /api catalog browse + import endpoints', () => {
     expect(status).toBe(201);
     expect(body.code).toBe(0);
     expect(body.data.models_imported).toBe(2);
-    expect(body.data.providers.map((p) => p['id']).sort()).toEqual(['acme-claude', 'acme-gpt']);
+    expect(body.data.providers.map((p) => p['id']).toSorted()).toEqual(['acme-claude', 'acme-gpt']);
     expect(seen.authorization).toBe('Bearer tok-1');
 
     const config = await readConfigToml();

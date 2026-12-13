@@ -318,6 +318,7 @@ export * from '#/app/kosongConfig/errors';
 export * from '#/app/kosongConfig/modelsDevImport';
 export * from '#/app/kosongConfig/modelsDevImportService';
 export * from '#/app/kosongConfig/modelsDevUpstream';
+export * from '#/app/kosongConfig/modelSpecsCatalog';
 export * from '#/app/kosongConfig/modelsDev';
 import '#/kosong/provider/bases/anthropic/index';
 import '#/kosong/provider/bases/google-genai/index';

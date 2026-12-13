@@ -5,6 +5,7 @@ import {
   probeProviderModels,
   readCodexModelsCache,
   refreshProviderModels,
+  resolveConfiguredProviderApiKey,
   type DiscoveredModel as OAuthDiscoveredModel,
   type ManagedKimiConfigShape,
   type ManagedKimiOAuthRef,
@@ -27,7 +28,7 @@ import {
   type OAuthRef,
   type ProviderConfig,
 } from '#/kosong/provider/provider';
-import { getProviderDefinition } from '#/kosong/provider/providerDefinition';
+import { explainProviderEndpoint, getProviderDefinition } from '#/kosong/provider/providerDefinition';
 
 import {
   DEFAULT_MODEL_SECTION,
@@ -103,8 +104,25 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
 
   async probeProviderModels(draft: ProbeProviderRequest): Promise<ProbeProviderResponse> {
     if (decisionProtocolForProviderType(draft.type) !== undefined) throw new Error2('config.invalid', 'Decision connections use the synthetic decision probe, not chat model discovery');
-    await this.config.reload();
-    const result = await probeProviderModels({ type: draft.type, baseUrl: draft.base_url, apiKey: draft.api_key });
+    let baseUrl = draft.base_url;
+    let apiKey = draft.api_key;
+    if (draft.provider_id !== undefined && (baseUrl.trim() === '' || (!draft.clear_api_key && apiKey.trim() === ''))) {
+      await this.config.ready;
+      const providers = this.config.inspect<Record<string, ProviderConfig>>(PROVIDERS_SECTION).userValue;
+      const stored = providers !== undefined && Object.hasOwn(providers, draft.provider_id)
+        ? providers[draft.provider_id]
+        : undefined;
+      if (stored?.type === draft.type) {
+        const implicit = stored.baseUrl === undefined || stored.baseUrl === ''
+          ? trustedDefaultModelsBaseUrl(draft.type, stored.env)
+          : undefined;
+        if (baseUrl.trim() === '' && implicit !== undefined) baseUrl = implicit;
+        if (!draft.clear_api_key && apiKey.trim() === '' && baseUrl !== '' && baseUrl === (implicit ?? stored.baseUrl)) {
+          apiKey = resolveConfiguredProviderApiKey(stored).apiKey ?? apiKey;
+        }
+      }
+    }
+    const result = await probeProviderModels({ type: draft.type, baseUrl, apiKey });
     if (!result.ok) return result;
     return { ok: true, models: result.models, details: result.details.map(toDiscoveredModel) };
   }
@@ -428,11 +446,29 @@ export class ProviderDiscoveryService implements IProviderDiscoveryService {
   }
 }
 
+function trustedDefaultModelsBaseUrl(type: ProbeProviderRequest['type'], env: ProviderConfig['env']): string | undefined {
+  if (explainProviderEndpoint(type).baseUrlEnvName !== undefined) return undefined;
+  const endpoint = explainProviderEndpoint(type, env ?? {});
+  if (endpoint.baseUrlEnvName !== undefined) return undefined;
+  switch (type) {
+    case 'openai':
+    case 'openai_responses':
+      return 'https://api.openai.com/v1';
+    case 'anthropic':
+      return 'https://api.anthropic.com/v1';
+    case 'kimi':
+      return endpoint.baseUrlIsDefault === true ? endpoint.baseUrl : undefined;
+    default:
+      return undefined;
+  }
+}
+
 function toDiscoveredModel(model: OAuthDiscoveredModel): DiscoveredModel {
   return {
     remote_id: model.remoteId,
     display_name: model.displayName,
     max_context_size: model.maxContextSize,
+    max_input_size: model.maxInputSize,
     max_output_size: model.maxOutputSize,
     default_effort: model.defaultEffort,
     capabilities: model.capabilities === undefined ? undefined : [...model.capabilities],
