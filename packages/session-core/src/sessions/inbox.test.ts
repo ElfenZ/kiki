@@ -387,7 +387,7 @@ describe('buildUnifiedInbox', () => {
     expect(settled.active.map((item) => item.sessionId)).toEqual(['other-unread']);
   });
 
-  it('keeps the currently entered running, idle, settled, or snoozed conversation in active without inflating badge counts or duplicating drawers', () => {
+  it('keeps the entered conversation visible in its bucket without inflating badge counts or duplicating rows', () => {
     const refRunning: ConversationRef = { spaceKey: 'main', kind: 'session', id: 'active-run' };
     const refIdle: ConversationRef = { spaceKey: 'main', kind: 'session', id: 'active-idle' };
     const refSnoozedBlocked: ConversationRef = { spaceKey: 'main', kind: 'session', id: 'active-snoozed' };
@@ -411,15 +411,15 @@ describe('buildUnifiedInbox', () => {
       [archivedKey]: { s: 'archived', epoch: 'e1', seq: 7, t: 100 },
     };
 
-    // Entering the running conversation keeps it in active (not duplicated in working) with zero badge count.
+    // Entering a running conversation keeps it in working without adding to the badge.
     const viewingRunning = buildUnifiedInbox(entries, seenMap, triageMap, 1000, { activeConversationKey: runKey });
-    expect(viewingRunning.active.map((item) => item.sessionId)).toEqual(['active-run']);
-    expect(viewingRunning.working).toEqual([]);
+    expect(viewingRunning.active).toEqual([]);
+    expect(viewingRunning.working.map((item) => item.sessionId)).toEqual(['active-run']);
     expect(viewingRunning.needsYouCount).toBe(0);
     expect(viewingRunning.unreadCount).toBe(0);
     expect(viewingRunning.total).toBe(0);
 
-    // Navigating away to the idle conversation moves the running session cleanly to working and keeps the idle one visible in active.
+    // Navigating to the idle conversation leaves the running session in working and shows the idle one in active.
     const viewingIdle = buildUnifiedInbox(entries, seenMap, triageMap, 1000, { activeConversationKey: idleKey });
     expect(viewingIdle.active.map((item) => item.sessionId)).toEqual(['active-idle']);
     expect(viewingIdle.working.map((item) => item.sessionId)).toEqual(['active-run']);

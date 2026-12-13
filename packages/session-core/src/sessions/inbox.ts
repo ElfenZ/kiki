@@ -454,9 +454,9 @@ export interface UnifiedInboxOptions {
   readonly pinnedViewingKey?: string;
   /**
    * Encoded conversation key of the currently entered conversation route. Keeps
-   * the currently viewed conversation (including while actively executing or
-   * settled/idle) visible in `active` without duplicating it into `working` /
-   * `snoozed` or inflating `needsYouCount`, `unreadCount`, or `total`.
+   * the currently viewed conversation visible in `active` without duplicating
+   * it into `snoozed` or inflating badge counts. Working and archived items
+   * stay in their own drawers.
    */
   readonly activeConversationKey?: string;
 }
@@ -536,7 +536,8 @@ export function buildUnifiedInbox(
     if (
       activeConversationKey !== undefined &&
       item.encodedKey === activeConversationKey &&
-      item.triageClass !== 'archived'
+      item.triageClass !== 'archived' &&
+      item.triageClass !== 'working'
     ) {
       active.push(item);
       return;

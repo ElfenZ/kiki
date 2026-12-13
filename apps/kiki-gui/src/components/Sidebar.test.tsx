@@ -5014,34 +5014,82 @@ describe('Sidebar Vibe42 Inbox-Zero, zero-jank pin, triage, 72h cold fold & opti
     expect(container.querySelector('[data-session-list] h2')).toBeNull();
   });
 
-  it('keeps the currently entered running or idle conversation visible in inbox active list without inflating badges, and moves it to working when navigating away', async () => {
+  it('keeps the selected running conversation in Working, even when collapsed, without inflating badges', async () => {
     const running = { ...session('s-run'), title: 'Active running thread', busy: true, executing: true, last_seq: 3, updated_at: '2026-10-06T11:30:00Z' };
+    const otherRunning = { ...running, id: 's-other-run', updated_at: '2026-10-06T11:40:00Z' };
     const idle = { ...session('s-idle'), title: 'Quiet settled thread', last_seq: 0, updated_at: '2026-10-06T10:00:00Z' };
-    const mounted = await mount({
-      sidebarMode: 'inbox',
-      activeSessionId: 's-run',
-      sessions: [running, idle],
-      sessionGroups: [{ key: 'today', label: 'Today', items: [running, idle] }],
+    const sessions = [running, otherRunning, idle];
+    const props = {
+      sidebarMode: 'inbox' as const,
+      sessions,
+      sessionGroups: [{ key: 'today', label: 'Today', items: sessions }],
       nowMs: FIXTURE_NOW_MS,
-    });
+    };
+    const mounted = await mount({ ...props, activeSessionId: 's-idle' });
+    const drawer = mounted.container.querySelector('[data-inbox-drawer="working"]')!;
+    const toggle = drawer.querySelector<HTMLButtonElement>('[data-inbox-drawer-toggle="working"]')!;
+    const runningRow = drawer.querySelector('[data-inbox-row="s-run"]')!;
+    const workingIds = () => Array.from(drawer.querySelectorAll('[data-inbox-row]'), (row) => row.getAttribute('data-inbox-row'));
+    expect(workingIds()).toEqual(['s-other-run', 's-run']);
 
-    // While inside s-run as it executes, it stays in the primary active list (not hidden in Working drawer) with zero badge.
-    expect(mounted.container.querySelector('[data-inbox-active-list] [data-inbox-row="s-run"]')).not.toBeNull();
-    expect(mounted.container.querySelector('[data-inbox-drawer="working"] [data-inbox-row="s-run"]')).toBeNull();
-    expect(mounted.container.querySelector('[data-activity-badge]')).toBeNull();
-
-    // Navigating to s-idle moves s-run cleanly into the Working drawer and keeps s-idle visible in the primary active list.
-    await mounted.render({
-      sidebarMode: 'inbox',
-      activeSessionId: 's-idle',
-      sessions: [running, idle],
-      sessionGroups: [{ key: 'today', label: 'Today', items: [running, idle] }],
-      nowMs: FIXTURE_NOW_MS,
-    });
-    expect(mounted.container.querySelector('[data-inbox-active-list] [data-inbox-row="s-idle"]')).not.toBeNull();
+    await mounted.render({ ...props, activeSessionId: 's-run' });
+    expect(workingIds()).toEqual(['s-other-run', 's-run']);
+    expect(drawer.querySelector('[data-inbox-row="s-run"]')).toBe(runningRow);
+    expect(runningRow.querySelector('button[aria-current="page"]')).not.toBeNull();
     expect(mounted.container.querySelector('[data-inbox-active-list] [data-inbox-row="s-run"]')).toBeNull();
-    expect(mounted.container.querySelector('[data-inbox-drawer="working"] [data-inbox-row="s-run"]')).not.toBeNull();
     expect(mounted.container.querySelector('[data-activity-badge]')).toBeNull();
+
+    await act(async () => { toggle.click(); });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(workingIds()).toEqual(['s-run']);
+    expect(runningRow.querySelector('button[aria-current="page"]')).not.toBeNull();
+
+    await mounted.render({ ...props, activeSessionId: 's-idle' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(workingIds()).toEqual([]);
+    expect(mounted.container.querySelector('[data-inbox-active-list] [data-inbox-row="s-idle"] button[aria-current="page"]')).not.toBeNull();
+    expect(mounted.container.querySelector('[data-activity-badge]')).toBeNull();
+  });
+
+  it('only applies inbox triage shortcuts to explicitly focused pending rows while viewing a running conversation', async () => {
+    const running = { ...session('s-run'), busy: true, executing: true, last_seq: 3 };
+    const done = { ...session('s-done'), last_turn_reason: 'completed' as const, last_seq: 4, updated_at: '2026-10-06T11:00:00Z' };
+    const olderDone = { ...done, id: 's-older-done', updated_at: '2026-10-06T10:30:00Z' };
+    const { container } = await mount({
+      sidebarMode: 'inbox',
+      activeSessionId: running.id,
+      sessions: [running, done, olderDone],
+      nowMs: FIXTURE_NOW_MS,
+    });
+    const pendingRow = (id: string) => container.querySelector(`[data-inbox-active-list] [data-inbox-row="${id}"]`);
+    const press = async (key: string) => {
+      await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true })); });
+    };
+    expect(container.querySelector('[data-inbox-drawer="working"] button[aria-current="page"]')).not.toBeNull();
+    expect(pendingRow(done.id)).not.toBeNull();
+    expect(pendingRow(olderDone.id)).not.toBeNull();
+
+    await press('e');
+    await press('a');
+    expect(pendingRow(done.id)).not.toBeNull();
+    expect(pendingRow(olderDone.id)).not.toBeNull();
+    expect(container.querySelector('[data-inbox-drawer="archived"]')).toBeNull();
+
+    await press('ArrowUp');
+    expect(pendingRow(olderDone.id)?.getAttribute('data-inbox-focused')).toBe('true');
+    await press('e');
+    expect(pendingRow(olderDone.id)).toBeNull();
+    expect(pendingRow(done.id)).not.toBeNull();
+
+    await press('Escape');
+    await press('ArrowDown');
+    expect(pendingRow(done.id)?.getAttribute('data-inbox-focused')).toBe('true');
+    await press('a');
+    expect(pendingRow(done.id)).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-inbox-drawer-toggle="archived"]')!.click();
+    });
+    expect(container.querySelector('[data-inbox-drawer="archived"] [data-inbox-row="s-done"]')).not.toBeNull();
   });
 
   it('targets the clicked local subspace homeId (not main) when opening a cross-subspace inbox item', async () => {

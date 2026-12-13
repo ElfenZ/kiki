@@ -116,6 +116,9 @@ export function SidebarInboxView({
   const [workingOpen, setWorkingOpen] = useState(true);
   const [snoozedOpen, setSnoozedOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
+  const workingRows = workingOpen
+    ? inbox.working
+    : inbox.working.filter((item) => item.encodedKey === activeConversationKey);
 
   const activeKeys = useMemo(
     () => inbox.active.map((item) => item.encodedKey),
@@ -163,6 +166,13 @@ export function SidebarInboxView({
         return;
       }
 
+      // Viewing a Working row must not implicitly target an unrelated pending row.
+      if (
+        (event.key === 'e' || event.key === 'a') &&
+        resolvedFocusedKey === undefined &&
+        inbox.working.some((item) => item.encodedKey === activeConversationKey)
+      ) return;
+
       const targetItem =
         (resolvedFocusedKey !== undefined ? items.find((i) => i.encodedKey === resolvedFocusedKey) : undefined)
         ?? (activeConversationKey !== undefined ? items.find((i) => i.encodedKey === activeConversationKey) : undefined)
@@ -191,6 +201,7 @@ export function SidebarInboxView({
   }, [
     activeShortcutsEnabled,
     inbox.active,
+    inbox.working,
     resolvedFocusedKey,
     activeConversationKey,
     onOpenItem,
@@ -312,9 +323,9 @@ export function SidebarInboxView({
                 <span className="min-w-0 flex-1 truncate">{t('sidebar.inbox.working')}</span>
                 <span className="shrink-0 tabular-nums text-[11px]">{inbox.working.length}</span>
               </button>
-              {workingOpen ? (
+              {workingRows.length > 0 ? (
                 <div className="mt-0.5 flex flex-col gap-0.5">
-                  {inbox.working.map((item) => (
+                  {workingRows.map((item) => (
                     <SidebarTriageRow
                       key={item.encodedKey}
                       item={item}
