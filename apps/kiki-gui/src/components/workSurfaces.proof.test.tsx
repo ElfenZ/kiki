@@ -27,7 +27,7 @@ import { ConversationShell } from './ConversationShell';
 import { WorkModeMenu } from './WorkModeMenu';
 import { WorkPage } from './WorkPage';
 import { WorkSetupSheet } from './WorkSetupSheet';
-import { DocumentTabView } from './preview/DocumentTabView';
+import { DocumentTabView, ServerDocumentTabView } from './preview/DocumentTabView';
 
 const PROOF_CLIENT = {
   documentPreview: async () => RESPONSES[fixture.response as keyof typeof RESPONSES],
@@ -39,7 +39,7 @@ const PROOF_CLIENT = {
 } as never;
 
 const OUT = process.env['KIKI_PROOF_OUTPUT_DIR']
-  ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.tmp', 'work-shots');
+  ?? join(import.meta.dirname, '..', '..', '.tmp', 'work-shots');
 
 const writing = { id: 'kiki-writing', name: 'Writing', purpose: 'Turn notes and source material into an editable draft.', required: true, installed: true, enabled: true, available: true };
 const extract = { id: 'kiki-extract', name: 'Extract', purpose: 'Extract readable material from documents and web pages.', required: true, installed: true, enabled: true, available: true };
@@ -141,7 +141,7 @@ vi.mock('../state/connection', () => {
     useOptionalConnection: () => ({ client, scopeId: 'local' }),
   };
 });
-vi.mock('../i18n', () => ({ I18nProvider: ({ children }: { children: ReactNode }) => children, useI18n: () => ({ t: (key: string, params?: Record<string, string>) => (COPY[key] ?? key).replace(/\{(\w+)\}/g, (m, n: string) => params?.[n] ?? m), locale: 'en', time: {} }) }));
+vi.mock('../i18n', () => ({ I18nProvider: ({ children }: { children: ReactNode }) => children, useI18n: () => ({ t: (key: string, params?: Record<string, string>) => (COPY[key] ?? key).replaceAll(/\{(\w+)\}/g, (m, n: string) => params?.[n] ?? m), locale: 'en', time: {} }) }));
 vi.mock('./NewSessionDraft', () => ({ useNewSessionDraft: () => draft }));
 vi.mock('./Composer', () => ({
   Composer: ({ disabled, sendDisabled, sendDisabledTitle, onAbort }: import('react').ComponentProps<typeof import('./Composer').Composer>) => (
@@ -268,7 +268,7 @@ async function shoot(name: string, width: number, height: number): Promise<void>
   if (process.env['KIKI_CAPTURE_WORK'] !== '1') return;
   const { chromium } = await import('playwright');
   const { readFile, mkdir } = await import('node:fs/promises');
-  const OUT = process.env['KIKI_PROOF_OUTPUT_DIR'] ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '.tmp', 'work-shots');
+  const OUT = process.env['KIKI_PROOF_OUTPUT_DIR'] ?? join(import.meta.dirname, '..', '..', '.tmp', 'work-shots');
   // The compiled stylesheet: index.css is Tailwind source, so injecting it
   // raw would render every utility as a no-op and prove nothing.
   const css = await readFile(join(OUT, 'real.css'), 'utf8');
@@ -315,9 +315,14 @@ async function mountInShell(node: ReactNode): Promise<void> {
 
 beforeAll(() => { reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true; });
 afterAll(() => { reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = false; });
-afterEach(() => { act(() => { root.unmount(); }); container.remove(); });
+afterEach(() => {
+  act(() => { root.unmount(); });
+  container.remove();
+  vi.unstubAllGlobals();
+});
 beforeEach(async () => {
   vi.clearAllMocks();
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   draft = { ...DRAFT } as unknown as import('./NewSessionDraft').NewSessionDraftState;
   fixture.response = 'office';
   fixture.items = [kikiItem, workItem];
@@ -404,7 +409,7 @@ describe('work surfaces — visual proof', () => {
     const stored = JSON.parse(localStorage.getItem('kiki.windowMode') ?? '{}') as Record<string, string>;
     stored['main::w-otherwin1'] = 'reports';
     localStorage.setItem('kiki.windowMode', JSON.stringify(stored));
-    const beforeKeys = Object.keys(localStorage).sort();
+    const beforeKeys = Object.keys(localStorage).toSorted();
     fixture.items = [kikiItem, reportsItem, { ...workItem, enabled: false }];
     fixture.enableWorkPreset = async (id: string, prerequisites: boolean) => {
       fixture.enableCalls.push({ id, prerequisites });
@@ -469,7 +474,7 @@ describe('work surfaces — visual proof', () => {
     expect(readWindowModeId()).toBe('work');
     const table = JSON.parse(localStorage.getItem('kiki.windowMode') ?? '{}') as Record<string, string>;
     expect(table['main::w-otherwin1']).toBe('reports');
-    expect(Object.keys(localStorage).sort()).toEqual(beforeKeys);
+    expect(Object.keys(localStorage).toSorted()).toEqual(beforeKeys);
   });
 
   it('work home: a page you can act on', async () => {
@@ -545,17 +550,21 @@ describe('work surfaces — visual proof', () => {
 
   it('preview: a rendered Office page, with page navigation', async () => {
     fixture.response = 'office';
-    await mount(<DocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/renewal-deck.pptx' }} sessionId="s1" client={PROOF_CLIENT} />);
+    await mount(<ServerDocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/renewal-deck.pptx' }} sessionId="s1" client={PROOF_CLIENT} />);
     await shoot('preview-office', 780, 900);
     const node = container.querySelector('[data-preview-document]');
     expect(node?.getAttribute('data-fidelity')).toBe('rendered');
     expect(node?.getAttribute('data-renderer')).toBe('officecli');
-    expect(container.textContent).toContain('Page 2 of 14');
+    const pageControl = container.querySelector('[data-preview-page-control]')!;
+    expect(pageControl.querySelector<HTMLInputElement>('input[name="page"]')?.value).toBe('2');
+    expect(pageControl.textContent).toContain('/ 14');
+    await act(async () => { pageControl.querySelector<HTMLButtonElement>('button:last-child')!.click(); });
+    expect(pageControl.querySelector<HTMLInputElement>('input[name="page"]')?.value).toBe('3');
   });
 
   it('preview: a sheet answer shows the sheet control', async () => {
     fixture.response = 'sheet';
-    await mount(<DocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/headcount.xlsx' }} sessionId="s1" client={PROOF_CLIENT} />);
+    await mount(<ServerDocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/headcount.xlsx' }} sessionId="s1" client={PROOF_CLIENT} />);
     expect(container.querySelector('[data-preview-document]')?.getAttribute('data-format')).toBe('xlsx');
   });
 
@@ -597,7 +606,7 @@ describe('work surfaces — visual proof', () => {
 
   it('preview: a missing renderer installs just that one program, with no mode involved', async () => {
     fixture.response = 'missing';
-    await mount(<DocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/contract.docx' }} sessionId="s1" client={PROOF_CLIENT} />);
+    await mount(<ServerDocumentTabView source={{ kind: 'workspace', path: 'C:/Documents/contract.docx' }} sessionId="s1" client={PROOF_CLIENT} />);
     await shoot('preview-missing', 780, 560);
     // One button, and it installs the prerequisite the recovery names.
     const button = container.querySelector('[data-install-dependency]');
