@@ -87,6 +87,7 @@ import { I18nProvider } from '../i18n';
 import { translate } from '@kiki/session-core/i18n';
 import { createConnectedTranscriptFixture } from '../test/connectedTranscriptFixture';
 import type { AgentTranscriptResponse, KikiClient } from '../lib/client';
+import { installInputModality } from '#/lib/inputModality';
 import { revealSubagentCard } from './ActivityHistory';
 import { locateInTimeline, normalizeTurnId, registerTimelineLocator, resetTimelineLocatorsForTests } from '../lib/timelineLocate';
 import { clearToasts, getToasts } from '../lib/toasts';
@@ -1697,6 +1698,10 @@ function click(element: Element): void {
   element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
 }
 
+function touchPointerDown(element: Element): void {
+  element.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType: 'touch' }));
+}
+
 /**
  * Let one deferred frame land before a test opens a transient menu. The
  * transcript's own scroll (`scrollTo` is stubbed one frame late for smooth
@@ -2672,24 +2677,8 @@ describe('live and event chrome', () => {
     expect(opened).toEqual([]);
   });
 
-  it('takes a coarse-pointer tap on the sender name as the open, not as the action-strip summon', async () => {
-    // A coarse pointer has no hover, so taming a tap matters: the row's own
-    // tap handler ignores controls inside it, so tapping the name opens the
-    // sender while the bubble keeps summoning the strip (`hover: none` stub,
-    // restored by hand to keep the file-wide ResizeObserver stand-in).
-    const media = window as unknown as { matchMedia?: unknown };
-    const hadMatchMedia = 'matchMedia' in window;
-    const originalMatchMedia = media.matchMedia;
-    media.matchMedia = (query: string) => ({
-      matches: query === '(hover: none)',
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    });
+  it('takes a touch tap on the sender name as the open, not as the action-strip summon', async () => {
+    const uninstall = installInputModality();
     try {
       const opened: string[] = [];
       const container = await renderTranscript(
@@ -2708,8 +2697,10 @@ describe('live and event chrome', () => {
         { onOpenAgent: (agentId) => { opened.push(agentId); } },
       );
       const row = container.querySelector('[data-block-id="user-agent-open-tap"]')!;
+      const sender = row.querySelector('button[data-agent-message-sender="agent-244"]')!;
       await act(async () => {
-        click(row.querySelector('button[data-agent-message-sender="agent-244"]')!);
+        touchPointerDown(sender);
+        click(sender);
       });
       expect(opened).toEqual(['agent-244']);
       expect(row.querySelector('[data-actions-open]')).toBeNull();
@@ -2719,8 +2710,8 @@ describe('live and event chrome', () => {
       expect(row.querySelector('[data-actions-open]')).not.toBeNull();
       expect(opened).toEqual(['agent-244']);
     } finally {
-      if (hadMatchMedia) media.matchMedia = originalMatchMedia;
-      else delete media.matchMedia;
+      uninstall();
+      delete document.documentElement.dataset['input'];
     }
   });
 
@@ -4617,25 +4608,8 @@ describe('message row actions', () => {
     }
   });
 
-  it('summons the strip with a tap on quiet message text when hover is unavailable', async () => {
-    // A coarse pointer has no hover: the row publishes `data-actions-open`
-    // after a tap on its quiet surface, and the strip's
-    // `group-data-[actions-open]/msg:` classes reveal the icons. The stub
-    // restores matchMedia by hand — `unstubAllGlobals` would also drop the
-    // file-wide ResizeObserver stand-in the scrolling tests still need.
-    const media = window as unknown as { matchMedia?: unknown };
-    const hadMatchMedia = 'matchMedia' in window;
-    const originalMatchMedia = media.matchMedia;
-    media.matchMedia = (query: string) => ({
-      matches: query === '(hover: none)',
-      media: query,
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    });
+  it('summons the strip with a touch tap on quiet message text', async () => {
+    const uninstall = installInputModality();
     try {
       const rowActions: TranscriptRowActions = {
         disabled: false,
@@ -4654,7 +4628,11 @@ describe('message row actions', () => {
       expect(row().querySelector('[data-actions-open]')).toBeNull();
 
       // A tap on the bubble text opens the strip; a second tap closes it.
-      await act(async () => { click(row().querySelector('[data-source-block-id="user-m1"]')!); });
+      await act(async () => {
+        const body = row().querySelector('[data-source-block-id="user-m1"]')!;
+        touchPointerDown(body);
+        click(body);
+      });
       expect(row().querySelector('[data-actions-open]')).not.toBeNull();
       await act(async () => { click(row().querySelector('[data-source-block-id="user-m1"]')!); });
       expect(row().querySelector('[data-actions-open]')).toBeNull();
@@ -4669,19 +4647,16 @@ describe('message row actions', () => {
       expect(row().querySelector('[data-actions-open]')).not.toBeNull();
 
       // A pointerdown outside the row closes an open strip.
-      await act(async () => {
-        document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
-      });
+      await act(async () => { touchPointerDown(document.body); });
       expect(row().querySelector('[data-actions-open]')).toBeNull();
     } finally {
-      if (hadMatchMedia) media.matchMedia = originalMatchMedia;
-      else delete media.matchMedia;
+      uninstall();
+      delete document.documentElement.dataset['input'];
     }
   });
 
   it('ignores quiet-surface taps when hover is available (desktop pointer)', async () => {
-    // jsdom has no matchMedia, which the hook treats as a fine pointer: the
-    // row's clicks keep their plain meaning and no `data-actions-open` appears.
+    // Without `data-input="touch"`, the row leaves clicks alone.
     const rowActions: TranscriptRowActions = {
       disabled: false,
       onEditMessage: () => undefined,
