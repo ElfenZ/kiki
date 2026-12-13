@@ -77,7 +77,8 @@ export function hostFileResource(rawPath: string, cwd?: string, searchName?: str
     : resolveHostPath(trimmed, cwd);
   const name = basenameOf(path);
   return {
-    source: { kind: 'host-file', path, searchName: searchName ?? (isRelativePreviewPath(trimmed) ? name : undefined) },
+    source: { kind: 'host-file', path, searchName: searchName ?? (isRelativePreviewPath(trimmed) ? name : undefined),
+      office: /\.(?:pptx|docx|xlsx)$/iu.test(name) ? { path: /^file:\/\//iu.test(trimmed) ? path : trimmed } : undefined },
     origin: { path, trusted: true },
     type: classifyResource({ name }),
     name,
@@ -141,6 +142,7 @@ export function previewTabKey(tab: PreviewTab | string, cwd?: string): string {
     if (
       (tab.startsWith('file:') && !/^file:\/\//iu.test(tab)) ||
       tab.startsWith('attachment:') ||
+      tab.startsWith('office:') ||
       tab.startsWith('url:') ||
       tab.startsWith('web:') ||
       tab.startsWith('panel:') ||

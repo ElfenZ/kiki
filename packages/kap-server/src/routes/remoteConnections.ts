@@ -480,7 +480,7 @@ export function registerRemoteConnectionRoutes(app: FastifyInstance, admission: 
     const input = connectionBrokerInputSchema.parse(req.body);
     const browser = webPrincipal(req) !== undefined;
     if (browser && TERMINAL_CONNECTION_OPERATIONS.has(input.operation)) return reply.code(403).send(errEnvelope(40301, 'local_owner_required', req.id));
-    if (['media', 'file', 'fileUpload', 'appearanceAsset', 'personaAvatar', 'mediaPreview', 'htmlPreviewResource', 'documentPreviewAsset'].includes(input.operation)) return reply.code(400).send(errEnvelope(40001, 'use_explicit_attachment_stream', req.id));
+    if (['media', 'file', 'fileUpload', 'appearanceAsset', 'personaAvatar', 'mediaPreview', 'htmlPreviewResource', 'documentPreviewAsset', 'officePreviewSource'].includes(input.operation)) return reply.code(400).send(errEnvelope(40001, 'use_explicit_attachment_stream', req.id));
     const controller = new AbortController();
     let batchReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let batchStream: Readable | undefined;
@@ -639,7 +639,7 @@ export function registerRemoteConnectionRoutes(app: FastifyInstance, admission: 
   });
   app.post('/api/remote-connections/:connectionId/download', { bodyLimit: 8192 }, async (req, reply) => {
     const id = (req.params as { connectionId: string }).connectionId; const input = connectionBrokerInputSchema.parse(req.body);
-    if (!['media', 'mediaPreview', 'file', 'appearanceAsset', 'personaAvatar', 'documentPreviewAsset'].includes(input.operation)) return reply.code(400).send(errEnvelope(40001, 'invalid_download_operation', req.id));
+    if (!['media', 'mediaPreview', 'file', 'appearanceAsset', 'personaAvatar', 'documentPreviewAsset', 'officePreviewSource'].includes(input.operation)) return reply.code(400).send(errEnvelope(40001, 'invalid_download_operation', req.id));
     const controller = new AbortController(); const stop = () => controller.abort(); let release = () => {}; let detachWeb = () => {};
     let stream: Readable | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -658,7 +658,10 @@ export function registerRemoteConnectionRoutes(app: FastifyInstance, admission: 
       const lease = manager.lease(id, controller.signal); release = () => lease.release();
       const response = await manager.forward(id, input, lease.signal);
       const stallTimeoutMs = resolveBrokerTransportTimeouts({ rttMs: record.rttMs, options }).downloadStallTimeoutMs;
-      for (const name of ['etag', 'content-range', 'accept-ranges', 'content-disposition', 'cache-control']) { const value = response.headers.get(name); if (value !== null) reply.header(name, value); }
+      for (const name of ['etag', 'content-range', 'accept-ranges', 'content-disposition', 'cache-control', 'x-kiki-preview-runtime']) { const value = response.headers.get(name); if (value !== null) reply.header(name, value); }
+      const encoding = response.headers.get('content-encoding');
+      const length = response.headers.get('content-length');
+      if (length !== null && (encoding === null || encoding.toLowerCase() === 'identity')) reply.header('content-length', length);
       if (response.status === 304 || response.status === 204) { cleanup(); return await reply.code(response.status).send(); }
       if (response.body === null) throw new AdmissionError(502, 'empty_download');
       reader = response.body.getReader();

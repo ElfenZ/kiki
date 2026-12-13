@@ -86,6 +86,8 @@ REST media: GET /sessions/{sessionId}/media/{fileId}
 REST mediaPreview: GET /sessions/{sessionId}/media/{fileId}/preview
 REST documentPreview: POST /sessions/{sessionId}/document-preview
 REST documentPreviewAsset: GET /sessions/{sessionId}/document-preview/assets/{assetId}
+REST officePreviewRuntime: GET /sessions/{sessionId}/document-preview/runtime
+REST officePreviewSource: POST /sessions/{sessionId}/document-preview/source
 REST fileUpload: POST /files
 REST file: GET /files/{fileId}
 REST tools: GET /tools

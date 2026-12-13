@@ -18,7 +18,7 @@ import { LifecycleScope } from '#/app/scopes';
 import { ScopeActivation, registerScopedService } from '#/_base/di/scope';
 import { decodeTextWithErrors, type TextDecodeErrors } from '@kiki/kaos/exec-env';
 
-import { type HostDirEntry, type HostFileStat, IHostFileSystem } from '#/os/interface/hostFileSystem';
+import { type HostByteStreamOptions, type HostDirEntry, type HostFileStat, IHostFileSystem } from '#/os/interface/hostFileSystem';
 import { toHostFsError } from '#/os/interface/hostFsErrors';
 import { atomicWrite, syncDir } from '#/_base/utils/fs';
 import { CpuWorkerError } from '#/app/cpuWorker/host';
@@ -94,6 +94,33 @@ export class HostFileSystem implements IHostFileSystem {
         await fh.close();
       }
     } catch (error) {
+      throw toHostFsError(error, { path, op: 'read' });
+    }
+  }
+
+  async *readByteStream(path: string, { expected, start, end, signal }: HostByteStreamOptions): AsyncGenerator<Uint8Array> {
+    signal.throwIfAborted();
+    try {
+      const handle = await open(path, 'r');
+      try {
+        signal.throwIfAborted();
+        const before = await handle.stat();
+        if (!before.isFile() || before.size !== expected.size || before.mtimeMs !== expected.mtimeMs || before.ino !== expected.ino) {
+          throw new Error('The source changed before it could be read');
+        }
+        if (end >= start) {
+          const stream = handle.createReadStream({ start, end, highWaterMark: 128 * 1024, autoClose: false, signal });
+          for await (const chunk of stream) yield chunk as Buffer;
+        }
+        const after = await handle.stat();
+        if (before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
+          throw new Error('The source changed while it was read');
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      signal.throwIfAborted();
       throw toHostFsError(error, { path, op: 'read' });
     }
   }

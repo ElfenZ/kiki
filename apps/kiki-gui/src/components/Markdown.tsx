@@ -1,3 +1,4 @@
+import { officePreviewFormat } from '@kiki/protocol';
 /**
  * Markdown renderer for assistant/user text, built on Streamdown (streaming-
  * safe incomplete-block parsing, GFM tables/strikethrough/task-lists) with
@@ -433,6 +434,12 @@ function MarkdownAnchor({ href, children, documentDirectory, documentPath, rootR
       resolved = rawPathPart.endsWith('/')
         ? { path: joinPath(cleanBase, decodedPath), isDirectory: true }
         : { path: joinPath(cleanBase, decodedPath) };
+    }
+  }
+  if (!sameDocument && documentDirectory === undefined && preview !== null && target !== undefined) {
+    const original = resolveFileReference(target, undefined, href?.startsWith(FILE_TEXT_REFERENCE_SENTINEL), true);
+    if (original !== undefined && !original.isDirectory && officePreviewFormat(original.path) !== undefined) {
+      resolved = original;
     }
   }
   const fileReference = sameDocument && resolved !== undefined ? { ...resolved, path: documentPath! } : resolved;

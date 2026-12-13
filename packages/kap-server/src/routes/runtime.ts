@@ -4,6 +4,7 @@ import {
   IAgentRuntimeBindingService,
   IAgentLifecycleService,
   ISessionContext,
+  ISessionMetadata,
   type Scope,
 } from '@kiki/agent-core-v2';
 import { RuntimeError } from '@kiki/agent-core-v2/runtime/runtimeRegistry';
@@ -36,22 +37,8 @@ export function registerRuntimeRoutes(app: RouteHost, core: Scope): void {
     },
     async (req, reply) => {
       const sessionId = req.params.session_id;
-      const observer = await readSessionObserver(core, sessionId);
-      if (observer === undefined) throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
-      const main = observer.live?.accessor.get(IAgentLifecycleService).get('main');
-      const sessionContext = observer.live?.accessor.get(ISessionContext);
-      const workspaceId = sessionContext?.workspaceId ?? observer.summary!.workspaceId;
-      const binding = main === undefined
-        ? (await readPersistedAgentRuntimeFacts(
-            core,
-            workspaceId,
-            sessionId,
-            'main',
-            undefined,
-            undefined,
-            { includeControls: true, sessionScope: sessionContext?.scope() },
-          )).controls?.runtimeBinding ?? { workspaceId, runtimeId: 'local' }
-        : main.accessor.get(IAgentRuntimeBindingService).get();
+      const binding = await readMainRuntimeBinding(core, sessionId);
+      if (binding === undefined) throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
       reply.send(okEnvelope(toResponse(binding), req.id));
     },
   );
@@ -91,6 +78,32 @@ export function registerRuntimeRoutes(app: RouteHost, core: Scope): void {
     },
   );
   mountRoute(app, switchRoute);
+}
+
+export async function readMainRuntimeBinding(core: Scope, sessionId: string): Promise<{ workspaceId: string; runtimeId: string } | undefined> {
+  const observer = await readSessionObserver(core, sessionId);
+  if (observer === undefined) return undefined;
+  const main = observer.live?.accessor.get(IAgentLifecycleService).get('main');
+  if (main !== undefined) return main.accessor.get(IAgentRuntimeBindingService).get();
+  const sessionContext = observer.live?.accessor.get(ISessionContext);
+  const workspaceId = sessionContext?.workspaceId ?? observer.summary!.workspaceId;
+  const metadata = observer.live?.accessor.get(ISessionMetadata).snapshot() ?? observer.metadata;
+  const facts = await readPersistedAgentRuntimeFacts(core, workspaceId, sessionId, 'main', metadata?.agents?.main, undefined, { includeControls: true, sessionScope: sessionContext?.scope() });
+  if (facts.controls?.runtimeBinding !== undefined) return facts.controls.runtimeBinding;
+  return { workspaceId, runtimeId: 'local' };
+}
+
+export async function readConfirmedOfficeRuntime(core: Scope, sessionId: string, agentId: string, signal: AbortSignal): Promise<{ workspaceId: string; runtimeId: string } | null | undefined> {
+  const observer = await readSessionObserver(core, sessionId);
+  if (observer === undefined) return undefined;
+  signal.throwIfAborted();
+  const agent = observer.live?.accessor.get(IAgentLifecycleService).get(agentId);
+  if (agent !== undefined) return agent.accessor.get(IAgentRuntimeBindingService).get();
+  const sessionContext = observer.live?.accessor.get(ISessionContext);
+  const workspaceId = sessionContext?.workspaceId ?? observer.summary!.workspaceId;
+  const metadata = observer.live?.accessor.get(ISessionMetadata).snapshot() ?? observer.metadata;
+  const facts = await readPersistedAgentRuntimeFacts(core, workspaceId, sessionId, agentId, metadata?.agents?.[agentId], signal, { includeControls: true, sessionScope: sessionContext?.scope() });
+  return facts.controls?.runtimeBinding ?? null;
 }
 
 async function withRuntime<T>(core: Scope, sessionId: string, work: (service: IAgentRuntimeBindingService) => Promise<T>): Promise<T> {

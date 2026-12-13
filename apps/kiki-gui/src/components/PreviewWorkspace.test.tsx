@@ -45,9 +45,11 @@ import { createLocalHomeSpaceClient, resolveClientMediaUrl, type KikiClient } fr
 import { anyOverlayOpen } from '../lib/uiBusy';
 import {
   MAX_RESIDENT_PLUGIN_TABS,
+  previewTabKey,
   promoteResidentPluginEntry,
   removeResidentPluginEntries,
   type ResidentPluginEntry,
+  type ResourceTab,
 } from '../state/previewWorkspace';
 import { ConversationShell, useConversationShell, useRegisterSeat } from './ConversationShell';
 
@@ -1431,14 +1433,18 @@ describe('PreviewWorkspace media tabs', () => {
     },
   );
 
+  const officeTab: ResourceTab = {
+    kind: 'resource',
+    resource: {
+      type: 'office',
+      source: { kind: 'host-file', path: '/work/deck.pptx', office: { path: '/work/deck.pptx', runtimeId: 'local' } },
+    },
+  };
+
   it('leaves unselected office and video tabs idle, then plays a video url and cancels it', async () => {
-    const documentPreview = vi.fn(async (_session?: string, _request?: unknown, _signal?: AbortSignal) => ({
-      kind: 'missing_dependency',
-      dependency: 'officecli',
-      source: { kind: 'workspace', name: 'deck.pptx', media_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', size: 4 },
-      message: 'The kiki-office plugin is not installed.',
-      recovery: { kind: 'install-prerequisite', plugin_id: 'kiki-office', prerequisite_id: 'officecli', consent_required: true, plugin_state: 'not-installed' },
-      read_only: true,
+    const documentPreview = vi.fn();
+    const openOfficeSource = vi.fn((_session: string, _request: unknown, signal: AbortSignal) => new Promise<Response>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { reject(signal.reason); }, { once: true });
     }));
     let resolveOpen: ((value: { preview_id: string; url: string; mime: string; size: number; expires_at: number }) => void) | undefined;
     const openHostMediaPreview = vi.fn(() => new Promise<{ preview_id: string; url: string; mime: string; size: number; expires_at: number }>((resolve) => { resolveOpen = resolve; }));
@@ -1447,12 +1453,14 @@ describe('PreviewWorkspace media tabs', () => {
     connectionMock.activeClient = {
       ...(connectionMock.defaultClient as object),
       documentPreview,
+      openOfficeSource,
+      officeSourceConnectionSignal: new AbortController().signal,
       openHostMediaPreview,
       closeHostMediaPreview,
       readHostFileBytes,
     };
     const props = {
-      tabs: ['/work/docs/design.md', '/work/clips/intro.mp4', '/work/deck.pptx'],
+      tabs: ['/work/docs/design.md', '/work/clips/intro.mp4', officeTab],
       active: '/work/docs/design.md',
       dirtyPaths: new Set<string>(),
       width: 400,
@@ -1470,6 +1478,7 @@ describe('PreviewWorkspace media tabs', () => {
     const probe = makeRoot();
     await renderSettled(probe.root, <PreviewWorkspace {...props} />);
     expect(documentPreview).not.toHaveBeenCalled();
+    expect(openOfficeSource).not.toHaveBeenCalled();
     expect(openHostMediaPreview).not.toHaveBeenCalled();
     await renderSettled(probe.root, <PreviewWorkspace {...props} active="/work/clips/intro.mp4" />);
     expect(openHostMediaPreview).toHaveBeenCalledTimes(1);
@@ -1483,30 +1492,21 @@ describe('PreviewWorkspace media tabs', () => {
     expect(readHostFileBytes).toHaveBeenCalledTimes(1);
     expect(video()?.getAttribute('src')).toBe('blob:mock');
     expect(closeHostMediaPreview).toHaveBeenCalledWith('cap');
-    await renderSettled(probe.root, <PreviewWorkspace {...props} active="/work/deck.pptx" />);
-    expect(documentPreview).toHaveBeenCalledTimes(1);
-    let rejectPreview: ((error: Error) => void) | undefined;
-    documentPreview.mockImplementation((_session?: string, _request?: unknown, previewSignal?: AbortSignal) => new Promise((_resolve, reject) => {
-      rejectPreview = reject;
-      previewSignal?.addEventListener('abort', () => { reject(new Error('cancelled')); });
-    }));
+    await renderSettled(probe.root, <PreviewWorkspace {...props} active={previewTabKey(officeTab)} />);
+    expect(documentPreview).not.toHaveBeenCalled();
+    expect(openOfficeSource).toHaveBeenCalledTimes(1);
     await renderSettled(probe.root, <PreviewWorkspace {...props} active="/work/docs/design.md" />);
-    expect(documentPreview.mock.calls.at(-1)?.[2]?.aborted).toBe(true);
+    expect(openOfficeSource.mock.calls.at(-1)?.[2].aborted).toBe(true);
     await act(async () => { probe.root.unmount(); });
     expect(readHostFileBytes.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    rejectPreview?.(new Error('cancelled'));
   });
 
   it('does not render a closed office tab when the same path is reopened unselected', async () => {
-    const documentPreview = vi.fn(async () => ({
-      kind: 'missing_dependency',
-      dependency: 'officecli',
-      source: { kind: 'workspace', name: 'deck.pptx', media_type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', size: 4 },
-      message: 'The kiki-office plugin is not installed.',
-      recovery: { kind: 'install-prerequisite', plugin_id: 'kiki-office', prerequisite_id: 'officecli', consent_required: true, plugin_state: 'not-installed' },
-      read_only: true,
+    const openOfficeSource = vi.fn(async () => new Response(JSON.stringify({ code: 41301 }), {
+      status: 413, headers: { 'content-type': 'application/json', 'x-kiki-preview-runtime': 'local' },
     }));
-    connectionMock.activeClient = { ...(connectionMock.defaultClient as object), documentPreview };
+    connectionMock.activeClient = { ...(connectionMock.defaultClient as object), openOfficeSource,
+      officeSourceConnectionSignal: new AbortController().signal };
     const base = {
       dirtyPaths: new Set<string>(),
       width: 400,
@@ -1522,13 +1522,14 @@ describe('PreviewWorkspace media tabs', () => {
       reportDirty: vi.fn(),
     };
     const probe = makeRoot();
-    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={['/work/docs/design.md', '/work/deck.pptx']} active="/work/docs/design.md" />);
-    expect(documentPreview).not.toHaveBeenCalled();
+    const tabs = ['/work/docs/design.md', officeTab];
+    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={tabs} active="/work/docs/design.md" />);
+    expect(openOfficeSource).not.toHaveBeenCalled();
     await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={['/work/docs/design.md']} active="/work/docs/design.md" />);
-    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={['/work/docs/design.md', '/work/deck.pptx']} active="/work/docs/design.md" />);
-    expect(documentPreview).not.toHaveBeenCalled();
-    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={['/work/docs/design.md', '/work/deck.pptx']} active="/work/deck.pptx" />);
-    expect(documentPreview).toHaveBeenCalledTimes(1);
+    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={tabs} active="/work/docs/design.md" />);
+    expect(openOfficeSource).not.toHaveBeenCalled();
+    await renderSettled(probe.root, <PreviewWorkspace {...base} tabs={tabs} active={previewTabKey(officeTab)} />);
+    expect(openOfficeSource).toHaveBeenCalledTimes(1);
   });
 
   it('places the opener pair beside the binary download, plus a caption reveal icon', async () => {
@@ -2644,6 +2645,44 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
       </div>
     );
   }
+
+  it('does not offer native open or a legacy download for a denied Office attachment identified by MIME', async () => {
+    const openOfficeSource = vi.fn(async () => new Response(null, { status: 403 }));
+    connectionMock.activeClient = {
+      ...(connectionMock.defaultClient as object), openOfficeSource,
+      officeSourceConnectionSignal: new AbortController().signal,
+    };
+    hostMock.desktop = true;
+    connectionMock.connectionSource = 'desktop';
+    connectionMock.scopeId = 'local';
+    localStorage.setItem('kiki.previewPanelWidth', '640');
+    const item = {
+      kind: 'file' as const,
+      fileId: 'blobref:main:sent-office',
+      sourceId: 'b'.repeat(64),
+      name: 'sent-office',
+      mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      origin: { path: '/work/sent-office', trusted: true as const },
+    };
+    const probe = makeRoot();
+    await renderSettled(probe.root, <MediaPreviewProvider cwd="/work" sessionId="sess-29"><AttachmentHarness item={item} /></MediaPreviewProvider>);
+    await pressPreviewControl('[data-open-attachment]');
+    await settle();
+
+    expect(openOfficeSource).toHaveBeenCalledWith('sess-29', {
+      source: { kind: 'session-media', file_id: item.fileId, name: item.name, media_type: item.mime },
+      intent: 'preview',
+    }, expect.any(AbortSignal));
+    expect(workspace().querySelector('[data-preview-document-failed]')).not.toBeNull();
+    expect(workspace().querySelector('[data-download-original], [data-download-file], [data-attachment-more]')).toBeNull();
+    const tab = workspace().querySelector<HTMLElement>('[data-preview-tab="blobref:main:sent-office"]')!;
+    await act(async () => { tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    const menu = document.querySelector<HTMLElement>('[data-preview-tab-menu]')!;
+    expect(menu.querySelector('[data-menu-item="copy-absolute"]')).not.toBeNull();
+    for (const action of ['download', 'open-default-app', 'open-current-file', 'show-in-folder']) {
+      expect(menu.querySelector(`[data-menu-item="${action}"]`)).toBeNull();
+    }
+  });
 
   it('offers copy path, show on this computer, open original file and @ on local desktop with trusted origin; only copy path in remote space; none without source_id', async () => {
     sessionMediaMock.bytesById['blobref:main:notes1'] = {

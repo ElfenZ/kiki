@@ -20,7 +20,7 @@ export type PreviewResourceType =
   | 'unsupported';
 
 export type PreviewResourceSource =
-  | { readonly kind: 'host-file'; readonly path: string; readonly searchName?: string }
+  | { readonly kind: 'host-file'; readonly path: string; readonly searchName?: string; readonly office?: { readonly path: string; readonly scopeId?: string; readonly sessionId?: string; readonly serverHomeId?: string; readonly runtimeId?: string } }
   | {
       readonly kind: 'session-copy';
       readonly sessionId: string;
@@ -342,6 +342,10 @@ function hostFileIdentityPath(rawPath: string, cwd?: string): string {
 export function previewResourceKey(resource: Pick<PreviewResource, 'source'>, cwd?: string): string {
   const { source } = resource;
   if (source.kind === 'host-file') {
+    if (source.office?.runtimeId !== undefined) {
+      const { scopeId, serverHomeId, sessionId, runtimeId, path } = source.office;
+      return `office:${JSON.stringify([scopeId, serverHomeId, sessionId, runtimeId, path])}`;
+    }
     return `file:${hostFileIdentityPath(source.path, cwd)}`;
   }
   if (source.kind === 'session-copy') {

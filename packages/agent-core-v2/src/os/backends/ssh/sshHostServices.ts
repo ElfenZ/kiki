@@ -4,7 +4,7 @@ import { KaosFileNotFoundError, KaosPermissionError, KaosSSHRemoteKillError } fr
 import { decodeTextWithErrors } from '@kiki/kaos/exec-env';
 import { abortable } from '#/_base/utils/abort';
 import { locateSshTail, readSshLineRange, type SshLineOptions } from './sshFileLines';
-import type { HostFileStat, IHostFileSystem } from '#/os/interface/hostFileSystem';
+import type { HostByteStreamOptions, HostFileStat, IHostFileSystem } from '#/os/interface/hostFileSystem';
 import {
   HostProcessError,
   HostProcessErrorCode,
@@ -86,6 +86,20 @@ export class SshHostFileSystem implements IHostFileSystem {
     return withConnection(this.connect, (ssh) => ssh.readBytes(path, n, offset));
   }
 
+  async *readByteStream(path: string, { expected, start, end, signal }: HostByteStreamOptions): AsyncGenerator<Uint8Array> {
+    const ssh = await abortable(withConnection(this.connect, async (value) => value), signal);
+    const inspect = async () => fileStat(await ssh.stat(path, { signal }));
+    const same = (current: HostFileStat) => current.isFile && current.size === expected.size && current.mtimeMs === expected.mtimeMs && current.ino === expected.ino;
+    try {
+      if (!same(await inspect())) throw new Error('The source changed before it could be read');
+      if (end >= start) yield* ssh.readByteStream(path, { start, end, signal });
+      if (!same(await inspect())) throw new Error('The source changed while it was read');
+    } catch (error) {
+      signal.throwIfAborted();
+      throw hostFsError(error);
+    }
+  }
+
   writeBytes(path: string, data: Uint8Array): Promise<void> {
     return withConnection(this.connect, async (ssh) => { await ssh.writeBytes(path, Buffer.from(data)); });
   }
@@ -123,8 +137,9 @@ export class SshHostFileSystem implements IHostFileSystem {
     return withConnection(this.connect, (ssh) => ssh.createExclusive(path, Buffer.from(data)));
   }
 
-  stat(path: string): Promise<HostFileStat> {
-    return withConnection(this.connect, async (ssh) => fileStat(await ssh.stat(path)));
+  stat(path: string, signal?: AbortSignal): Promise<HostFileStat> {
+    const result = withConnection(this.connect, async (ssh) => fileStat(await ssh.stat(path, { signal })));
+    return signal === undefined ? result : abortable(result, signal);
   }
 
   lstat(path: string): Promise<HostFileStat> {
@@ -148,8 +163,9 @@ export class SshHostFileSystem implements IHostFileSystem {
     return withConnection(this.connect, (ssh) => ssh.remove(path));
   }
 
-  realpath(path: string): Promise<string> {
-    return withConnection(this.connect, (ssh) => ssh.realpath(path));
+  realpath(path: string, signal?: AbortSignal): Promise<string> {
+    const result = withConnection(this.connect, (ssh) => ssh.realpath(path, { signal }));
+    return signal === undefined ? result : abortable(result, signal);
   }
 }
 

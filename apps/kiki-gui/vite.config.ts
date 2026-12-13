@@ -6,6 +6,7 @@ import tailwindcss from '@tailwindcss/vite';
 
 import { localServerPlugin } from './vite/localServer';
 import { pdfAssetsPlugin } from './vite/pdfAssets';
+import { officeSandboxPlugin } from './vite/officeSandbox';
 import { precompressAssetsPlugin } from './vite/precompressAssets';
 
 const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
@@ -126,6 +127,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     pdfAssetsPlugin(),
+    officeSandboxPlugin(),
     localServerPlugin({ proxyTarget: serverTarget }),
     precompressAssetsPlugin(),
   ],

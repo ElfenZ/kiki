@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 import { pdfAssetsPlugin } from './vite/pdfAssets';
+import { officeSandboxPlugin } from './vite/officeSandbox';
 
 const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
   version: string;
@@ -18,6 +19,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     pdfAssetsPlugin(),
+    officeSandboxPlugin(),
   ],
   define: {
     __KIKI_PROXY_TARGET__: JSON.stringify(serverTarget),

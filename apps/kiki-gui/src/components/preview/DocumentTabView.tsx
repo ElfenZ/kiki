@@ -1,3 +1,4 @@
+import { officePreviewFormat } from '@kiki/protocol';
 /**
  * The document tab: a page, sheet or text window of a real file, in place.
  *
@@ -21,6 +22,8 @@ import { usePhoneMode } from '../../lib/layoutHooks';
 import { Icon } from '../icons';
 import { SearchableSelect } from '../SearchableSelect';
 import { SECONDARY_BUTTON } from '../ui';
+import { OfficeTabView } from './OfficeTabView';
+import { DOC_ZOOM_MIN, DOC_ZOOM_MAX, DocumentZoomControl } from './DocumentZoomControl';
 import { documentSourceFor, sheetsOf, useDocumentPreview, type DocumentPreviewController } from './documentPreview';
 import { PreviewAssetImage } from './PreviewAssetImage';
 import { officePageResponse, useOfficePages } from './officePages';
@@ -29,10 +32,6 @@ import { PdfPageView } from './PdfPageView';
 import { PreviewHeaderActionsPortal, usePreviewHeaderSlot } from './PreviewHeaderSlot';
 import { HeaderFileActions } from './ResourceHeader';
 import { ChangedOnDiskStrip, INK_BUTTON_CLASS } from './shared';
-
-const DOC_ZOOM_MIN = 50;
-const DOC_ZOOM_MAX = 300;
-const DOC_ZOOM_STEPS = [50, 75, 100, 125, 150, 200, 250, 300] as const;
 
 export type DocumentTabSource =
   | { readonly kind: 'workspace'; readonly path: string; readonly runtimeId?: string }
@@ -44,6 +43,7 @@ const HEADER_DOWNLOAD_BUTTON =
 
 export interface DocumentTabViewProps {
   readonly source: DocumentTabSource;
+  readonly officeTabKey?: string;
   /** Which session's renderer and asset route serve this file. */
   readonly sessionId?: string;
   readonly workspaceRoot?: string;
@@ -141,64 +141,14 @@ function PageControl({ controller, response }: { controller: DocumentPreviewCont
   );
 }
 
-function DocumentZoomControl({
-  zoomPercent,
-  onZoomChange,
-}: {
-  readonly zoomPercent: number;
-  readonly onZoomChange: (next: number) => void;
-}) {
-  const { t } = useI18n();
-  const stepZoom = (direction: 1 | -1) => {
-    const next = direction === 1
-      ? DOC_ZOOM_STEPS.find((step) => step > zoomPercent) ?? DOC_ZOOM_MAX
-      : DOC_ZOOM_STEPS.toReversed().find((step) => step < zoomPercent) ?? DOC_ZOOM_MIN;
-    onZoomChange(next);
-  };
-  return (
-    <span
-      role="group"
-      aria-label={t('preview.zoomGroup')}
-      data-document-zoom-group
-      className="flex shrink-0 items-center gap-0.5 rounded-md bg-ink/[0.05] p-0.5 text-[11px]"
-    >
-      <button
-        type="button"
-        aria-label={t('media.zoomOut')}
-        title={t('media.zoomOut')}
-        data-document-zoom-out
-        disabled={zoomPercent <= DOC_ZOOM_MIN}
-        onClick={() => { stepZoom(-1); }}
-        className="flex h-5 w-5 items-center justify-center rounded-[4px] text-ink-faint transition-colors hover:text-ink disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink"
-      >
-        <Icon name="dash" size={12} />
-      </button>
-      <button
-        type="button"
-        aria-label={t('preview.zoomFit')}
-        title={t('preview.zoomFit')}
-        data-document-zoom-reset
-        onClick={() => { onZoomChange(100); }}
-        className="min-w-[2.75rem] rounded-[4px] px-1 py-0.5 text-center font-mono text-[11px] text-ink-soft transition-colors hover:bg-paper hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink"
-      >
-        {zoomPercent}%
-      </button>
-      <button
-        type="button"
-        aria-label={t('media.zoomIn')}
-        title={t('media.zoomIn')}
-        data-document-zoom-in
-        disabled={zoomPercent >= DOC_ZOOM_MAX}
-        onClick={() => { stepZoom(1); }}
-        className="flex h-5 w-5 items-center justify-center rounded-[4px] text-ink-faint transition-colors hover:text-ink disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink"
-      >
-        <Icon name="plus" size={12} />
-      </button>
-    </span>
-  );
+export function DocumentTabView(props: DocumentTabViewProps) {
+  const { source } = props;
+  const format = source.kind === 'workspace' ? officePreviewFormat(source.path) : officePreviewFormat(source.name, source.mediaType);
+  if (format === undefined) return <ServerDocumentTabView {...props} />;
+  return <OfficeTabView key={JSON.stringify([props.sessionId, source])} {...props} format={format} />;
 }
 
-export function DocumentTabView({
+export function ServerDocumentTabView({
   source,
   sessionId,
   workspaceRoot,

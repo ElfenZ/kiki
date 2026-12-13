@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { access, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import type { FastifyReply } from 'fastify';
 
 import {
@@ -24,12 +25,20 @@ import type { WorkspaceInstanceLease } from '@kiki/agent-core-v2/workspace/works
 import type { TranscriptService } from '../services/transcript/transcriptService';
 import { readColdSessionAdditionalDirs } from './fs';
 import { openSessionMedia } from './sessionMedia';
+import { readConfirmedOfficeRuntime } from './runtime';
+import { RuntimeError } from '@kiki/agent-core-v2/runtime/runtimeRegistry';
+import { buildContentDisposition } from '../lib/contentDisposition';
 import { RuntimeWorkspaceView } from '@kiki/agent-core-v2/runtime/runtimeWorkspaceView';
 import { IHostProcessService } from '@kiki/agent-core-v2/os/interface/hostProcess';
 import {
   documentPreviewAssetParamsSchema,
   documentPreviewRequestSchema,
   documentPreviewResponseSchema,
+  officePreviewFormat,
+  officePreviewSourceRequestSchema,
+  runtimeBindingResponseSchema,
+  OFFICE_PREVIEW_MAX_BYTES,
+  OFFICE_PREVIEW_RUNTIME_HEADER,
   ErrorCode,
   type DocumentPreviewRequest,
   type DocumentPreviewResponse,
@@ -40,6 +49,7 @@ import { errEnvelope, okEnvelope } from '../envelope';
 import { isLoopbackPreviewClient } from '../lib/previewLocalClient';
 import { acquireSessionOperation } from '../lib/sessionOperationLease';
 import { authenticatedAuthorization } from '../middleware/auth';
+import { matchesLocalOwner } from '../services/auth/localOwner';
 import { defineRoute } from '../middleware/defineRoute';
 import { mountRoute, type RouteHost } from '../middleware/routeHost';
 import { peerAudience } from '../services/connections/audience';
@@ -69,7 +79,7 @@ interface OpenedPreviewFile {
 const MAX_OFFICE_PNG_BYTES = 8 * 1024 * 1024;
 const PNG_MAGIC = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-export function registerDocumentPreviewRoutes(app: RouteHost, core: Scope, allowExternalHostPaths = true, transcriptService?: TranscriptService): void {
+export function registerDocumentPreviewRoutes(app: RouteHost, core: Scope, allowExternalHostPaths = true, transcriptService?: TranscriptService, localOwnerToken?: string): void {
   let pluginHost: IPluginHostService | undefined;
   try {
     pluginHost = core.accessor.get(IPluginHostService);
@@ -147,6 +157,135 @@ export function registerDocumentPreviewRoutes(app: RouteHost, core: Scope, allow
     },
   );
   mountRoute(app, previewRoute);
+  mountRoute(app, defineRoute(
+    {
+      method: 'GET',
+      path: '/sessions/{session_id}/document-preview/runtime',
+      params: z.object({ session_id: z.string().min(1) }).strict(),
+      querystring: z.object({ agent_id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u) }).strict(),
+      success: { data: runtimeBindingResponseSchema },
+      errors: { [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.RUNTIME_UNAVAILABLE]: {} },
+      description: 'Confirm the Office source runtime before opening a workspace tab.',
+      tags: ['files'],
+      operationId: 'officePreviewRuntime',
+    },
+    (req, reply) => withReplyCloseSignal(reply, async (signal) => {
+      const binding = await readConfirmedOfficeRuntime(core, req.params.session_id, req.query.agent_id, signal);
+      if (binding === undefined) {
+        reply.code(404).send(errEnvelope(ErrorCode.SESSION_NOT_FOUND, 'session not found', req.id));
+      } else if (binding === null) {
+        reply.code(409).send(errEnvelope(ErrorCode.RUNTIME_UNAVAILABLE, 'The document runtime could not be determined', req.id));
+      } else {
+        reply.header('cache-control', 'private, no-store').send(okEnvelope({ workspace_id: binding.workspaceId, runtime_id: binding.runtimeId }, req.id));
+      }
+    }, req),
+  ));
+  mountRoute(app, defineRoute(
+    {
+      method: 'POST',
+      path: '/sessions/{session_id}/document-preview/source',
+      params: z.object({ session_id: z.string().min(1) }).strict(),
+      body: officePreviewSourceRequestSchema,
+      rawResponse: { 200: { type: 'string', format: 'binary' } },
+      errors: {
+        [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.FILE_NOT_FOUND]: {}, [ErrorCode.VALIDATION_FAILED]: {},
+        [ErrorCode.FS_PERMISSION_DENIED]: {}, [ErrorCode.FS_PATH_NOT_FOUND]: {},
+        [ErrorCode.FS_PATH_ESCAPES_SESSION]: {}, [ErrorCode.FILE_TOO_LARGE]: {}, [ErrorCode.RUNTIME_UNAVAILABLE]: {},
+      },
+      description: 'Stream Office bytes with document preview source admission.',
+      tags: ['files'],
+      operationId: 'officePreviewSource',
+    },
+    (req, reply) => withReplyCloseSignal(reply, async (signal) => {
+      let opened: OpenedPreviewFile | undefined;
+      let stream: Readable | undefined;
+      try {
+        const sessionId = req.params.session_id;
+        const { source } = req.body;
+        if (source.kind === 'workspace' && source.runtime_id === undefined) {
+          reply.code(409).send(errEnvelope(ErrorCode.RUNTIME_UNAVAILABLE, 'An Office workspace source requires a confirmed runtime', req.id));
+          return;
+        }
+        signal.throwIfAborted();
+        const authorization = authenticatedAuthorization(req);
+        const allowHostPath = allowExternalHostPaths && localOwnerToken !== undefined && authorization !== undefined &&
+          matchesLocalOwner(authorization.slice('Bearer '.length), localOwnerToken) &&
+          isLoopbackPreviewClient(req) && peerAudience(req) === undefined;
+        opened = await openPreviewFile(core, sessionId, { source }, allowHostPath, transcriptService, signal);
+        signal.throwIfAborted();
+        const file = opened.file;
+        if (file === undefined) {
+          const code = opened.sessionExists ? ErrorCode.FILE_NOT_FOUND : ErrorCode.SESSION_NOT_FOUND;
+          reply.code(404).send(errEnvelope(code, opened.sessionExists ? 'file not found' : 'session not found', req.id));
+          return;
+        }
+        if (officePreviewFormat(file.name, file.mediaType) === undefined) {
+          reply.code(400).send(errEnvelope(ErrorCode.VALIDATION_FAILED, 'The source is not a supported Office file', req.id));
+          return;
+        }
+        const tooLarge = req.body.intent === 'preview' && file.size > OFFICE_PREVIEW_MAX_BYTES;
+        const iterator = file.stream(tooLarge ? { start: 0, end: 0 } : undefined);
+        let first: IteratorResult<Uint8Array>;
+        try {
+          first = await iterator.next();
+          signal.throwIfAborted();
+          if (file.size > 0 && first.done === true) throw new Error2(ErrorCodes.OS_FS_NOT_FOUND, 'The source changed before it could be read');
+        } catch (error) {
+          await iterator.return?.();
+          throw error;
+        }
+        reply.header('cache-control', 'private, no-store');
+        if (source.kind === 'workspace' && source.runtime_id !== undefined) {
+          reply.header(OFFICE_PREVIEW_RUNTIME_HEADER, encodeURIComponent(source.runtime_id));
+        }
+        if (tooLarge) {
+          await iterator.return?.();
+          reply.code(413).send(errEnvelope(ErrorCode.FILE_TOO_LARGE, 'The file exceeds the Office preview byte limit', req.id));
+          return;
+        }
+        reply.type('application/octet-stream')
+          .header('x-content-type-options', 'nosniff')
+          .header('content-length', file.size)
+          .header('content-disposition', buildContentDisposition(file.name, 'application/octet-stream'));
+        const release = opened.dispose;
+        const bytes = (async function* () {
+          let total = 0;
+          for (let part = first; !part.done;) {
+            signal.throwIfAborted();
+            const chunk = part.value;
+            total += chunk.byteLength;
+            if (total > file.size) throw new Error('The source grew while being read');
+            if (total === file.size) {
+              part = await iterator.next();
+              if (!part.done) throw new Error('The source grew while being read');
+              yield chunk;
+            } else {
+              yield chunk;
+              part = await iterator.next();
+            }
+          }
+          if (total !== file.size) throw new Error('The source was truncated while being read');
+        })();
+        const download = Readable.from(bytes, { objectMode: false });
+        stream = download;
+        const onClose = () => download.destroy();
+        reply.raw.once('close', onClose);
+        download.once('close', () => {
+          reply.raw.off('close', onClose);
+          void (async () => {
+            try { await iterator.return?.(); }
+            finally { await release(); }
+          })().catch((error: unknown) => { req.log.warn({ err: error }, 'Office source stream cleanup failed'); });
+        });
+        return await reply.send(download);
+      } catch (error) {
+        stream?.destroy();
+        if (!signal.aborted && !reply.raw.destroyed) sendPreviewError(reply, req.id, opened?.file, error);
+      } finally {
+        if (stream === undefined) await opened?.dispose();
+      }
+    }, req),
+  ));
 
   const assetRoute = defineRoute(
     {
@@ -400,6 +539,10 @@ function sendPreviewError(reply: FastifyReply, requestId: string, file: Document
     reply.code(400).send(errEnvelope(ErrorCode.VALIDATION_FAILED, error.message, requestId));
     return;
   }
+  if (error instanceof RuntimeError) {
+    reply.code(409).send(errEnvelope(ErrorCode.RUNTIME_UNAVAILABLE, error.message, requestId));
+    return;
+  }
   if (error instanceof Error2) {
     const code = error.code === ErrorCodes.OS_FS_PERMISSION_DENIED ? ErrorCode.FS_PERMISSION_DENIED :
       error.code === ErrorCodes.OS_FS_NOT_FOUND ? ErrorCode.FS_PATH_NOT_FOUND :
@@ -423,18 +566,17 @@ async function openPreviewFile(
   request: DocumentPreviewRequest,
   allowHostPath: boolean,
   transcriptService?: TranscriptService,
+  signal?: AbortSignal,
 ): Promise<OpenedPreviewFile> {
   if (request.source.kind === 'session-media') {
-    const opened = await openSessionMedia(core, sessionId, request.source.file_id, transcriptService);
-    const dispose = () => {
-      void Promise.resolve(opened.operation?.dispose()).catch(() => {});
-    };
+    const opened = await openSessionMedia(core, sessionId, request.source.file_id, transcriptService, signal);
+    const dispose = () => opened.operation?.dispose();
     if (!opened.sessionExists) {
-      dispose();
+      await dispose();
       return { sessionExists: false, dispose: () => {} };
     }
     if (opened.file === undefined) {
-      dispose();
+      await dispose();
       return { sessionExists: true, dispose: () => {} };
     }
     const mediaType =
@@ -460,9 +602,13 @@ async function openPreviewFile(
   let additionalDirs: readonly string[] = [];
 
   const live = core.accessor.get(ISessionManager).get(sessionId);
-  if (live !== undefined) {
-    const context = live.accessor.get(ISessionContext);
-    const workspace = live.accessor.get(ISessionWorkspaceContext);
+  if (live !== undefined && signal !== undefined) {
+    operation = await acquireSessionOperation(core, sessionId, 'document-preview', signal);
+  }
+  const pinned = signal === undefined ? live : operation?.handle;
+  if (pinned !== undefined) {
+    const context = pinned.accessor.get(ISessionContext);
+    const workspace = pinned.accessor.get(ISessionWorkspaceContext);
     workspaceId = context.workspaceId;
     workDir = workspace.workDir;
     additionalDirs = workspace.additionalDirs;
@@ -514,7 +660,7 @@ async function openPreviewFile(
       if (lease === undefined) {
         workspaceLease?.dispose();
         workspaceLease = undefined;
-        operation = await acquireSessionOperation(core, sessionId, 'document-preview', undefined, { priority: 'background' });
+        operation = await acquireSessionOperation(core, sessionId, 'document-preview', signal, { priority: 'background' });
         if (operation.handle === undefined) {
           await operation.dispose();
           return { sessionExists: false, dispose: () => {} };
@@ -537,17 +683,20 @@ async function openPreviewFile(
   }
   const activeLease = lease;
   try {
+    signal?.throwIfAborted();
     const runtime = activeLease.runtime;
     const fs = runtime.fs;
-    if (fs === undefined) throw new Error(`runtime ${runtimeId} has no filesystem capability`);
+    if (fs === undefined || (signal !== undefined && fs.readByteStream === undefined)) {
+      throw new RuntimeError('runtime.unavailable', `runtime ${runtimeId} has no document stream capability`);
+    }
     const path = request.source.path;
     const absolute = runtime.path.isAbsolute(path);
     const externalHostPath = allowHostPath && runtimeId === 'local' && absolute && runtime.workspace.supportsExternalPaths === true;
     const view = externalHostPath ? undefined : new RuntimeWorkspaceView(runtime, { workDir, additionalDirs });
     const candidate = absolute ? runtime.path.resolve(path) : runtime.path.resolve(view!.workDir, path);
-    const resolved = await fs.realpath(candidate);
+    const resolved = await fs.realpath(candidate, signal);
     view?.assertAllowed(resolved, path);
-    const stat = await fs.stat(resolved);
+    const stat = await fs.stat(resolved, signal);
     if (!stat.isFile) throw new Error2(ErrorCodes.OS_FS_NOT_FOUND, `not a regular file: ${path}`);
     const name = runtime.path.basename(resolved);
     const mediaType = mimeOf(name);
@@ -556,10 +705,16 @@ async function openPreviewFile(
       file: {
         sourceKind: 'workspace', name, mediaType, size: stat.size,
         stream: async function* (range) {
+          if (signal !== undefined && fs.readByteStream !== undefined) {
+            yield* fs.readByteStream(resolved, { expected: stat, start: range?.start ?? 0, end: range?.end ?? stat.size - 1, signal });
+            return;
+          }
           let offset = range?.start ?? 0;
           let remaining = range === undefined ? stat.size : range.end - range.start + 1;
           while (remaining > 0) {
-            const chunk = await fs.readBytes(resolved, Math.min(64 * 1024, remaining), offset);
+            signal?.throwIfAborted();
+            const chunk = await fs.readBytes(resolved, Math.min(256 * 1024, remaining), offset);
+            signal?.throwIfAborted();
             if (chunk.byteLength === 0) break;
             yield chunk;
             offset += chunk.byteLength;

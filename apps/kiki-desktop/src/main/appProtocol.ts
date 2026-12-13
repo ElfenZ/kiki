@@ -207,6 +207,7 @@ export function createKikiAppProtocolHandler(
 
     const ext = extname(resolved.filePath).toLowerCase();
     const isHtml = ext === '.html' || ext === '.htm';
+    const isOfficeSandbox = /^\/assets\/office-preview-(?:docx|pptx|xlsx)-[A-Za-z0-9_-]{8}\.html$/u.test(new URL(request.url).pathname);
     const rangeHeader = request.headers.get('range');
 
     if (rangeHeader !== null) {
@@ -231,7 +232,7 @@ export function createKikiAppProtocolHandler(
       headers.set('Accept-Ranges', 'bytes');
       headers.set('Content-Range', `bytes ${range.start}-${range.end}/${resolved.size}`);
       headers.set('Content-Length', String(range.end - range.start + 1));
-      if (isHtml) {
+      if (isHtml && !isOfficeSandbox) {
         headers.set('Content-Security-Policy', KIKI_APP_CSP);
       }
       const body =
@@ -260,7 +261,7 @@ export function createKikiAppProtocolHandler(
       headers.set('Content-Type', mimeOverride);
     }
     headers.set('Accept-Ranges', 'bytes');
-    if (isHtml) {
+    if (isHtml && !isOfficeSandbox) {
       headers.set('Content-Security-Policy', KIKI_APP_CSP);
     }
     return new Response(request.method === 'HEAD' ? null : upstream.body, {

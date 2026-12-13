@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 
 import * as vscode from "vscode";
 
@@ -79,10 +79,14 @@ export class KikiWebviewProvider implements vscode.WebviewViewProvider, vscode.D
   private async loadHtml(webview: vscode.Webview): Promise<void> {
     const source = await readFile(vscode.Uri.joinPath(this.guiRoot, "index.html").fsPath, "utf8");
     await this.bridge.releaseOwner(webview, false);
-    webview.html = this.renderHtml(source, webview);
+    const assets = vscode.Uri.joinPath(this.guiRoot, "assets");
+    const officeFrames = (await readdir(assets.fsPath))
+      .filter((name) => /^office-preview-(docx|pptx|xlsx)-[A-Za-z0-9_-]{8}\.html$/u.test(name))
+      .map((name) => webview.asWebviewUri(vscode.Uri.joinPath(assets, name)).toString());
+    webview.html = this.renderHtml(source, webview, officeFrames);
   }
 
-  private renderHtml(source: string, webview: vscode.Webview): string {
+  private renderHtml(source: string, webview: vscode.Webview, officeFrames: readonly string[]): string {
     const nonce = crypto.randomUUID().replaceAll("-", "");
     const csp = [
       "default-src 'none'",
@@ -92,6 +96,7 @@ export class KikiWebviewProvider implements vscode.WebviewViewProvider, vscode.D
       `media-src ${webview.cspSource} data: blob: ${this.connection.restOrigin}`,
       `connect-src ${webview.cspSource} ${this.connection.restOrigin} ${this.connection.socketOrigin}`,
       `worker-src ${webview.cspSource} blob:`,
+      `frame-src ${officeFrames.length === 0 ? "'none'" : officeFrames.join(" ")}`,
       `script-src ${webview.cspSource} 'nonce-${nonce}'`,
     ].join("; ");
     const head = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;

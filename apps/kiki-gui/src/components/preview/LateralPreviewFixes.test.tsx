@@ -20,7 +20,7 @@ import { MarkdownFileImage } from '../markdown/MarkdownFileImage';
 import { MediaPartList } from '../mediaParts';
 import { MediaPreviewContext, type MediaPreviewApi } from '../mediaPreviewContext';
 import { PreviewAttachmentView } from './AttachmentTabView';
-import { DocumentTabView } from './DocumentTabView';
+import { ServerDocumentTabView } from './DocumentTabView';
 import { ImageTabView } from './ImageTabView';
 import { AudioTabView, VideoTabView } from './MediaTabView';
 import { PreviewHeaderSlotProvider } from './PreviewHeaderSlot';
@@ -333,7 +333,7 @@ describe('P1-4 & P1-5: MediaTabView parity, fileWriteEpoch, and background pause
   });
 });
 
-describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF clamping', () => {
+describe('Legacy server document tab zoom controls, fileWriteEpoch, and Office EOF clamping', () => {
   it('loads only nearby pages, cancels departed work, and retries a failed page independently', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300);
@@ -357,7 +357,7 @@ describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF cl
     });
     const client = { documentPreview, readDocumentPreviewAsset: async () => ({ bytes: Uint8Array.of(1), mime: 'image/png' }) } as never;
     const { container } = mount(<I18nProvider><HostProvider host={browserHost}>
-      <DocumentTabView source={{ kind: 'workspace', path: '/work/deck.pptx' }} sessionId="s1" client={client} />
+      <ServerDocumentTabView source={{ kind: 'workspace', path: '/work/deck.pptx' }} sessionId="s1" client={client} />
     </HostProvider></I18nProvider>);
     await flush();
     expect(container.querySelectorAll('[data-office-page]')).toHaveLength(12);
@@ -411,7 +411,7 @@ describe('P1-6: DocumentTabView zoom controls, fileWriteEpoch, and Office EOF cl
     const renderDoc = (fileWriteEpoch = 0) => (
       <I18nProvider>
         <HostProvider host={browserHost}>
-          <DocumentTabView
+          <ServerDocumentTabView
             source={{ kind: 'workspace', path: '/work/memo.docx' }}
             sessionId="s1"
             client={client}

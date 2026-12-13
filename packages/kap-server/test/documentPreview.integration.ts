@@ -1,17 +1,19 @@
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import {
   IFileService,
   ISessionMediaStore,
+  closeSessionById,
   getLiveSessionById,
   type Scope,
 } from '@kiki/agent-core-v2';
 import { describe, expect, it } from 'vitest';
 
 import { startServer, type RunningServer } from '../src/start';
-import { ErrorCode } from '@kiki/protocol';
+import { ensureMainAgent } from '../src/transport/mainAgent';
+import { ErrorCode, OFFICE_PREVIEW_MAX_BYTES, OFFICE_PREVIEW_RUNTIME_HEADER, type OfficePreviewSourceRequest } from '@kiki/protocol';
 import { authedFetch } from './helpers/auth';
 import { TEST_HOST_IDENTITY } from './helpers/hostIdentity';
 
@@ -129,6 +131,86 @@ function onePagePdf(): Buffer {
 }
 
 describe('real document preview REST proof', () => {
+  it('streams the exact workspace or session copy and keeps original download independent of the preview budget', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'kiki-office-source-'));
+    const work = join(fixture, 'workspace');
+    const bytes = Buffer.from('Office source identity');
+    let server: RunningServer | undefined;
+    try {
+      await mkdir(work);
+      await writeFile(join(work, 'work.docx'), bytes);
+      await writeFile(join(fixture, 'outside.docx'), bytes);
+      await writeFile(join(work, 'large.pptx'), bytes);
+      await truncate(join(work, 'large.pptx'), OFFICE_PREVIEW_MAX_BYTES + 1);
+      server = await startServer({ hostIdentity: TEST_HOST_IDENTITY, host: '127.0.0.1', port: 0,
+        homeDir: join(fixture, 'home'), env: { ...process.env, KIKI_SEARCH_DISABLED: '1' }, logLevel: 'silent' });
+      const app = appOf(server);
+      const sessionId = await createSessionForProof(app, work);
+      const other = await createSessionForProof(app, work);
+      const base = `http://127.0.0.1:${server.port}`;
+      const path = (id: string) => `/api/sessions/${id}/document-preview/source`;
+      const request = (source: OfficePreviewSourceRequest['source'], intent: OfficePreviewSourceRequest['intent'] = 'preview') => ({
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, intent }),
+      });
+      const open = (source: OfficePreviewSourceRequest['source'], intent?: OfficePreviewSourceRequest['intent'], id = sessionId) =>
+        authedFetch(server!, base, path(id), request(source, intent));
+      const workspace = { kind: 'workspace', path: 'work.docx', runtime_id: 'local' } as const;
+      const runtimePath = (id: string) => `/api/sessions/${id}/document-preview/runtime?agent_id=main`;
+      expect((await authedFetch(server, base, runtimePath(other))).status).toBe(409);
+      await closeSessionById(server.core.accessor, other);
+      expect(getLiveSessionById(server.core.accessor, other)).toBeUndefined();
+      expect((await authedFetch(server, base, runtimePath(other))).status).toBe(409);
+      expect((await open({ ...workspace, runtime_id: undefined })).status).toBe(409);
+      await ensureMainAgent(getLiveSessionById(server.core.accessor, sessionId)!);
+      expect(await (await authedFetch(server, base, runtimePath(sessionId))).json())
+        .toMatchObject({ code: 0, data: { runtime_id: 'local' } });
+      expect((await fetch(base + path(sessionId), request(workspace))).status).toBe(401);
+      const original = await open(workspace);
+      expect(original.status).toBe(200);
+      expect(original.headers.get(OFFICE_PREVIEW_RUNTIME_HEADER)).toBe('local');
+      expect(original.headers.get('cache-control')).toBe('private, no-store');
+      expect(Buffer.from(await original.arrayBuffer())).toEqual(bytes);
+      expect(await (await open({ ...workspace, path: '../outside.docx' })).json())
+        .toMatchObject({ code: ErrorCode.FS_PATH_ESCAPES_SESSION });
+      const nonLoopback = await app.inject({ ...request({ kind: 'workspace', path: join(fixture, 'outside.docx') }),
+        body: undefined, payload: { source: { ...workspace, path: join(fixture, 'outside.docx') }, intent: 'preview' },
+        url: path(sessionId), remoteAddress: '192.0.2.10' });
+      expect(nonLoopback.json()).toMatchObject({ code: ErrorCode.FS_PATH_ESCAPES_SESSION });
+      const noRuntime = await open({ ...workspace, runtime_id: 'ssh:unavailable' });
+      expect(noRuntime.ok).toBe(false);
+      await noRuntime.body?.cancel();
+      const large = { ...workspace, path: 'large.pptx' } as const;
+      const overBudget = await open(large);
+      expect(overBudget.status).toBe(413);
+      expect(overBudget.headers.get(OFFICE_PREVIEW_RUNTIME_HEADER)).toBe('local');
+      expect(await overBudget.json()).toMatchObject({ code: ErrorCode.FILE_TOO_LARGE });
+      const download = await open({ ...large, runtime_id: 'local' }, 'download');
+      expect(download.status).toBe(200);
+      let transferred = 0;
+      for await (const chunk of download.body!) {
+        expect(transferred === 0 ? Buffer.from(chunk).subarray(0, bytes.length).equals(bytes) : chunk.every((byte) => byte === 0)).toBe(true);
+        transferred += chunk.byteLength;
+      }
+      expect(transferred).toBe(OFFICE_PREVIEW_MAX_BYTES + 1);
+
+      const session = getLiveSessionById(server.core.accessor, sessionId)!;
+      const form = multipart({ name: 'sent-office', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes });
+      const uploaded = await json<FileMeta>(await app.inject({ method: 'POST', url: '/api/files', payload: form.body,
+        headers: { 'content-type': form.contentType } }));
+      const file = uploaded.data!;
+      const stored = await server.core.accessor.get(IFileService).get(file.id);
+      await session.accessor.get(ISessionMediaStore).materialize({ fileId: file.id, name: file.name, mimeType: file.media_type, size: file.size, stream: () => stored.stream() });
+      const attachment = { kind: 'session-media', file_id: file.id, name: file.name } as const;
+      const sent = await open(attachment);
+      expect(sent.status).toBe(200);
+      expect(Buffer.from(await sent.arrayBuffer())).toEqual(bytes);
+      expect(await (await open(attachment, 'download', other)).json()).toMatchObject({ code: ErrorCode.FILE_NOT_FOUND });
+    } finally {
+      await server?.close();
+      await rm(fixture, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+    }
+  }, 60_000);
+
   it('renders an explicit local Downloads PDF through authenticated HTTP without granting relative or remote escapes', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'kiki-document-preview-local-'));
     const workDir = join(fixture, 'workspace');
