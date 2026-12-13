@@ -24,7 +24,7 @@ export interface RendererInput {
 }
 
 export function serveOfficeSandbox(format: OfficeFormat, render: (input: RendererInput) => Promise<OfficeRenderer>): void {
-  const root = document.querySelector('#office-root')!;
+  const root = document.querySelector<HTMLElement>('#office-root')!;
   // The libraries render links, but the preview deliberately has no navigation surface.
   const removeLinkAction = (event: Event) => {
     if (event.target instanceof Element && event.target.closest('a, area, [role="link"]') !== null) {
