@@ -88,7 +88,7 @@ describe('NeedsYouTray card placement', () => {
     expect(current()).toBe('a3');
   });
 
-  async function renderApprovalWithFooter() {
+  async function renderApprovalWithFooter(onResolveApproval = vi.fn(async () => {})) {
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -101,7 +101,7 @@ describe('NeedsYouTray card placement', () => {
               placement="card"
               items={[approval('a1', 'pnpm test')]}
               agentNames={new Map()}
-              onResolveApproval={async () => {}}
+              onResolveApproval={onResolveApproval}
               onAnswerQuestion={async () => {}}
               onDismissQuestion={async () => {}}
               footer={<button type="button" data-needs-you-back>Back to input</button>}
@@ -118,18 +118,87 @@ describe('NeedsYouTray card placement', () => {
     const container = await renderApprovalWithFooter();
     const backRow = container.querySelector('[data-needs-you-back-row]')!;
     const scroller = container.querySelector('[data-tray-current]')!;
-    expect(backRow.querySelector('[data-approval-decisions]')).not.toBeNull();
+    const decisions = backRow.querySelector('[data-approval-decisions]')!;
+    const [reject, approve] = Array.from(decisions.children);
+    expect(decisions.children).toHaveLength(2);
+    expect(reject?.children).toHaveLength(2);
+    expect(reject?.firstElementChild?.textContent?.trim()).toBe('Reject n');
+    expect(reject?.lastElementChild?.hasAttribute('data-approval-reject-menu')).toBe(true);
+    expect(approve?.children).toHaveLength(2);
+    expect(approve?.firstElementChild?.hasAttribute('data-approval-approve')).toBe(true);
+    expect(approve?.lastElementChild?.hasAttribute('data-approval-allow-menu')).toBe(true);
+    expect(decisions.querySelector('input[type="checkbox"]')).toBeNull();
     expect(scroller.querySelector('[data-approval-decision-bar]')).toBeNull();
   });
 
-  it('opens the rejection note above the back row with an enabled submit button', async () => {
-    const container = await renderApprovalWithFooter();
-    const toggle = container.querySelector<HTMLButtonElement>('[data-approval-decisions] [data-approval-reject-note]')!;
-    await act(async () => { toggle.click(); });
+  it('approves once from the main segment without opening the menu', async () => {
+    const onResolve = vi.fn(async () => {});
+    const container = await renderApprovalWithFooter(onResolve);
+    const approve = container.querySelector<HTMLButtonElement>('[data-approval-decisions] [data-approval-approve]')!;
+    await act(async () => { approve.click(); });
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('a1', 'approved', undefined, undefined, undefined);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+  });
 
+  it('opens the Always allow menu without submitting and approves for the session from its item', async () => {
+    const onResolve = vi.fn(async () => {});
+    const container = await renderApprovalWithFooter(onResolve);
+    const trigger = container.querySelector<HTMLButtonElement>('[data-approval-allow-menu][aria-label="Always allow"]')!;
+    const press = (target: Element, key: string) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    const item = () => document.body.querySelector<HTMLButtonElement>('[role="menu"] [data-approval-allow-session]');
+
+    await act(async () => { trigger.click(); });
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(item()?.textContent).toBe('Always allow Bash in this session');
+    expect(document.activeElement).toBe(item());
+    await press(item()!, 'Escape');
+    expect(item()).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(onResolve).not.toHaveBeenCalled();
+
+    await press(trigger, 'ArrowDown');
+    await act(async () => { item()!.click(); });
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('a1', 'approved', 'session', undefined, undefined);
+    expect(item()).toBeNull();
+  });
+
+  it('rejects directly from the main segment without opening the menu', async () => {
+    const onResolve = vi.fn(async () => {});
+    const container = await renderApprovalWithFooter(onResolve);
+    const reject = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-approval-decisions] button'))
+      .find((button) => button.textContent?.trim() === 'Reject n')!;
+    await act(async () => { reject.click(); });
+    expect(onResolve).toHaveBeenCalledExactlyOnceWith('a1', 'rejected', undefined, undefined, undefined);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('opens the rejection note from the split-button menu and returns focus on Escape', async () => {
+    const container = await renderApprovalWithFooter();
+    const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="More ways to reject"]')!;
+    const press = (target: Element, key: string) => act(async () => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    const item = () => document.body.querySelector<HTMLButtonElement>('[role="menu"] [data-approval-reject-note]');
+
+    await act(async () => { toggle.click(); });
+    expect(item()?.textContent).toBe('Reject with a note');
+    expect(document.activeElement).toBe(item());
+    await press(item()!, 'Escape');
+    expect(item()).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+
+    await press(toggle, 'ArrowDown');
+    await act(async () => { item()!.click(); });
     const host = container.querySelector('[data-approval-note-host]')!;
-    expect(host.querySelector('[data-approval-note]')).not.toBeNull();
+    const note = host.querySelector('[data-approval-note]')!;
+    expect(item()).toBeNull();
+    expect(document.activeElement).toBe(note);
     expect(host.querySelector<HTMLButtonElement>('[data-approval-reject-send]')?.disabled).toBe(false);
+    await press(note, 'Escape');
+    expect(host.querySelector('[data-approval-note]')).toBeNull();
+    expect(document.activeElement).toBe(toggle);
   });
 });
 
