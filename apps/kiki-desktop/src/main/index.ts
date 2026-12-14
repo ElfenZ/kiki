@@ -805,6 +805,24 @@ if (!singleInstanceLock) {
     revealInFileManager: (validatedPath) => {
       shell.showItemInFolder(validatedPath);
     },
+    confirmExecutableLaunch: async (validatedPath) => {
+      const parent = activeBrowserWindow;
+      if (parent === null || parent.isDestroyed()) return false;
+      const zh = activeLocaleCached === 'zh';
+      const { response } = await dialog.showMessageBox(parent, {
+        type: 'warning',
+        title: APP_NAME,
+        message: zh ? '运行此文件？' : 'Run this file?',
+        detail: zh
+          ? `${validatedPath}\n\n运行此文件会在 Kiki 之外执行代码。它可以使用你的权限读取或修改数据。仅运行来源可信的文件。`
+          : `${validatedPath}\n\nThis file will run code outside Kiki. It can read or change data with your permissions. Run it only if you trust its source.`,
+        buttons: zh ? ['取消', '运行'] : ['Cancel', 'Run'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1 && !parent.isDestroyed();
+    },
     openWithDefaultApp: async (validatedPath) => {
       const errorMessage = await shell.openPath(validatedPath);
       if (errorMessage !== '') throw new Error(errorMessage);
