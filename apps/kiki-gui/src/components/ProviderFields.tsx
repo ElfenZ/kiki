@@ -13,7 +13,9 @@
  * `modelPatchBody`), so the GUI owns no second copy of the wire contract.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Menu } from '@base-ui/react/menu';
+import { formatTokens } from '@kiki/session-core/util';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type {
@@ -32,11 +34,10 @@ import type {
 } from '@kiki/protocol';
 import type { OAuthMethodStatus } from '@kiki/klient';
 
-import { errorText, issueText } from '@kiki/session-core/i18n';
+import { errorText, issueText, type ValidationIssue } from '@kiki/session-core/i18n';
 import { AccountConnectionPanel } from './AccountConnectionPanel';
 import { accountState } from './accountSignInState';
 import {
-  DECISION_PROTOCOLS,
   humanizeMs,
   isProviderDraftDirty,
   KNOWN_CAPABILITIES,
@@ -53,6 +54,7 @@ import {
   providerPatchBody,
   validateNewProviderDraft,
   validateProviderDraft,
+  validateImagePolicyDraft,
   type DecisionConnectionPreset,
   type ImagePolicyDraft,
   type MsUnit,
@@ -65,7 +67,7 @@ import { DisclosureChevron, Icon } from './icons';
 import { useConnection } from '../state/connection';
 import { ChipSelect } from './ChipSelect';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ProviderDialogActions, useProviderDialog } from './ProviderDialog';
+import { ProviderDialogActions, ProviderTabs, useProviderDialog, useProviderWriteLock, type ProviderTab } from './ProviderDialog';
 import { FeedbackLine, Hint, Toggle, type Feedback } from './controls';
 import { useDirtyReporter } from './dirtyGuard';
 import { RequestIdentityLayerEditor } from './RequestIdentityLayerEditor';
@@ -85,8 +87,10 @@ import {
 } from './providerPresets';
 import { SearchableSelect } from './SearchableSelect';
 import { ProviderModelPanes, type SelectedProviderModel } from './ProviderModelPanes';
+import { formatThinkingEffortWord } from '../lib/thinkingEffort';
+import { POPOVER_SURFACE_CLASS } from './popoverSurfaceClass';
 import { ModelSpecComparison } from './ModelSpecComparison';
-import { providerModelMessages } from './providerModelMessages';
+import { providerCapabilityLabel, providerModelMessages } from './providerModelMessages';
 import { applyModelSpec, emptyModelSpecField, matchModelSpec, resetAutomaticModelSpec, SPEC_FIELDS, type FieldOrigins, type SpecField } from './providerModelSpecs';
 import { FieldIssue, FORM_LABEL, FORM_SELECT_TRIGGER, SettingsSelect } from './settings/SettingsPrimitives';
 import { SecretField, type SecretDraft } from './settings/SecretField';
@@ -573,9 +577,35 @@ export function CapabilityMarks({ capabilities }: { capabilities: readonly strin
 
 // ---- model detail ----
 
+function CapacityInput({ label, value, onChange, focusTarget, className }: {
+  label: string;
+  value: number | undefined;
+  onChange: (value: number | undefined) => void;
+  focusTarget?: string;
+  className?: string;
+}) {
+  const { locale } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const count = value === 0 ? undefined : value;
+  return (
+    <label className={`min-w-0 space-y-1 ${className ?? ''}`}>
+      <span className={FORM_LABEL}>{label}</span>
+      <input className={`${INPUT} min-w-0 tabular-nums`} inputMode="numeric" value={count === undefined ? ''
+        : editing ? String(count) : count.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')}
+        data-provider-focus={focusTarget} onFocus={() => setEditing(true)} onBlur={() => setEditing(false)}
+        onChange={(event) => {
+          const text = event.target.value.replaceAll(/[\s,]/g, '');
+          if (text === '') onChange(undefined);
+          else if (/^\d+$/.test(text) && Number.isSafeInteger(Number(text))) onChange(Number(text) || undefined);
+        }} />
+      {count !== undefined && count >= 1_000 ? <span aria-hidden className="block text-xs tabular-nums text-ink-soft">≈ {formatTokens(count).toUpperCase()}</span> : null}
+    </label>
+  );
+}
+
 function ModelDraftDetail({
   model, index, isDefault, selectedChoice, protocol, specs, origins, usedIds,
-  onProtocolChange, onChange, onChangeId, onApply, onRemove, onSetDefault,
+  onProtocolChange, onChange, onChangeId, onApply, onRemove, onSetDefault, modelToggle, onAdvanced,
 }: {
   model: ProviderModelDraft;
   index: number;
@@ -591,11 +621,14 @@ function ModelDraftDetail({
   onApply: (spec: ModelSpec, fields?: ReadonlySet<SpecField>) => void;
   onRemove: () => void;
   onSetDefault: () => void;
+  modelToggle?: React.ReactNode;
+  onAdvanced?: () => void;
 }) {
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
   const customProfiles = useCustomIdentityChoices();
   const fieldId = useId();
+  const detailRef = useRef<HTMLDivElement>(null);
   const [editedId, setEditedId] = useState(model.remoteId);
   useEffect(() => { setEditedId(model.remoteId); }, [model.remoteId]);
   const n = index + 1;
@@ -611,83 +644,100 @@ function ModelDraftDetail({
   const commitId = () => { if (canChangeId && !needsSavedChoice) onChangeId(editedId.trim()); };
 
   return (
-    <div className="space-y-3" data-provider-model-detail>
-      {model.id && model.id !== model.remoteId ? <p className="break-all font-mono text-xs text-ink-soft">{model.id}</p> : null}
-      <div className="space-y-1">
-        <label htmlFor={`${fieldId}-remote`} className={FORM_LABEL}>{copy.manual}</label>
-        <div className="flex items-start gap-2">
-          <input id={`${fieldId}-remote`} className={`${INPUT} min-w-0`} value={editedId} spellCheck={false} autoComplete="off"
-            aria-invalid={conflict || undefined} aria-describedby={conflict ? `${fieldId}-duplicate` : showSavedChoice ? `${fieldId}-retarget` : undefined}
-            onChange={(event) => setEditedId(event.target.value)}
-            onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); commitId(); } }} />
-          {editedId !== model.remoteId && !showSavedChoice ? <button type="button" className={`${SECONDARY_BUTTON} shrink-0`} disabled={!canChangeId} onClick={commitId}>{copy.saveId}</button> : null}
+    <div ref={detailRef} className="@container/model-detail space-y-3" data-provider-model-detail>
+      <header className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 basis-40">
+          <h3 tabIndex={-1} data-provider-model-heading data-provider-focus="modelHeading" className="break-words text-sm font-semibold">{model.displayName || model.remoteId}</h3>
+          <p className="break-all font-mono text-xs text-ink-soft">{model.id || model.remoteId}</p>
         </div>
-        {conflict ? <p className="text-xs text-danger" id={`${fieldId}-duplicate`}>{copy.duplicate}</p> : null}
-        {showSavedChoice ? (
-          <div className="space-y-1.5 rounded-md border border-hairline p-2">
-            <p className="text-xs text-ink-soft" id={`${fieldId}-retarget`}>{copy.changeIdWarning}</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'keep')}>{copy.keepSaved}</button>
-              <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'replace')}>{copy.replaceSaved}</button>
-            </div>
-          </div>
-        ) : null}
-      </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button type="button" data-provider-default-model aria-pressed={isDefault} aria-label={copy.setDefault}
+            className={`${SECONDARY_BUTTON} inline-flex items-center gap-1.5`} disabled={!model.remoteId} onClick={onSetDefault}>
+            <Icon name={isDefault ? 'starFilled' : 'star'} size={14} className={isDefault ? 'text-accent-ink' : undefined} />
+            {isDefault ? copy.defaultModel : copy.setDefault}
+          </button>
+          {modelToggle}
+          <Menu.Root modal={false}>
+            <Menu.Trigger className={SECONDARY_BUTTON} aria-label={t('transcript.moreActions')}><Icon name="more" size={16} /></Menu.Trigger>
+            <Menu.Portal container={detailRef}>
+              <Menu.Positioner align="end" sideOffset={4} className="z-20">
+                <Menu.Popup className={`${POPOVER_SURFACE_CLASS} min-w-36 p-1`}>
+                  {onAdvanced === undefined ? null : <Menu.Item className="cursor-pointer rounded px-3 py-2 text-xs data-[highlighted]:bg-selected"
+                    onClick={onAdvanced}>{t('st.connections.advancedModels')}</Menu.Item>}
+                  <Menu.Item className="cursor-pointer rounded px-3 py-2 text-xs text-danger data-[highlighted]:bg-selected" onClick={onRemove}>{copy.remove}</Menu.Item>
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        </div>
+      </header>
       <ModelSpecComparison key={model.remoteId} copy={copy} locale={locale} model={model} origins={origins} specs={specs} onApply={onApply} />
-      <label className="block space-y-1">
-        <span className={FORM_LABEL}>{copy.displayName}</span>
-        <input className={INPUT} value={model.displayName} onChange={(event) => onChange({ displayName: event.target.value })} />
-      </label>
       <fieldset className="min-w-0 space-y-2">
-        <legend className={FORM_LABEL}>{copy.limits}</legend>
+        <legend className="text-[13px] font-medium">{copy.basic}</legend>
         <div className="space-y-1">
-          <p className={FORM_LABEL}>{copy.context}</p>
-          <ContextStepper value={model.maxContextSize} ariaLabel={copy.context} onChange={(maxContextSize) => onChange({ maxContextSize })} />
+          <label htmlFor={`${fieldId}-remote`} className={FORM_LABEL}>{copy.manual}</label>
+          <div className="flex items-start gap-2">
+            <input id={`${fieldId}-remote`} data-provider-focus="modelId" className={`${INPUT} min-w-0`} value={editedId} spellCheck={false} autoComplete="off"
+              aria-invalid={conflict || undefined} aria-describedby={conflict ? `${fieldId}-duplicate` : showSavedChoice ? `${fieldId}-retarget` : undefined}
+              onChange={(event) => setEditedId(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); commitId(); } }} />
+            {editedId !== model.remoteId && !showSavedChoice ? <button type="button" className={`${SECONDARY_BUTTON} shrink-0`} disabled={!canChangeId} onClick={commitId}>{copy.saveId}</button> : null}
+          </div>
+          {conflict ? <p className="text-xs text-danger" id={`${fieldId}-duplicate`}>{copy.duplicate}</p> : null}
+          {showSavedChoice ? (
+            <div className="space-y-1.5 rounded-md border border-hairline p-2">
+              <p className="text-xs text-ink-soft" id={`${fieldId}-retarget`}>{copy.changeIdWarning}</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'keep')}>{copy.keepSaved}</button>
+                <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'replace')}>{copy.replaceSaved}</button>
+              </div>
+            </div>
+          ) : null}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          {([['maxInputSize', copy.input], ['maxOutputSize', copy.output]] as const).map(([field, label]) => (
-            <label key={field} className="min-w-0 space-y-1">
-              <span className={FORM_LABEL}>{label}</span>
-              <input className={INPUT} type="number" min={1} step={1} value={model[field] ?? ''}
-                onChange={(event) => {
-                  const value = event.target.valueAsNumber;
-                  if (event.target.value === '') onChange({ [field]: undefined });
-                  else if (Number.isSafeInteger(value) && value > 0) onChange({ [field]: value });
-                }} />
-            </label>
-          ))}
+        <label className="block space-y-1">
+          <span className={FORM_LABEL}>{copy.displayName}</span>
+          <input className={INPUT} value={model.displayName} onChange={(event) => onChange({ displayName: event.target.value })} />
+        </label>
+      </fieldset>
+      <fieldset className="min-w-0 space-y-2">
+        <legend className="text-[13px] font-medium">{copy.limits}</legend>
+        <div className="grid grid-cols-2 gap-2 @min-[30rem]/model-detail:grid-cols-3">
+          <CapacityInput className="col-span-2 @min-[30rem]/model-detail:col-span-1" label={copy.context} value={model.maxContextSize} focusTarget="modelContext"
+            onChange={(maxContextSize) => onChange({ maxContextSize: maxContextSize ?? 0 })} />
+          <CapacityInput label={copy.input} value={model.maxInputSize} focusTarget="modelInput" onChange={(maxInputSize) => onChange({ maxInputSize })} />
+          <CapacityInput label={copy.output} value={model.maxOutputSize} onChange={(maxOutputSize) => onChange({ maxOutputSize })} />
         </div>
       </fieldset>
       <div className="space-y-1" data-draft-model-capabilities={model.id}>
         <p className={FORM_LABEL}>{t('st.chips.capabilities')}</p>
-        <ChipSelect values={model.capabilities} knownOptions={KNOWN_CAPABILITIES} onChange={(capabilities) => onChange({ capabilities })}
+        <ChipSelect values={model.capabilities} knownOptions={KNOWN_CAPABILITIES} labelOf={(value) => providerCapabilityLabel(value, locale)} onChange={(capabilities) => onChange({ capabilities })}
           ariaLabel={t('st.providers.modelCapsAria', { n })} addPlaceholder={t('st.chips.addPlaceholder')}
           removeLabel={(value) => t('st.chips.removeAria', { value })} />
       </div>
       <div className="space-y-1">
         <p className={FORM_LABEL}>{t('st.chips.efforts')}</p>
-        <ChipSelect values={model.supportEfforts} knownOptions={KNOWN_EFFORTS} onChange={(supportEfforts) => onChange({ supportEfforts })}
+        <ChipSelect values={model.supportEfforts} knownOptions={KNOWN_EFFORTS} labelOf={(value) => formatThinkingEffortWord(value, t)} onChange={(supportEfforts) => onChange({ supportEfforts })}
           ariaLabel={t('st.providers.modelEffortsAria', { n })} addPlaceholder={t('st.chips.addPlaceholder')}
           removeLabel={(value) => t('st.chips.removeAria', { value })} />
       </div>
-      <AdvancedDisclosure id={`${fieldId}-advanced`} summary={t('st.models.draftAdvancedSummary')}>
-        <ModelProtocolField model={rowLabel || String(n)} value={protocol} resolved={resolved}
-          source={resolved === undefined ? undefined : selectedChoice?.protocolSource}
-          endpointSource={selectedChoice?.endpointSource} authSource={selectedChoice?.authSource}
-          endpointEnv={selectedChoice?.endpointEnv} authEnv={selectedChoice?.authEnv} onChange={onProtocolChange} />
-        <ImagePolicyEditor value={model} inheritLabel={t('st.images.inheritProvider')}
-          onChange={({ imageAcceptedTypes, imageConvertUnsupported }) => onChange({ imageAcceptedTypes, imageConvertUnsupported })} />
-        <RequestIdentityLayerEditor value={model} label={t('st.models.requestIdentity')}
-          onChange={({ requestIdentityChoice, requestIdentityOverridesJson }) => onChange({ requestIdentityChoice, requestIdentityOverridesJson })}
-          inheritLabel={t('st.requestIdentity.inheritProvider')} customProfiles={customProfiles} />
-      </AdvancedDisclosure>
-      <div className="flex flex-wrap items-center gap-2 border-t border-hairline pt-2">
-        <button type="button" aria-pressed={isDefault} className={`${SECONDARY_BUTTON} inline-flex items-center gap-1.5`} disabled={isDefault || !model.remoteId} onClick={onSetDefault}>
-          <Icon name={isDefault ? 'starFilled' : 'star'} size={12} /> {isDefault ? t('st.models.providerDefault') : t('st.providers.defaultStarTitle')}
-        </button>
-        <button type="button" className={`${SECONDARY_BUTTON} text-danger`} onClick={onRemove}>{copy.remove}</button>
-      </div>
-      {model.id ? <p className="text-xs text-ink-soft">{copy.removalNote}</p> : null}
+      <details data-provider-model-more className="border-t border-hairline pt-2">
+        <summary className="cursor-pointer py-1 text-[13px] font-medium pointer-coarse:min-h-11">{copy.moreSettings}</summary>
+        <div className="space-y-3 pt-2">
+          <ModelProtocolField inProviderDialog model={rowLabel || String(n)} value={protocol} resolved={resolved}
+            source={resolved === undefined ? undefined : selectedChoice?.protocolSource}
+            endpointSource={selectedChoice?.endpointSource} authSource={selectedChoice?.authSource}
+            endpointEnv={selectedChoice?.endpointEnv} authEnv={selectedChoice?.authEnv} onChange={onProtocolChange} />
+          <div data-provider-focus="images">
+            <ImagePolicyEditor value={model} inheritLabel={t('st.providers.inheritSettings')}
+              onChange={({ imageAcceptedTypes, imageConvertUnsupported }) => onChange({ imageAcceptedTypes, imageConvertUnsupported })} />
+          </div>
+          <div data-provider-focus="identity">
+            <RequestIdentityLayerEditor value={model} label={t('st.models.requestIdentity')}
+              onChange={({ requestIdentityChoice, requestIdentityOverridesJson }) => onChange({ requestIdentityChoice, requestIdentityOverridesJson })}
+              inheritLabel={t('st.providers.inheritSettings')} customProfiles={customProfiles} />
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
@@ -707,6 +757,68 @@ function withProviderSecret(draft: ProviderDraft, next: SecretDraft, baselineApi
   return { ...draft, apiKey: next.mode === 'set' ? next.value : baselineApiKey, clearApiKey: false };
 }
 
+type ProviderFocus = {
+  tab: ProviderTab;
+  field: 'modelList' | 'modelHeading' | 'id' | 'baseUrl' | 'protocol' | 'key' | 'identity' | 'images' | 'conversion' | 'modelId' | 'modelContext' | 'modelInput' | 'modelDefault';
+  modelIndex?: number;
+};
+
+export function useProviderFieldNavigation(initial: ProviderTab) {
+  const [tab, setTab] = useState<ProviderTab>(initial);
+  const [focus, setFocus] = useState<ProviderFocus>();
+  const [errorTab, setErrorTab] = useState<ProviderTab>();
+  const focusField = useCallback((target: ProviderFocus) => {
+    setTab(target.tab);
+    setFocus(target);
+  }, []);
+  const openField = useCallback((target: ProviderFocus) => {
+    setErrorTab(target.tab);
+    focusField(target);
+  }, [focusField]);
+  return { tab, setTab, focus, setFocus, errorTab, setErrorTab, focusField, openField };
+}
+
+function providerIssueText({ t, locale }: Pick<ReturnType<typeof useI18n>, 't' | 'locale'>, issue: ValidationIssue): string {
+  if (issue.key === 'val.defaultModelInModels') return t('st.providers.defaultMustBeAdded');
+  if (issue.key === 'val.providerProtocol') return t('st.providers.unsupportedProtocol');
+  return issueText(locale, issue);
+}
+
+function validationFocus(issue: ValidationIssue, draft: ProviderDraft, baseline?: ProviderDraft): ProviderFocus {
+  switch (issue.key) {
+    case 'val.providerId': case 'val.providerIdEmpty': return { tab: 'connection', field: 'id' };
+    case 'val.providerProtocol': return { tab: 'connection', field: 'protocol' };
+    case 'val.baseUrlAbsolute': case 'val.baseUrlHttp': case 'val.baseUrlEnv': case 'val.baseUrlRequired':
+      return { tab: 'connection', field: 'baseUrl' };
+    case 'val.apiKeyLineBreaks': return { tab: 'connection', field: 'key' };
+    case 'val.imageMime': case 'val.imageAcceptedTypesEmpty': case 'val.imageConversionTarget': case 'val.imageAutoTarget': {
+      const field = issue.key === 'val.imageConversionTarget' || issue.key === 'val.imageAutoTarget' ? 'conversion' : 'images';
+      const base = baseline === undefined ? undefined : { ...baseline, models: [] };
+      const providerIssue = validateProviderDraft({ ...draft, models: [], defaultModel: '' }, base);
+      const modelIndex = draft.models.findIndex((row) => validateImagePolicyDraft(row, draft.imageAcceptedTypes)?.key === issue.key);
+      return providerIssue?.key === issue.key || modelIndex < 0 ? { tab: 'advanced', field } : { tab: 'models', field, modelIndex };
+    }
+    case 'val.modelIdEmpty': return { tab: 'models', field: 'modelId', modelIndex: draft.models.findIndex((row) => !row.remoteId.trim()) };
+    case 'val.defaultModelInModels': return { tab: 'models', field: 'modelDefault', modelIndex: 0 };
+    case 'val.modelContextSize': case 'val.modelInputSize': case 'val.modelDuplicate': case 'val.modelRequestIdentity': {
+      const field = issue.key === 'val.modelContextSize' ? 'modelContext' : issue.key === 'val.modelInputSize' ? 'modelInput'
+        : issue.key === 'val.modelRequestIdentity' ? 'identity' : 'modelId';
+      return { tab: 'models', field, modelIndex: draft.models.findIndex((row) => (row.id || row.remoteId) === issue.params?.['model']) };
+    }
+    default: return { tab: 'advanced', field: 'identity' };
+  }
+}
+
+function tabDirtiness(draft: ProviderDraft, baseline: ProviderDraft, modelsDirty = false) {
+  const { id, type, baseUrl, apiKey, clearApiKey, models, defaultModel } = draft;
+  return {
+    connection: isProviderDraftDirty({ ...baseline, id, type, baseUrl, apiKey, clearApiKey }, baseline),
+    models: modelsDirty || isProviderDraftDirty({ ...baseline, models, defaultModel }, baseline),
+    advanced: isProviderDraftDirty({ ...draft, id: baseline.id, type: baseline.type, baseUrl: baseline.baseUrl,
+      apiKey: baseline.apiKey, clearApiKey: baseline.clearApiKey, models: baseline.models, defaultModel: baseline.defaultModel }, baseline),
+  };
+}
+
 // ---- shared field set (wizard + editor) ----
 
 export function ProviderFields({
@@ -724,11 +836,16 @@ export function ProviderFields({
   modelProtocols,
   onModelProtocolsChange,
   fieldIssue = null,
-  decisionCapabilitiesExtra,
+  baseline = draft,
+  navigation,
+  modelsDirty = false,
+  connectionExtra,
   advancedExtra,
   revealKey,
   initialModelId,
-  renderModelSettings,
+  renderModelToggle,
+  onAdvancedModel,
+  onDefaultTouched,
 }: {
   draft: ProviderDraft;
   onChange: (draft: ProviderDraft) => void;
@@ -758,14 +875,17 @@ export function ProviderFields({
   onModelProtocolsChange: (next: readonly ModelProtocolChoice[]) => void;
   /** New connections only: the field-level problem the last create attempt found. */
   fieldIssue?: ConnectionFieldIssue | null;
-  /** Saved chat connections expose attached decision capabilities in their own disclosure. */
-  decisionCapabilitiesExtra?: React.ReactNode;
-  /** Saved connections add their request defaults to the advanced block. */
+  baseline?: ProviderDraft;
+  navigation: ReturnType<typeof useProviderFieldNavigation>;
+  modelsDirty?: boolean;
+  connectionExtra?: React.ReactNode;
   advancedExtra?: React.ReactNode;
   /** Fetches the effective key (saved or environment) on explicit request. */
   revealKey?: () => Promise<string | undefined>;
   initialModelId?: string;
-  renderModelSettings?: (id: string) => React.ReactNode;
+  renderModelToggle?: (id: string) => React.ReactNode;
+  onAdvancedModel?: (id: string) => void;
+  onDefaultTouched?: () => void;
 }) {
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
@@ -774,8 +894,12 @@ export function ProviderFields({
   const accountRefresh = managed || oauthRefresh;
   const { specs } = useModelSpecs(false);
   const customProfiles = useCustomIdentityChoices();
-  const idIssue = fieldIssue?.field === 'id' ? issueText(locale, fieldIssue.issue) : null;
+  const idIssue = fieldIssue?.field === 'id'
+    ? t(fieldIssue.issue.key === 'val.providerIdEmpty' ? 'st.providers.idRequired' : 'st.providers.idFormat') : null;
   const baseUrlIssue = fieldIssue?.field === 'baseUrl' ? issueText(locale, fieldIssue.issue) : null;
+  const dialog = useProviderDialog();
+  const fields = useRef<HTMLDivElement>(null);
+  const [probeAuthError, setProbeAuthError] = useState(false);
   const [probing, setProbing] = useState(false);
   const [probeFeedback, setProbeFeedback] = useState<Feedback>(null);
   const [localSuggestions, setLocalSuggestions] = useState<readonly DiscoveredModel[]>();
@@ -785,6 +909,7 @@ export function ProviderFields({
   useEffect(() => {
     setLocalSuggestions(undefined);
     setProbeFeedback(null);
+    setProbeAuthError(false);
     setProbing(false);
     return () => { probeGeneration.current += 1; };
   }, [client, refreshProviderId, accountRefresh, draft.baseUrl, draft.apiKey, draft.clearApiKey, draft.type]);
@@ -797,29 +922,73 @@ export function ProviderFields({
   // adding presentation-only fields to the draft or the save payload.
   const rowMetadata = useRef(new WeakMap<ProviderModelDraft, { key: string; origins: FieldOrigins }>());
   const nextLocalKey = useRef(0);
-  const configuredById = new Map(catalogModels.filter((model) => model.modelId !== undefined).map((model) => [model.modelId, model]));
-  const entries: SelectedProviderModel[] = draft.models.map((model, index) => ({
+  const configuredById = useMemo(() => new Map(catalogModels.filter((model) => model.modelId !== undefined)
+    .map((model) => [model.modelId, model])), [catalogModels]);
+  const entries = useMemo<SelectedProviderModel[]>(() => draft.models.map((model, index) => ({
     key: rowMetadata.current.get(model)?.key ?? (model.id ? `saved:${model.id}` : `draft:${model.remoteId}:${index}`),
     model,
     index,
     enabled: configuredById.get(model.id)?.enabled !== false,
-  }));
+  })), [configuredById, draft.models]);
+  const { focusField } = navigation;
+  const openModel = useCallback((key: string) => {
+    setActiveKey(key);
+    focusField({ tab: 'models', field: 'modelHeading' });
+  }, [focusField]);
   const initialKey = entries.find(({ model }) => model.id === initialModelId)?.key;
   useEffect(() => {
     if (initialModelId === undefined) openedInitial.current = undefined;
     else if (initialKey !== undefined && openedInitial.current !== initialModelId) {
       openedInitial.current = initialModelId;
-      setActiveKey(initialKey);
+      openModel(initialKey);
     }
-  }, [initialKey, initialModelId]);
+  }, [initialKey, initialModelId, openModel]);
+  const scope = useId();
+  const baseUrlId = idLocked || managed ? `${scope}-base-url` : 'provider-field-base-url';
+  const protocolId = idLocked ? `${scope}-protocol` : 'provider-field-protocol';
+  const { focus, setFocus } = navigation;
+  const handledFocus = useRef<ProviderFocus | undefined>(undefined);
+  const targetModel = focus?.modelIndex === undefined ? undefined : entries[focus.modelIndex]?.key;
+  useLayoutEffect(() => {
+    if (focus === undefined || focus === handledFocus.current || navigation.tab !== focus.tab) return;
+    if (targetModel !== undefined && targetModel !== activeKey) { setActiveKey(targetModel); return; }
+    const frame = requestAnimationFrame(() => {
+      const panel = fields.current?.querySelector(`[data-provider-panel="${focus.tab}"]:not([hidden])`);
+      if (panel === undefined || panel === null) return;
+      handledFocus.current = focus;
+      if (focus.field === 'key') {
+        const edit = panel.querySelector<HTMLButtonElement>('[data-secret-field] [data-secret-edit]:not(:disabled)');
+        if (edit !== null) edit.click();
+        else panel.querySelector<HTMLInputElement>('[data-secret-field] input')?.focus();
+        return;
+      }
+      let selector = `[data-provider-focus="${focus.field}"]`;
+      switch (focus.field) {
+        case 'identity': selector += ' [data-request-identity-overrides]'; break;
+        case 'images': selector += ' [data-image-accepted-mode]'; break;
+        case 'conversion': selector = '[data-provider-focus="images"] [data-image-conversion]'; break;
+        case 'protocol': selector = `[id="${protocolId}"]`; break;
+        case 'modelDefault': selector = '[data-provider-default-model]'; break;
+      }
+      const target = panel.querySelector<HTMLElement>(selector) ?? (focus.field === 'identity'
+        ? panel.querySelector<HTMLElement>('[data-provider-focus="identity"] [data-request-identity-choice]') : null);
+      const more = target?.closest<HTMLDetailsElement>('details[data-provider-model-more]');
+      if (more !== undefined && more !== null) more.open = true;
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeKey, focus, navigation.tab, protocolId, targetModel]);
   const active = entries.find((entry) => entry.key === activeKey);
-  const usedIds = new Set(draft.models.map((model) => model.remoteId));
+  const usedIds = useMemo(() => new Set(draft.models.map((model) => model.remoteId)), [draft.models]);
+  const savedIds = useMemo(() => new Set(draft.models.map((model) => model.id)), [draft.models]);
   const canUseCachedSuggestions = draft.type === catalogTarget.type && draft.baseUrl === catalogTarget.baseUrl
     && draft.apiKey === catalogTarget.apiKey && !draft.clearApiKey;
-  const cachedSuggestions = canUseCachedSuggestions
-    ? catalogModels.flatMap((model) => model.discovery === undefined ? [] : [model.discovery])
-    : [];
-  const serviceModels = new Map<string, DiscoveredModel>((localSuggestions ?? cachedSuggestions).map((model) => [model.remote_id, model]));
+  const serviceModels = useMemo(() => {
+    const suggestions = localSuggestions ?? (canUseCachedSuggestions
+      ? catalogModels.flatMap((model) => model.discovery === undefined ? [] : [model.discovery]) : []);
+    return new Map(suggestions.map((model) => [model.remote_id, model]));
+  }, [canUseCachedSuggestions, catalogModels, localSuggestions]);
+  const available = useMemo(() => [...serviceModels.values()], [serviceModels]);
 
   const suggest = (model: ProviderModelDraft, origins: FieldOrigins): [ProviderModelDraft, FieldOrigins] => {
     const next = { ...model };
@@ -876,7 +1045,10 @@ export function ProviderFields({
     const models = [...draft.models, ...added];
     onChange({ ...draft, models });
     onModelProtocolsChange(alignProtocolChoices(modelProtocols, models.length));
-    if (added.length === 1) setActiveKey(rowMetadata.current.get(added[0]!)?.key);
+    if (added.length === 1) {
+      const key = rowMetadata.current.get(added[0]!)?.key;
+      if (key !== undefined) openModel(key);
+    }
   };
   const removeModel = ({ index, model }: SelectedProviderModel) => {
     const models = draft.models.filter((_, i) => i !== index);
@@ -889,17 +1061,11 @@ export function ProviderFields({
     setActiveKey(undefined);
   };
 
-  const defaultModelChoices = [{ value: '', label: t('st.auth.none') }, ...entries
-    .filter(({ model }) => model.remoteId !== '')
-    .map(({ model }) => ({ value: model.id || model.remoteId, label: model.displayName || model.remoteId }))];
-  if (!defaultModelChoices.some((choice) => choice.value === draft.defaultModel)) {
-    defaultModelChoices.splice(1, 0, { value: draft.defaultModel, label: draft.defaultModel });
-  }
-
   const probe = async () => {
     const generation = ++probeGeneration.current;
     setProbing(true);
     setProbeFeedback(null);
+    setProbeAuthError(false);
     try {
       if (accountRefresh) {
         if (refreshProviderId === undefined) {
@@ -955,6 +1121,7 @@ export function ProviderFields({
     } catch (error) {
       if (probeGeneration.current !== generation) return;
       const detail = error instanceof TypeError ? t('st.fetchModels.networkError') : errorText(locale, error);
+      setProbeAuthError(!managed && error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403));
       setProbeFeedback({ tone: 'error', text: `${detail} ${copy.probeFailed}` });
     } finally {
       if (probeGeneration.current === generation) setProbing(false);
@@ -968,21 +1135,21 @@ export function ProviderFields({
   const protocols = protocolChoices.includes(draft.type) ? protocolChoices : [draft.type, ...protocolChoices];
   // The new-connection form keeps stable ids (focus-on-error targets them);
   // every stored editor on the page gets its own, so labels stay unique.
-  const scope = useId();
-  const baseUrlId = idLocked || managed ? `${scope}-base-url` : 'provider-field-base-url';
 
-  return (
-    <div className="space-y-4">
-      {/* An account connection is written by the sign-in, not by a form: its
-          address and protocol are the provider's, so only the model list and
-          the test belong here. A key connection keeps the whole field set. */}
+  const dirty = tabDirtiness(draft, baseline, modelsDirty);
+  const removalPending = baseline.models.some((row) => row.id !== '' && !savedIds.has(row.id));
+  dirty.advanced ||= ['generation:provider', 'provider-decision-capabilities', 'provider-extras']
+    .some((section) => dialog?.dirtyIds.has(`${section}:${draft.id}`));
+
+  const connectionFields = (
+    <>
       {managed ? null : (
         <>
           {idLocked ? null : (
             <div className="min-w-0">
               <label htmlFor="provider-field-id" className={FORM_LABEL}>{t('st.providers.idLabel')}</label>
               <input
-                id="provider-field-id"
+                id="provider-field-id" data-provider-focus="id"
                 className={`${INPUT} mt-1 ${idIssue !== null ? 'border-danger/60' : ''}`}
                 value={draft.id}
                 aria-invalid={idIssue !== null || undefined}
@@ -993,10 +1160,24 @@ export function ProviderFields({
               <FieldIssue id="provider-field-id-issue" text={idIssue} />
             </div>
           )}
+          <div className="space-y-1">
+            <span className={FORM_LABEL}>{t('st.providers.protocol')}</span>
+            <div className="mt-1">
+              <SearchableSelect
+                id={protocolId}
+                ariaLabel={t('st.providers.protocol')}
+                value={draft.type}
+                hideFilter
+                options={protocols.map((type) => ({ value: type, label: protocolLabel(type), hint: type }))}
+                onChange={(next) => { onChange({ ...draft, type: next as ProviderDraft['type'] }); }}
+                buttonClassName={FORM_SELECT_TRIGGER}
+              />
+            </div>
+          </div>
           <div>
             <label htmlFor={baseUrlId} className={FORM_LABEL}>{t('st.providers.baseUrl')}</label>
             <input
-              id={baseUrlId}
+              id={baseUrlId} data-provider-focus="baseUrl"
               className={`${INPUT} mt-1 ${baseUrlIssue !== null ? 'border-danger/60' : ''}`}
               value={draft.baseUrl}
               aria-invalid={baseUrlIssue !== null || undefined}
@@ -1011,6 +1192,7 @@ export function ProviderFields({
           </div>
           <div>
             <SecretField
+              id={idLocked ? `${scope}-api-key` : 'provider-field-api-key'}
               label={t('st.providers.apiKey')}
               source={apiKeyEnv !== undefined ? 'environment' : hasStoredKey ? 'kiki' : 'none'}
               envName={apiKeyEnv}
@@ -1025,77 +1207,62 @@ export function ProviderFields({
           </div>
         </>
       )}
-      <div className="flex flex-wrap items-center gap-3" data-connection-test>
-        <button type="button" className={SECONDARY_BUTTON} disabled={probing} onClick={() => void probe()}>
-          {probing ? t('st.fetchModels.working') : t('st.fetchModels.button')}
-        </button>
-        <div className="min-w-0 flex-1"><FeedbackLine feedback={probeFeedback} /></div>
-      </div>
-      {decisionCapabilitiesExtra}
-      <AdvancedDisclosure
-        id={`provider-${draft.id || 'new'}`}
-        label={t('st.providers.advancedProtocol')}
-        summary={t('st.providers.advancedSummary')}
-      >
-        {managed ? null : (
-          <div className="space-y-1">
-            <span className={FORM_LABEL}>{t('st.providers.protocol')}</span>
-            <div className="mt-1">
-              <SearchableSelect
-                id={idLocked ? `${scope}-protocol` : 'provider-field-protocol'}
-                ariaLabel={t('st.providers.protocol')}
-                value={draft.type}
-                hideFilter
-                options={protocols.map((type) => ({ value: type, label: protocolLabel(type), hint: type }))}
-                onChange={(next) => { onChange({ ...draft, type: next as ProviderDraft['type'] }); }}
-                buttonClassName={FORM_SELECT_TRIGGER}
-              />
-            </div>
+      {connectionExtra}
+    </>
+  );
+  const advancedFields = (
+    <>
+      <section data-provider-focus="identity">
+        <RequestIdentityLayerEditor value={draft} onChange={(identity) => onChange({ ...draft, ...identity })}
+          label={t('st.providers.requestIdentity')} inheritLabel={t('st.requestIdentity.inheritGlobal')} customProfiles={customProfiles} />
+      </section>
+      <section data-provider-focus="images">
+        <ImagePolicyEditor value={draft} onChange={(images) => onChange({ ...draft, ...images })} inheritLabel={t('st.images.inheritBuiltin')} />
+      </section>
+      {advancedExtra}
+    </>
+  );
+  const modelPane = (
+    <ProviderModelPanes copy={copy} available={available} selected={entries} active={active} defaultModel={draft.defaultModel}
+      removalPending={removalPending} fetched={localSuggestions !== undefined || serviceModels.size > 0}
+      fetching={probing} onFetch={() => void probe()}
+      feedback={<>
+        <FeedbackLine feedback={probeFeedback} />
+        {probeAuthError ? <button type="button" className="text-xs text-accent-ink underline" onClick={() => navigation.openField({ tab: 'connection', field: 'key' })}>
+          {t('st.fetchModels.checkKey')}
+        </button> : null}
+      </>}
+      onOpen={openModel} onBack={() => setActiveKey(undefined)} onAdd={addModels} onRemove={removeModel}
+      renderDetail={(entry, remove) => {
+        const { model, index, key } = entry;
+        const origins = rowMetadata.current.get(model)?.origins ?? {};
+        return (
+          <div key={key} className="space-y-3">
+            <ModelDraftDetail modelToggle={model.id ? renderModelToggle?.(model.id) : undefined}
+              onAdvanced={model.id && onAdvancedModel !== undefined ? () => onAdvancedModel(model.id) : undefined}
+              model={model} index={index} usedIds={usedIds} specs={specs} origins={origins}
+              isDefault={(model.id || model.remoteId) === draft.defaultModel}
+              selectedChoice={configuredById.get(model.id)} protocol={modelProtocols[index] ?? 'inherit'}
+              onProtocolChange={(next) => onModelProtocolsChange(alignProtocolChoices(modelProtocols, draft.models.length)
+                .map((choice, i) => i === index ? next : choice))}
+              onChange={(patch) => updateModel(entry, patch)} onChangeId={(id, saved) => changeModelId(entry, id, saved)}
+              onApply={(spec, fields) => {
+                const [next, sources] = applyModelSpec(model, origins, spec, fields);
+                replaceModel(entry, next, sources);
+              }}
+              onRemove={remove} onSetDefault={() => {
+                const value = model.id || model.remoteId;
+                onDefaultTouched?.();
+                onChange({ ...draft, defaultModel: draft.defaultModel === value ? '' : value });
+              }} />
           </div>
-        )}
-        <RequestIdentityLayerEditor
-          value={draft}
-          onChange={(identity) => { onChange({ ...draft, ...identity }); }}
-          label={t('st.providers.requestIdentity')}
-          inheritLabel={t('st.requestIdentity.inheritGlobal')}
-          customProfiles={customProfiles}
-        />
-        <ImagePolicyEditor
-          value={draft}
-          onChange={(images) => { onChange({ ...draft, ...images }); }}
-          inheritLabel={t('st.images.inheritBuiltin')}
-        />
-        {advancedExtra}
-      </AdvancedDisclosure>
-      {idLocked ? (
-        <div className="space-y-1">
-          <span className={FORM_LABEL}>{t('st.models.providerDefault')}</span>
-          <SettingsSelect variant="form" dataAttr="data-provider-default-model" ariaLabel={t('st.models.providerDefault')}
-            value={draft.defaultModel} onChange={(defaultModel) => onChange({ ...draft, defaultModel })} choices={defaultModelChoices} />
-        </div>
-      ) : null}
-      <ProviderModelPanes copy={copy} available={[...serviceModels.values()]} selected={entries} active={active}
-        onOpen={setActiveKey} onBack={() => setActiveKey(undefined)} onAdd={addModels}
-        renderDetail={(entry) => {
-          const { model, index, key } = entry;
-          const origins = rowMetadata.current.get(model)?.origins ?? {};
-          return (
-            <div key={key} className="space-y-3">
-              <ModelDraftDetail model={model} index={index} usedIds={usedIds} specs={specs} origins={origins}
-                isDefault={(model.id || model.remoteId) === draft.defaultModel}
-                selectedChoice={configuredById.get(model.id)} protocol={modelProtocols[index] ?? 'inherit'}
-                onProtocolChange={(next) => onModelProtocolsChange(alignProtocolChoices(modelProtocols, draft.models.length)
-                  .map((choice, i) => i === index ? next : choice))}
-                onChange={(patch) => updateModel(entry, patch)} onChangeId={(id, saved) => changeModelId(entry, id, saved)}
-                onApply={(spec, fields) => {
-                  const [next, sources] = applyModelSpec(model, origins, spec, fields);
-                  replaceModel(entry, next, sources);
-                }}
-                onRemove={() => removeModel(entry)} onSetDefault={() => onChange({ ...draft, defaultModel: model.id || model.remoteId })} />
-              {model.id !== '' ? renderModelSettings?.(model.id) : null}
-            </div>
-          );
-        }} />
+        );
+      }} />
+  );
+  return (
+    <div ref={fields}>
+      <ProviderTabs active={navigation.tab} onChange={(tab) => { setFocus(undefined); navigation.setTab(tab); }}
+        dirty={dirty} error={navigation.errorTab} panels={{ models: modelPane, connection: connectionFields, advanced: advancedFields }} />
     </div>
   );
 }
@@ -1136,7 +1303,12 @@ function applyProviderDraftChanges<T extends object>(fresh: T, previous: T, pend
   return result;
 }
 
-type ProviderSaveReceipt = { baseRevision: string; revision: string };
+export type ProviderWrites = {
+  busy: boolean;
+  tryAcquire: () => (() => void) | undefined;
+  revisionFrom: (baseRevision: string) => string;
+  acknowledge: (baseRevision: string, updated: GetProviderResponse) => void;
+};
 
 export function ProviderEditor({
   provider,
@@ -1160,10 +1332,11 @@ export function ProviderEditor({
   onAdvancedModel?: (id: string) => void;
 }) {
   const { t, locale, time } = useI18n();
-  const bodyRef = useRef<HTMLDivElement>(null);
+  const navigation = useProviderFieldNavigation(focusKey ? 'connection' : 'models');
   const { client } = useConnection();
   const queryClient = useQueryClient();
   const dialog = useProviderDialog();
+  const writeLock = useProviderWriteLock();
   const [snapshot, setSnapshot] = useState<{ provider: GetProviderResponse; models: GetModelResponse[] }>();
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
   const [baseline, setBaseline] = useState<ProviderDraft | null>(null);
@@ -1171,12 +1344,11 @@ export function ProviderEditor({
   const [availability, setAvailability] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [modelProtocolsBaseline, setModelProtocolsBaseline] = useState<ReadonlyMap<string, ModelProtocolChoice>>(new Map());
   const [saving, setSaving] = useState(false);
-  const busy = useRef(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [readAttempt, setReadAttempt] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
   const [confirming, setConfirming] = useState<'remove' | 'models' | null>(null);
-  const [connectionSaveReceipt, setConnectionSaveReceipt] = useState<ProviderSaveReceipt>();
+  const acknowledgedWrites = useRef<{ baseRevision: string; revision: string }[]>([]);
   const [revisions, setRevisions] = useState<{
     provider: string;
     models: ReadonlyMap<string, string>;
@@ -1189,6 +1361,7 @@ export function ProviderEditor({
   } | null>(null);
   const modelIds = useRef(models.filter((model) => model.provider_id === provider.id).map((model) => model.id));
   const savedProvider = snapshot?.provider ?? provider;
+  const accountBacked = managed || accountMethod !== undefined || savedProvider.oauth !== undefined;
   const [keySaves, setKeySaves] = useState(0);
   const revealKey = useCallback(
     async () => (await client.revealSecret({ kind: 'provider_api_key', provider_id: provider.id })).value,
@@ -1249,30 +1422,39 @@ export function ProviderEditor({
 
   useDirtyReporter(`provider:${provider.id}`, dirty);
 
+  const { openField } = navigation;
+  const loaded = snapshot !== undefined;
   useEffect(() => {
-    if (!focusKey || draft === null) return;
-    const frame = requestAnimationFrame(() => {
-      const edit = bodyRef.current?.querySelector<HTMLButtonElement>('[data-secret-field] [data-secret-edit]');
-      if (edit !== undefined && edit !== null && !edit.disabled) edit.click();
-      else bodyRef.current?.querySelector<HTMLInputElement>('[data-secret-field] input')?.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [focusKey, snapshot !== undefined]);
+    if (focusKey && loaded && !accountBacked) openField({ tab: 'connection', field: 'key' });
+  }, [focusKey, loaded, accountBacked, openField]);
+
+  // Follow only successful writes from this editor. A query refresh must not
+  // let an unrelated write silently replace the revision that owns a draft.
+  const revisionFrom = (baseRevision: string) => acknowledgedWrites.current.reduce(
+    (revision, receipt) => receipt.baseRevision === revision ? receipt.revision : revision, baseRevision,
+  );
+  const acknowledgeProviderWrite = (baseRevision: string, updated: GetProviderResponse) => {
+    acknowledgedWrites.current.push({ baseRevision, revision: updated.revision });
+    queryClient.setQueryData(['provider-entity', provider.id], updated);
+    setSnapshot((current) => current === undefined ? current : { ...current, provider: updated });
+    setRevisions((current) => current?.provider !== baseRevision ? current : { ...current, provider: updated.revision });
+  };
+  const providerWrites: ProviderWrites = {
+    busy: writeLock.busy,
+    tryAcquire: writeLock.tryAcquire,
+    revisionFrom,
+    acknowledge: acknowledgeProviderWrite,
+  };
 
   const lock = () => {
-    if (busy.current) return false;
-    busy.current = true;
-    dialog?.setBusy(true);
+    const release = writeLock.tryAcquire();
+    if (release === undefined) return undefined;
     setSaving(true);
-    return true;
-  };
-  const unlock = () => {
-    busy.current = false;
-    dialog?.setBusy(false);
-    setSaving(false);
+    return () => { setSaving(false); release(); };
   };
   const remove = async () => {
-    if (!lock()) return;
+    const unlock = lock();
+    if (unlock === undefined) return;
     setFeedback(null);
     try {
       await client.deleteProviderEntity(provider.id);
@@ -1358,11 +1540,11 @@ export function ProviderEditor({
           {readFailed ? <button className={SECONDARY_BUTTON} type="button" onClick={() => {
             setReadFailed(false); setFeedback(null); setReadAttempt((attempt) => attempt + 1);
           }}>{t('common.retry')}</button> : null}
-          {!supported ? <button type="button" className={DANGER_GHOST_BUTTON} disabled={saving}
+          {!supported ? <button type="button" className={DANGER_GHOST_BUTTON} disabled={writeLock.busy}
             data-provider-remove={provider.id} onClick={() => setConfirming('remove')}>{t('st.danger.removeProvider')}</button> : null}
         </ProviderDialogActions>
         <ConfirmDialog open={confirming === 'remove'} title={t('st.confirm.removeTitle', { id: provider.id })}
-          body={t('st.confirm.removeBody')} confirmLabel={t('st.confirm.removeAction')} busy={saving}
+          body={t('st.confirm.removeBody')} confirmLabel={t('st.confirm.removeAction')} busy={writeLock.busy}
           onConfirm={() => { setConfirming(null); void remove(); }} onCancel={() => setConfirming(null)} />
       </>
     );
@@ -1372,10 +1554,15 @@ export function ProviderEditor({
     const next = draft;
     const validation = validateProviderDraft(next, baseline);
     if (validation !== null) {
-      setFeedback({ tone: 'error', text: issueText(locale, validation) });
+      navigation.openField(validationFocus(validation, next, baseline));
+      setFeedback({ tone: 'error', text: providerIssueText({ t, locale }, validation) });
       return;
     }
-    if (revisions === null || !lock()) return;
+    if (revisions === null) return;
+    const unlock = lock();
+    if (unlock === undefined) return;
+    const providerRevision = revisionFrom(revisions.provider);
+    navigation.setErrorTab(undefined);
     setFeedback(null);
     let normalized = next;
     let savedBaseline = baseline;
@@ -1401,7 +1588,7 @@ export function ProviderEditor({
         setDraft(normalized);
         setBaseline(savedBaseline);
         setModelProtocolsBaseline(new Map(savedProtocols));
-        setRevisions({ provider: revisions.provider, models: revisionMap });
+        setRevisions({ provider: providerRevision, models: revisionMap });
       }
       for (const [index, row] of normalized.models.entries()) {
         const previous = savedBaseline.models.find((model) => model.id === row.id);
@@ -1439,7 +1626,7 @@ export function ProviderEditor({
         };
         setBaseline(savedBaseline);
         setModelProtocolsBaseline(new Map(savedProtocols));
-        setRevisions({ provider: revisions.provider, models: revisionMap });
+        setRevisions({ provider: providerRevision, models: revisionMap });
       }
       for (const row of savedBaseline.models) {
         const kept = normalized.models.some((model) => model.id === row.id);
@@ -1452,18 +1639,15 @@ export function ProviderEditor({
         savedBaseline = { ...savedBaseline, models: savedBaseline.models.filter((model) => model.id !== row.id) };
         setBaseline(savedBaseline);
         setModelProtocolsBaseline(new Map(savedProtocols));
-        setRevisions({ provider: revisions.provider, models: revisionMap });
+        setRevisions({ provider: providerRevision, models: revisionMap });
       }
       const connectionPatch = providerPatchBody(normalized, savedBaseline);
       if (connectionPatch !== null) {
         const updatedProvider = await client.updateProvider(provider.id, {
           ...connectionPatch,
-          base_revision: revisions.provider,
+          base_revision: providerRevision,
         });
-        queryClient.setQueryData(['provider-entity', provider.id], updatedProvider);
-        setSnapshot((current) => current === undefined ? current : { ...current, provider: updatedProvider });
-        setRevisions({ provider: updatedProvider.revision, models: revisionMap });
-        setConnectionSaveReceipt({ baseRevision: revisions.provider, revision: updatedProvider.revision });
+        acknowledgeProviderWrite(providerRevision, updatedProvider);
       }
       // The saved key is not kept in the draft: the listing never carries it,
       // and the field fetches it again through the reveal route on request.
@@ -1503,7 +1687,9 @@ export function ProviderEditor({
 
   const retryRead = async () => {
     const work = recovery.current;
-    if (work === null || !lock()) return;
+    if (work === null) return;
+    const unlock = lock();
+    if (unlock === undefined) return;
     try {
       await reconcile(work);
       setFeedback({ tone: 'error', text: t('st.connections.recoveryReview') });
@@ -1513,11 +1699,12 @@ export function ProviderEditor({
       unlock();
     }
   };
-  const removedModels = baseline.models.filter((row) => !draft.models.some((model) => model.id === row.id));
+  const savedIds = new Set(draft.models.map((model) => model.id));
+  const removedModels = baseline.models.filter((row) => !savedIds.has(row.id));
 
   const lastFailure = discovered.data?.items.find((group) => group.provider_id === provider.id)?.failure_reason;
   const lastTest = testResult ?? healthQuery.data?.items.find((item) => item.provider_id === provider.id);
-  const needsKey = !managed && !isLocalBaseUrl(savedProvider.base_url) && !savedProvider.has_api_key && savedProvider.api_key_env === undefined;
+  const needsKey = !accountBacked && !isLocalBaseUrl(savedProvider.base_url) && !savedProvider.has_api_key && savedProvider.api_key_env === undefined;
   const health = savedProvider.status === 'unconfigured' || needsKey ? 'setup'
     : (lastTest !== undefined ? !lastTest.ok : savedProvider.status === 'error' || lastFailure !== undefined) ? 'error' : 'ok';
   const accountFacts = accountMethod === undefined ? null : accountState(accountMethod, undefined);
@@ -1543,55 +1730,60 @@ export function ProviderEditor({
     }
   };
 
+  const connectionStatus = (
+    <>
+      {health === 'error' ? (
+        <div role="alert" data-connection-error className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2">
+          <p className="text-[12px] font-normal text-danger">
+            {lastTest !== undefined ? t('st.connections.testFailedTitle') : t('st.connections.errorTitle')}
+          </p>
+          <p className="mt-0.5 break-words text-[12px] leading-4 text-ink-soft">
+            {lastTest !== undefined
+              ? (lastTest.error ?? t('st.connections.errorGeneric'))
+              : (lastFailure ?? t('st.connections.errorGeneric'))}
+          </p>
+          <p className="mt-1 text-[12px] leading-4 text-ink-faint">{t(connectionFixKey(lastTest))}</p>
+        </div>
+      ) : null}
+      {health !== 'setup' ? (
+        <div data-connection-health-test className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <button type="button" data-connection-test-button className={`${SECONDARY_BUTTON} inline-flex items-center gap-1.5`}
+            disabled={testing || saving} aria-busy={testing} onClick={() => void runTest()}>
+            {testing ? <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" /> : null}
+            {testing ? t('st.connections.testing') : t('st.connections.test')}
+          </button>
+          <p data-connection-last-test={lastTest === undefined ? 'none' : lastTest.ok ? 'ok' : 'error'} aria-live="polite"
+            className="min-w-0 text-[12px] leading-4 text-ink-faint">
+            {testing ? t('st.connections.testingHint')
+              : lastTest === undefined ? t('st.connections.neverTested')
+                : <>
+                  <span className={lastTest.ok ? 'text-success' : 'text-danger'}>
+                    {lastTest.ok ? t('st.connections.testOk') : t('st.connections.testFailed')}
+                  </span>
+                  {' · '}{checkedAgo}
+                  {' · '}<span className="tabular-nums">{time.formatDuration(lastTest.duration_ms)}</span>
+                  {lastTest.model_id !== undefined ? <> · <span className="font-mono text-[11.5px]">{lastTest.model_id}</span></> : null}
+                </>}
+          </p>
+        </div>
+      ) : null}
+      {/* How this connection authenticates. For an account that is the
+          sign-in itself, so it replaces the key fields rather than sitting
+          beside a form that cannot apply to it. */}
+      {accountMethod !== undefined ? (
+        <div className="space-y-2">
+          <Hint>{t('st.connections.authImmediate')}</Hint>
+          {accountId !== undefined ? <p className="text-[12px] text-ink-soft" data-connection-account>{accountId}</p> : null}
+          {quota !== undefined ? <p className="text-[12px] text-ink-soft" data-connection-quota={quota.unit}>{formatQuota(quota, locale, t)}</p> : null}
+          <AccountConnectionPanel method={accountMethod} onChanged={onSaved} />
+        </div>
+      ) : null}
+    </>
+  );
+
   return (
     <>
-      <div ref={bodyRef} data-provider-editor={provider.id} className="space-y-4">
-        {health === 'error' ? (
-          <div role="alert" data-connection-error className="rounded-md border border-danger/30 bg-danger/5 px-3 py-2">
-            <p className="text-[12px] font-normal text-danger">
-              {lastTest !== undefined ? t('st.connections.testFailedTitle') : t('st.connections.errorTitle')}
-            </p>
-            <p className="mt-0.5 break-words text-[12px] leading-4 text-ink-soft">
-              {lastTest !== undefined
-                ? (lastTest.error ?? t('st.connections.errorGeneric'))
-                : (lastFailure ?? t('st.connections.errorGeneric'))}
-            </p>
-            <p className="mt-1 text-[12px] leading-4 text-ink-faint">{t(connectionFixKey(lastTest))}</p>
-          </div>
-        ) : null}
-        {health !== 'setup' ? (
-          <div data-connection-health-test className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-            <button type="button" data-connection-test-button className={`${SECONDARY_BUTTON} inline-flex items-center gap-1.5`}
-              disabled={testing || saving} aria-busy={testing} onClick={() => void runTest()}>
-              {testing ? <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" /> : null}
-              {testing ? t('st.connections.testing') : t('st.connections.test')}
-            </button>
-            <p data-connection-last-test={lastTest === undefined ? 'none' : lastTest.ok ? 'ok' : 'error'} aria-live="polite"
-              className="min-w-0 text-[12px] leading-4 text-ink-faint">
-              {testing ? t('st.connections.testingHint')
-                : lastTest === undefined ? t('st.connections.neverTested')
-                  : <>
-                    <span className={lastTest.ok ? 'text-success' : 'text-danger'}>
-                      {lastTest.ok ? t('st.connections.testOk') : t('st.connections.testFailed')}
-                    </span>
-                    {' · '}{checkedAgo}
-                    {' · '}<span className="tabular-nums">{time.formatDuration(lastTest.duration_ms)}</span>
-                    {lastTest.model_id !== undefined ? <> · <span className="font-mono text-[11.5px]">{lastTest.model_id}</span></> : null}
-                  </>}
-            </p>
-          </div>
-        ) : null}
-        {/* How this connection authenticates. For an account that is the
-            sign-in itself, so it replaces the key fields rather than sitting
-            beside a form that cannot apply to it. */}
-        {accountMethod !== undefined ? (
-          <div className="space-y-2">
-            <Hint>{t('st.connections.authImmediate')}</Hint>
-            {accountId !== undefined ? <p className="text-[12px] text-ink-soft" data-connection-account>{accountId}</p> : null}
-            {quota !== undefined ? <p className="text-[12px] text-ink-soft" data-connection-quota={quota.unit}>{formatQuota(quota, locale, t)}</p> : null}
-            <AccountConnectionPanel method={accountMethod} onChanged={onSaved} />
-          </div>
-        ) : null}
+      <div data-provider-editor={provider.id} className="space-y-4">
         <fieldset disabled={saving || revisions === null} className="min-w-0 disabled:opacity-60">
           <ProviderFields
             draft={draft}
@@ -1601,27 +1793,25 @@ export function ProviderEditor({
             apiKeyEnv={savedProvider.api_key_env}
             revealKey={savedProvider.has_api_key || savedProvider.api_key_env !== undefined ? revealKey : undefined}
             initialModelId={initialModelId}
-            renderModelSettings={(id) => {
+            baseline={baseline} navigation={navigation} modelsDirty={protocolDirty || availability.size > 0}
+            onAdvancedModel={onAdvancedModel}
+            connectionExtra={connectionStatus}
+            renderModelToggle={(id) => {
               const model = snapshot?.models.find((candidate) => candidate.id === id);
               if (model === undefined) return null;
               const enabled = model.enabled !== false;
               return (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2">
-                  <Toggle label={t('st.providers.pickerModelToggle', { name: model.display_name ?? id })}
-                    checked={availability.get(id) ?? enabled} dataAttr="data-model-picker-toggle" dataAttrValue={id}
-                    onChange={(next) => setAvailability((current) => {
-                      const pending = new Map(current);
-                      if (next === enabled) pending.delete(id);
-                      else pending.set(id, next);
-                      return pending;
-                    })} />
-                  {onAdvancedModel !== undefined ? (
-                    <button type="button" className={SECONDARY_BUTTON} onClick={() => onAdvancedModel(id)}>{t('st.connections.advancedModels')}</button>
-                  ) : null}
-                </div>
+                <Toggle label={t('st.providers.inChat')}
+                  checked={availability.get(id) ?? enabled} dataAttr="data-model-picker-toggle" dataAttrValue={id}
+                  onChange={(next) => setAvailability((current) => {
+                    const pending = new Map(current);
+                    if (next === enabled) pending.delete(id);
+                    else pending.set(id, next);
+                    return pending;
+                  })} />
               );
             }}
-            managed={managed}
+            managed={accountBacked}
             idLocked
             refreshProviderId={provider.id}
             oauthRefresh={accountMethod !== undefined || savedProvider.oauth !== undefined || savedProvider.model_source === 'oauth-catalog'}
@@ -1629,46 +1819,50 @@ export function ProviderEditor({
             catalogModels={catalogModels}
             modelProtocols={modelProtocols}
             onModelProtocolsChange={setModelProtocols}
-            decisionCapabilitiesExtra={(
-              <AdvancedDisclosure
-                id={`provider-decisions-${provider.id}`}
-                label={t('st.decision.capabilities.title')}
-                summary={t('st.decision.capabilities.summary')}
-                defaultOpen={DECISION_PROTOCOLS.some((protocol) => provider.decision_capabilities?.[protocol] !== undefined)}
-              >
-                <ProviderDecisionCapabilitiesEditor provider={provider} onSaved={onSaved} />
-              </AdvancedDisclosure>
-            )}
             advancedExtra={<>
               <SavedGenerationParametersEditor scope="provider" id={provider.id} onSaved={onSaved}
-                connectionSaveReceipt={connectionSaveReceipt} />
-              <ProviderConnectionExtras providerId={provider.id} onSaved={onSaved} />
-
+                providerWrites={providerWrites} />
+              <section className="space-y-2">
+                <h3 className="text-[13px] font-medium">{t('st.decision.capabilities.title')}</h3>
+                <Hint>{t('st.decision.capabilities.summary')}</Hint>
+                <ProviderDecisionCapabilitiesEditor provider={provider} onSaved={onSaved}
+                  providerWrites={providerWrites} />
+              </section>
+              <ProviderConnectionExtras providerId={provider.id} onSaved={onSaved}
+                providerWrites={providerWrites} />
+              <section className="space-y-2 border-t border-danger/30 pt-3">
+                <h3 className="text-[13px] font-medium text-danger">{t('st.providers.dangerZone')}</h3>
+                <Hint>{t(accountBacked ? 'st.providers.dangerAccountDescription' : 'st.providers.dangerDescription', { count: baseline.models.length })}</Hint>
+                <button type="button" data-provider-remove={provider.id} className={DANGER_GHOST_BUTTON} disabled={writeLock.busy}
+                  onClick={() => setConfirming('remove')}>{t('st.danger.removeProvider')}</button>
+              </section>
             </>}
           />
         </fieldset>
-        <button type="button" data-provider-remove={provider.id} className={DANGER_GHOST_BUTTON} disabled={saving}
-          onClick={() => setConfirming('remove')}>{t('st.danger.removeProvider')}</button>
       </div>
       <ProviderDialogActions>
         <div className="mr-auto min-w-0 break-words"><FeedbackLine feedback={feedback} /></div>
         {revisions === null && recovery.current !== null ? (
-          <button type="button" className={SECONDARY_BUTTON} disabled={saving} onClick={() => void retryRead()}>{t('common.retry')}</button>
+          <button type="button" className={SECONDARY_BUTTON} disabled={writeLock.busy} onClick={() => void retryRead()}>{t('common.retry')}</button>
         ) : null}
-        <button type="button" className={PRIMARY_BUTTON} disabled={saving || revisions === null || !dirty}
-          onClick={() => { if (removedModels.length > 0) setConfirming('models'); else void save(); }}>
+        <button type="button" className={PRIMARY_BUTTON} data-provider-save disabled={writeLock.busy || revisions === null || !dirty}
+          onClick={() => {
+            if (writeLock.isBusy()) return;
+            if (removedModels.length > 0) setConfirming('models');
+            else void save();
+          }}>
           {saving ? t('common.saving') : t('st.providers.save')}
         </button>
       </ProviderDialogActions>
       <ConfirmDialog open={confirming === 'models'} title={t('st.connections.removeModelsTitle', { count: removedModels.length })}
         body={t('st.connections.removeModelsBody')} consequences={removedModels.map((row) => row.displayName || row.id)}
-        confirmLabel={t('st.providers.save')} busy={saving} onCancel={() => setConfirming(null)}
+        confirmLabel={t('st.providers.save')} busy={writeLock.busy} onCancel={() => setConfirming(null)}
         onConfirm={() => { setConfirming(null); void save(); }} />
       <ConfirmDialog
         open={confirming === 'remove'}
         title={t('st.confirm.removeTitle', { id: accountLabel ?? provider.id })}
-        body={managed ? t('st.providers.removeOAuthBody') : t('st.confirm.removeBody')}
-        consequences={managed
+        body={accountBacked ? t('st.providers.removeOAuthBody') : t('st.confirm.removeBody')}
+        consequences={accountBacked
           ? [
               accountMethod?.auth_source?.kind === 'local_original'
                 ? t('st.providers.removeOAuthOriginalC1', { id: accountLabel ?? provider.id })
@@ -1679,7 +1873,7 @@ export function ProviderEditor({
             ]
           : [t('st.confirm.removeC1', { id: provider.id }), t('st.confirm.removeC2')]}
         confirmLabel={t('st.confirm.removeAction')}
-        busy={saving}
+        busy={writeLock.busy}
         onConfirm={() => { setConfirming(null); void remove(); }}
         onCancel={() => { setConfirming(null); }}
       />
@@ -1704,7 +1898,7 @@ function parameterValue(value: GenerationParametersWire[ParameterKey], zh: boole
 }
 
 export function SavedGenerationParametersEditor({
-  scope, id, onSaved, keys, connectionSaveReceipt,
+  scope, id, onSaved, keys, providerWrites,
 }: {
   scope: 'model' | 'provider';
   id: string;
@@ -1712,15 +1906,15 @@ export function SavedGenerationParametersEditor({
   // The keys this instance owns. A parameter another section owns must not get
   // a second editor — and a second save entrance — from this one.
   keys?: readonly ParameterKey[];
-  connectionSaveReceipt?: ProviderSaveReceipt;
+  providerWrites?: ProviderWrites;
 }) {
   const ownedKeys = keys ?? PARAMETER_KEYS;
   const { client } = useConnection();
-  const { locale } = useI18n();
+  const { t, locale } = useI18n();
   const zh = locale.startsWith('zh');
   const queryClient = useQueryClient();
   const query = useQuery<GetModelResponse | GetProviderResponse>({
-    queryKey: ['generation-entity', scope, id],
+    queryKey: scope === 'provider' ? ['provider-entity', id] : ['generation-entity', scope, id],
     queryFn: () => scope === 'model' ? client.getModel(id) : client.getProviderEntity(id),
   });
   const entity = query.data;
@@ -1745,18 +1939,12 @@ export function SavedGenerationParametersEditor({
 
   useEffect(() => {
     if (saving) return;
-    // Only the acknowledged sibling save can advance a dirty draft: its sparse
-    // connection patch started from this same revision and did not write defaults.
-    if (scope === 'provider' && dirty && connectionSaveReceipt?.baseRevision === revision) {
-      setRevision(connectionSaveReceipt.revision);
-      return;
-    }
     if (entity === undefined || dirty || entity.revision === revision) return;
     const next = configured ?? {};
     setDraft(next);
     setBaseline(next);
     setRevision(entity.revision);
-  }, [entity, configured, dirty, saving, revision, scope, connectionSaveReceipt]);
+  }, [entity, configured, dirty, saving, revision]);
 
   const change = (key: ParameterKey, value: GenerationParametersWire[ParameterKey]) => {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -1767,7 +1955,9 @@ export function SavedGenerationParametersEditor({
     for (const key of ownedKeys) {
       if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) patch[key] = draft[key] ?? null;
     }
-    if (Object.keys(patch).length === 0) return;
+    if (Object.keys(patch).length === 0 || saving) return;
+    const release = providerWrites?.tryAcquire();
+    if (providerWrites !== undefined && release === undefined) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -1777,8 +1967,11 @@ export function SavedGenerationParametersEditor({
         }
         await client.updateModel(id, { base_revision: revision, parameters: patch as GenerationParametersPatch });
       } else {
-        const updatedProvider = await client.updateProvider(id, { base_revision: revision, defaults: patch as GenerationParametersPatch });
-        queryClient.setQueryData(['provider-entity', id], updatedProvider);
+        const baseRevision = providerWrites?.revisionFrom(revision) ?? revision;
+        const updatedProvider = await client.updateProvider(id, { base_revision: baseRevision, defaults: patch as GenerationParametersPatch });
+        if (providerWrites === undefined) queryClient.setQueryData(['provider-entity', id], updatedProvider);
+        else providerWrites.acknowledge(baseRevision, updatedProvider);
+        setRevision(updatedProvider.revision);
       }
       setBaseline(draft);
       await Promise.all([
@@ -1793,6 +1986,7 @@ export function SavedGenerationParametersEditor({
       setFeedback({ tone: 'error', text: errorText(locale, error) });
     } finally {
       setSaving(false);
+      release?.();
     }
   };
 
@@ -1801,8 +1995,9 @@ export function SavedGenerationParametersEditor({
   return (
     <div className="space-y-3 rounded-lg border border-hairline bg-panel/50 p-3" data-generation-editor={`${scope}:${id}`}>
       <p className="text-[11px] font-normal text-ink-soft">
-        {scope === 'provider' ? (zh ? '供应商默认请求参数' : 'Provider request defaults') : (zh ? '此模型的请求参数' : 'Model request parameters')}
+        {scope === 'provider' ? t('st.providers.generationDefaults') : (zh ? '此模型的请求参数' : 'Model request parameters')}
       </p>
+      {scope === 'provider' ? <Hint>{t('st.providers.sectionSaveHint')}</Hint> : null}
       {ownedKeys.map((key) => {
         const value = draft[key];
         const mode = value === undefined ? 'inherit' : typeof value === 'object' ? 'api_default' : 'custom';
@@ -1862,7 +2057,7 @@ export function SavedGenerationParametersEditor({
         );
       })}
       <div className="flex items-center gap-2">
-        <button type="button" className={PRIMARY_BUTTON} disabled={!dirty || saving} onClick={() => void save()}>{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存参数' : 'Save parameters')}</button>
+        <button type="button" className={PRIMARY_BUTTON} disabled={!dirty || saving || providerWrites?.busy === true} onClick={() => void save()}>{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存参数' : 'Save parameters')}</button>
         {dirty ? <button type="button" className={SECONDARY_BUTTON} disabled={saving} onClick={() => { setDraft(baseline); setFeedback(null); }}>{zh ? '放弃修改' : 'Discard changes'}</button> : null}
       </div>
       <FeedbackLine feedback={feedback} />
@@ -1896,8 +2091,17 @@ export function NewProviderWizard({
   const { t, locale } = useI18n();
   const { client } = useConnection();
   const blank = useMemo(blankProviderDraft, []);
-  const dialog = useProviderDialog();
-  const savingRef = useRef(false);
+  const writeLock = useProviderWriteLock();
+  const navigation = useProviderFieldNavigation('connection');
+  const [selectingModels, setSelectingModels] = useState(false);
+  const startForm = () => {
+    navigation.setTab('connection');
+    navigation.setErrorTab(undefined);
+    setSelectingModels(false);
+    setDefaultTouched(false);
+    setStep('form');
+  };
+  const [defaultTouched, setDefaultTouched] = useState(false);
   const [discardTemplate, setDiscardTemplate] = useState(false);
   const [catalog, setCatalog] = useState(initialCatalog?.item);
   const initialDraft = initialCatalog === undefined ? blank : catalogDraft(initialCatalog.item, initialCatalog.apiKey);
@@ -1919,6 +2123,7 @@ export function NewProviderWizard({
   const editDraft = (next: ProviderDraft) => {
     if ((fieldIssue?.field === 'id' && next.id !== draft.id)
       || (fieldIssue?.field === 'baseUrl' && next.baseUrl !== draft.baseUrl)) setFieldIssue(null);
+    navigation.setErrorTab(undefined);
     setDraft(next);
   };
 
@@ -1937,7 +2142,7 @@ export function NewProviderWizard({
     setModelProtocols([]);
     setFeedback(null);
     setFieldIssue(null);
-    setStep('form');
+    startForm();
   };
   const chooseTemplate = (picked: ProviderPreset | null, protocol?: ProviderDraft['type']) => {
     const nextDraft = { ...draftForPreset(picked, protocol), models: [] };
@@ -1948,7 +2153,7 @@ export function NewProviderWizard({
     setModelProtocols(alignProtocolChoices(undefined, nextDraft.models.length));
     setFeedback(null);
     setFieldIssue(null);
-    setStep('form');
+    startForm();
   };
 
   const chooseDecision = (presetId: DecisionConnectionPreset['id']) => {
@@ -1958,28 +2163,38 @@ export function NewProviderWizard({
     setStep('decision');
   };
 
-  const save = async () => {
-    if (savingRef.current) return;
-    const normalized = {
-      ...draft,
-      defaultModel:
-        draft.defaultModel
-        || (draft.models[0]?.id || draft.models[0]?.remoteId || ''),
-    };
-    const issue = connectionFieldIssue(normalized, { requireBaseUrl: baseUrlRequired(normalized.type) });
+  const checkConnection = () => {
+    const { id, baseUrl, type, apiKey, clearApiKey } = draft;
+    const connection = { ...blank, id, baseUrl, type, apiKey, clearApiKey };
+    const issue = connectionFieldIssue(connection, { requireBaseUrl: baseUrlRequired(type) });
     setFieldIssue(issue);
-    if (issue !== null) {
-      setFeedback(null);
-      document.getElementById(issue.field === 'id' ? 'provider-field-id' : 'provider-field-base-url')?.focus();
-      return;
-    }
+    const validation = issue?.issue ?? validateNewProviderDraft(connection);
+    if (validation === null) return true;
+    navigation.openField(validationFocus(validation, draft));
+    setFeedback(issue === null ? { tone: 'error', text: providerIssueText({ t, locale }, validation) } : null);
+    return false;
+  };
+
+  const next = () => {
+    if (!checkConnection()) return;
+    setFeedback(null);
+    navigation.setErrorTab(undefined);
+    navigation.focusField({ tab: 'models', field: 'modelList' });
+    setSelectingModels(true);
+  };
+
+  const save = async () => {
+    if (writeLock.isBusy() || !checkConnection()) return;
+    const normalized = defaultTouched ? draft : { ...draft, defaultModel: draft.models[0]?.remoteId ?? '' };
     const validation = validateNewProviderDraft(normalized);
     if (validation !== null) {
-      setFeedback({ tone: 'error', text: issueText(locale, validation) });
+      navigation.openField(validationFocus(validation, draft));
+      setFeedback({ tone: 'error', text: providerIssueText({ t, locale }, validation) });
       return;
     }
-    savingRef.current = true;
-    dialog?.setBusy(true);
+    const unlock = writeLock.tryAcquire();
+    if (unlock === undefined) return;
+    navigation.setErrorTab(undefined);
     setSaving(true);
     setFeedback(null);
     try {
@@ -1997,9 +2212,8 @@ export function NewProviderWizard({
     } catch (error) {
       setFeedback({ tone: 'error', text: errorText(locale, error) });
     } finally {
-      savingRef.current = false;
-      dialog?.setBusy(false);
       setSaving(false);
+      unlock();
     }
   };
 
@@ -2058,6 +2272,23 @@ export function NewProviderWizard({
     );
   }
 
+  const presetHelp = (
+    <>
+      {preset?.keyOptional === true ? <Hint>{t('st.presets.localHint')}</Hint> : null}
+      {/* Rule 16: where a key comes from, said next to the fields that hold it.
+          Only presets with a console Kiki is sure of name it. */}
+      {preset?.consoleUrl !== undefined ? (
+        <p data-preset-key-console className="max-w-[62ch] text-[12px] leading-snug text-ink-faint">
+          {t('st.presets.keyConsole', { url: preset.consoleUrl.replace(/^https?:\/\//, '') })}{' '}
+          <a href={preset.consoleUrl} target="_blank" rel="noreferrer"
+            className="inline-flex items-center gap-0.5 text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-selected-ink">
+            <Icon name="external" size={12} />{preset.label}
+          </a>
+        </p>
+      ) : null}
+    </>
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -2074,27 +2305,17 @@ export function NewProviderWizard({
           {preset === null ? protocolLabel(draft.type) : `${preset.label} · ${protocolLabel(preset.type)}`}
         </span>
       </div>
-      {preset?.keyOptional === true ? <Hint>{t('st.presets.localHint')}</Hint> : null}
-      {/* Rule 16: where a key comes from, said next to the fields that hold it.
-          Only presets with a console Kiki is sure of name it. */}
-      {preset?.consoleUrl !== undefined ? (
-        <p data-preset-key-console className="max-w-[62ch] text-[12px] leading-snug text-ink-faint">
-          {t('st.presets.keyConsole', { url: preset.consoleUrl.replace(/^https?:\/\//, '') })}{' '}
-          <a href={preset.consoleUrl} target="_blank" rel="noreferrer"
-            className="inline-flex items-center gap-0.5 text-accent-ink hover:underline focus-visible:outline-2 focus-visible:outline-selected-ink">
-            <Icon name="external" size={12} />{preset.label}
-          </a>
-        </p>
-      ) : null}
       <fieldset disabled={saving} className="min-w-0 disabled:opacity-60">
         <ProviderFields draft={draft} onChange={editDraft} hasStoredKey={false} fieldIssue={fieldIssue}
+          baseline={templateBaseline} navigation={navigation} modelsDirty={modelProtocols.some((choice) => choice !== 'inherit')}
+          connectionExtra={presetHelp} onDefaultTouched={() => setDefaultTouched(true)}
           catalogModels={catalog?.models.map((model) => ({ ...directoryCatalogChoice(model), discovery: { remote_id: model.id } }))}
           modelProtocols={modelProtocols} onModelProtocolsChange={setModelProtocols} />
       </fieldset>
       <ProviderDialogActions>
         <div className="mr-auto min-w-0 break-words"><FeedbackLine feedback={feedback} /></div>
-        <button type="button" className={PRIMARY_BUTTON} disabled={saving} onClick={() => void save()}>
-          {saving ? t('st.providers.creating') : t('st.providers.create')}
+        <button type="button" className={PRIMARY_BUTTON} disabled={saving} onClick={() => { if (selectingModels) void save(); else next(); }}>
+          {saving ? t('st.providers.creating') : selectingModels ? t('st.providers.create') : t('st.providers.nextModels')}
         </button>
       </ProviderDialogActions>
       <ConfirmDialog open={discardTemplate} title={t('st.dirty.leaveTitle')} body={t('st.dirty.leaveBody')}

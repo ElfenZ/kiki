@@ -35,6 +35,7 @@ import { AccountSignIn, OAUTH_METHODS_QUERY_KEY } from '../AccountSignIn';
 import { FeedbackLine, type Feedback } from '../controls';
 import { Icon } from '../icons';
 import { isOriginalSourceMethod, ORIGINAL_APP } from '../OriginalSourcePanel';
+import { useProviderDialog } from '../ProviderDialog';
 import { SearchableSelect } from '../SearchableSelect';
 import { CATALOG_PROVIDERS_QUERY_KEY } from '../settings/CatalogImportCard';
 import { HOST_SKILL_HOSTS, HostSkillInstallDialog } from '../settings/HostSkillInstallCard';
@@ -286,6 +287,7 @@ function KeyLane({ onConnected, onHold, onOpenCustomForm, onPrepareCatalog }: {
 }) {
   const { client } = useConnection();
   const { t, tp, locale } = useI18n();
+  const inProviderDialog = useProviderDialog() !== null;
   const navigate = useNavigate();
   const catalog = useQuery({
     queryKey: CATALOG_PROVIDERS_QUERY_KEY,
@@ -389,7 +391,7 @@ function KeyLane({ onConnected, onHold, onOpenCustomForm, onPrepareCatalog }: {
   } else if (catalog.isError) {
     body = (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <FeedbackLine feedback={{ tone: 'error', text: t('st.catalog.loadFailed', { detail: errorText(locale, catalog.error) }) }} />
+        <FeedbackLine feedback={{ tone: 'error', text: t(inProviderDialog ? 'st.providers.catalogLoadFailed' : 'st.catalog.loadFailed', { detail: errorText(locale, catalog.error) }) }} />
         <button type="button" className={`${SECONDARY_BUTTON} pointer-coarse:min-h-11`} onClick={() => { void catalog.refetch(); }}>
           {t('common.retry')}
         </button>
@@ -412,8 +414,8 @@ function KeyLane({ onConnected, onHold, onOpenCustomForm, onPrepareCatalog }: {
               value={serviceId}
               onChange={(next) => { setServiceId(next); setFeedback(null); }}
               options={services.map((item) => ({ value: item.id, label: item.name, hint: tp('st.catalog.models', item.models.length), keywords: item.id }))}
-              searchPlaceholder={t('st.catalog.searchPlaceholder')}
-              noMatchText={(query) => t('st.catalog.noMatch', { query })}
+              searchPlaceholder={t(inProviderDialog ? 'st.providers.catalogSearch' : 'st.catalog.searchPlaceholder')}
+              noMatchText={(query) => t(inProviderDialog ? 'st.providers.catalogNoMatch' : 'st.catalog.noMatch', { query })}
               triggerLabel={service?.name ?? t('firstRun.key.choose')}
               buttonClassName={FORM_SELECT_TRIGGER}
             />

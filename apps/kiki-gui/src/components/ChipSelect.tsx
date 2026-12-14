@@ -18,6 +18,7 @@ export interface ChipSelectProps {
   readonly addPlaceholder: string;
   readonly removeLabel: (value: string) => string;
   readonly disabled?: boolean;
+  readonly labelOf?: (value: string) => string;
 }
 
 export function ChipSelect({
@@ -27,6 +28,7 @@ export function ChipSelect({
   ariaLabel,
   addPlaceholder,
   removeLabel,
+  labelOf,
   disabled = false,
 }: ChipSelectProps) {
   const [custom, setCustom] = useState('');
@@ -51,12 +53,14 @@ export function ChipSelect({
     <div role="group" aria-label={ariaLabel} className="flex flex-wrap items-center gap-1.5">
       {knownOptions.map((option) => {
         const selected = values.includes(option);
+        const label = labelOf?.(option) ?? option;
         return (
           <button
             key={option}
             type="button"
             disabled={disabled}
             aria-pressed={selected}
+            title={label === option ? undefined : option}
             onClick={() => { toggle(option); }}
             // Selected = the raised paper sheet with a check; unselected is
             // quiet text with a dashed hairline so it still reads as a choice.
@@ -67,7 +71,7 @@ export function ChipSelect({
             }`}
           >
             {selected ? <Icon name="check" size={12} className="text-ink-soft" /> : null}
-            {option}
+            {label}
           </button>
         );
       })}

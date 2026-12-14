@@ -37,6 +37,7 @@ import {
 import { useI18n } from '../../i18n';
 import { usePhoneMode } from '../../lib/layoutHooks';
 import { useConnection } from '../../state/connection';
+import type { ProviderWrites } from '../ProviderFields';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { FeedbackLine, Hint, InlineError, Toggle, type Feedback } from '../controls';
 import { useDirtyReporter } from '../dirtyGuard';
@@ -723,9 +724,11 @@ function capabilitiesPatchFrom(draft: CapabilitiesDraft, baseline: CapabilitiesD
 export function ProviderDecisionCapabilitiesEditor({
   provider,
   onSaved,
+  providerWrites,
 }: {
   readonly provider: ProviderCatalogItem;
   readonly onSaved?: () => Promise<void>;
+  readonly providerWrites?: ProviderWrites;
 }) {
   const { client } = useConnection();
   const { t, locale } = useI18n();
@@ -775,14 +778,18 @@ export function ProviderDecisionCapabilitiesEditor({
 
   const save = async () => {
     const patch = capabilitiesPatchFrom(draft, baseline);
-    if (patch === null || hasInvalidEndpoint || revision === '') return;
+    if (patch === null || hasInvalidEndpoint || revision === '' || saving) return;
+    const release = providerWrites?.tryAcquire();
+    if (providerWrites !== undefined && release === undefined) return;
+    const baseRevision = providerWrites?.revisionFrom(revision) ?? revision;
     setSaving(true);
     setFeedback(null);
     try {
       const updated = await client.updateProvider(provider.id, {
-        base_revision: revision,
+        base_revision: baseRevision,
         decision_capabilities: patch,
       });
+      providerWrites?.acknowledge(baseRevision, updated);
       const next = capabilitiesDraftFrom(updated.decision_capabilities);
       setDraft(next);
       setBaseline(next);
@@ -799,6 +806,7 @@ export function ProviderDecisionCapabilitiesEditor({
       setFeedback({ tone: 'error', text: errorText(locale, error) });
     } finally {
       setSaving(false);
+      release?.();
     }
   };
 
@@ -894,7 +902,7 @@ export function ProviderDecisionCapabilitiesEditor({
                   </div>
                   {issue !== null ? (
                     <p data-decision-capability-endpoint-issue={issue} role="alert" className="max-w-[62ch] text-[12px] leading-snug text-danger">
-                      {t(ENDPOINT_ISSUE_KEYS[issue], { origin: target?.origin ?? effectiveBaseUrl ?? '' })}
+                      {t(issue === 'origin' ? 'st.decision.capabilities.endpointOrigin' : ENDPOINT_ISSUE_KEYS[issue], { origin: target?.origin ?? effectiveBaseUrl ?? '' })}
                     </p>
                   ) : null}
                   {target !== null ? (
@@ -929,7 +937,8 @@ export function ProviderDecisionCapabilitiesEditor({
         dirty={dirty}
         saving={saving}
         saved={justSaved}
-        saveDisabled={hasInvalidEndpoint || revision === ''}
+        saveLabel={t('st.decision.capabilities.save')}
+        saveDisabled={hasInvalidEndpoint || revision === '' || providerWrites?.busy === true}
         onSave={() => void save()}
         onDiscard={() => { setDraft(baseline); setFeedback(null); }}
       />

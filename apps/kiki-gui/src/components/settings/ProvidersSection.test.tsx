@@ -129,7 +129,7 @@ beforeEach(() => {
   });
   getModel.mockReset().mockImplementation(async (id: string) => ({
     ...(await listModels()).items.find((item: { id: string }) => item.id === id), revision: 'model-rev-1',
-    max_input_size: 922000, max_output_size: 128000,
+    max_input_size: 922000, max_output_size: 128000, issues: [],
   }));
 });
 
@@ -285,10 +285,11 @@ describe('Models status card, attention, and tabs', () => {
     expect(dialog.querySelector('[data-provider-model-panes]')).not.toBeNull();
     expect(importCatalogProvider).not.toHaveBeenCalled();
     expect(createProvider).not.toHaveBeenCalled();
-    const model = [...dialog.querySelectorAll('label')].find((label) => label.textContent === 'example-model')!;
-    await act(async () => { model.querySelector('input')!.click(); });
     const action = (label: string) => [...dialog.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent?.trim() === label)!;
+    await act(async () => { action('Next: choose models').click(); });
+    const model = [...dialog.querySelectorAll('label')].find((label) => label.textContent === 'example-model')!;
+    await act(async () => { model.querySelector('input')!.click(); });
     await act(async () => { action('Add selected (1)').click(); });
     expect(createProvider).not.toHaveBeenCalled();
     await act(async () => { action('Create provider').click(); });
@@ -329,6 +330,8 @@ describe('Models status card, attention, and tabs', () => {
     expect(dialog.getAttribute('aria-label')).toBe('Manage alt-api');
     const keyInput = dialog.querySelector<HTMLInputElement>('[data-secret-field] input')!;
     expect(keyInput).not.toBeNull();
+    expect(dialog.querySelector('[data-provider-tab="connection"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(dialog.querySelector('[data-provider-tab="connection"] [data-provider-tab-error]')).not.toBeNull();
     expect(document.activeElement).toBe(keyInput);
   });
 
@@ -407,7 +410,7 @@ describe('ProvidersSection unified connections list and folds', () => {
     const manager = container.querySelector<HTMLButtonElement>('[data-provider-manage="openai-api"]')!;
     await act(async () => { manager.click(); });
     const selectedModel = [...document.querySelectorAll<HTMLButtonElement>('[data-provider-model-panes] li button')]
-      .find((button) => button.textContent?.startsWith('GPT-4o'))!;
+      .find((button) => button.querySelector('[data-provider-model-row-name]')?.textContent?.startsWith('GPT-4o'))!;
     await act(async () => { selectedModel.click(); });
     const modelSwitch = () => document.querySelector<HTMLElement>('[data-model-picker-toggle="gpt-4o"]');
     await vi.waitFor(() => expect(modelSwitch()?.getAttribute('aria-checked')).toBe('true'));
@@ -415,19 +418,24 @@ describe('ProvidersSection unified connections list and folds', () => {
     expect(modelSwitch()?.getAttribute('aria-checked')).toBe('false');
     expect(updateModel).not.toHaveBeenCalled();
     const save = [...document.querySelectorAll<HTMLButtonElement>('[data-edit-connection-panel] footer button')]
-      .find((button) => button.textContent === 'Save provider')!;
+      .find((button) => button.textContent === 'Save')!;
     await act(async () => { save.click(); });
     expect(updateModel).toHaveBeenCalledWith(model.id, { enabled: false, base_revision: 'model-rev-1' });
     expect(connectionRows(container)).toEqual(['openai-api']);
     expect((await listModels()).items).toEqual([{ ...model, enabled: false, base_revision: 'model-rev-1' }]);
   });
 
-  it('opens the named stored model in the provider dialog with full limits and discards without writing', async () => {
+  it('focuses the deep-linked model heading, shows full limits, and discards without writing', async () => {
     await render(<ProvidersSection />, ['/settings/ai?tab=providers&model=gpt-4o']);
     const dialog = () => document.querySelector<HTMLElement>('[data-edit-connection-panel] [role="dialog"]');
-    await vi.waitFor(() => expect(dialog()?.querySelector('[data-provider-model-detail]')).not.toBeNull());
+    await vi.waitFor(() => {
+      const heading = dialog()?.querySelector('[data-provider-model-heading]');
+      expect(heading?.textContent).toBe('GPT-4o');
+      expect(heading?.closest('[hidden]')).toBeNull();
+      expect(document.activeElement).toBe(heading);
+    });
     const inputs = [...dialog()!.querySelectorAll<HTMLInputElement>('[data-provider-model-detail] input')];
-    expect(inputs.some((input) => Number(input.value) === 922000)).toBe(true);
+    expect(inputs.some((input) => input.value === '922,000')).toBe(true);
     const input = inputs.find((candidate) => candidate.value === 'GPT-4o')!;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => { setter.call(input, 'draft-only'); input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -440,6 +448,19 @@ describe('ProvidersSection unified connections list and folds', () => {
     expect(dialog()).toBeNull();
     expect(updateProvider).not.toHaveBeenCalled();
     expect(updateModel).not.toHaveBeenCalled();
+  });
+
+  it('opens the existing model advanced route from the model’s More menu', async () => {
+    await render(<ProvidersSection />, ['/settings/ai?tab=providers&model=gpt-4o']);
+    const dialog = () => document.querySelector<HTMLElement>('[data-edit-connection-panel] [role="dialog"]');
+    const more = () => dialog()?.querySelector<HTMLButtonElement>('[data-provider-model-detail] [aria-label="More actions"]') ?? null;
+    await vi.waitFor(() => expect(more()).not.toBeNull());
+    await act(async () => { more()!.click(); });
+    const advanced = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .find((item) => item.textContent === 'Advanced model settings');
+    await act(async () => { advanced!.click(); });
+    await vi.waitFor(() => expect(document.querySelector('[data-model-detail="gpt-4o"]')).not.toBeNull());
+    expect(dialog()).toBeNull();
   });
 
   it('renders unified connections list followed by Command-line agents without a buried decision fold', async () => {
@@ -484,6 +505,7 @@ describe('ProvidersSection unified connections list and folds', () => {
 
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-provider-manage="openai-api"]')!.click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-provider-tab=advanced]')!.click(); });
     const capPanel = document.querySelector('[data-provider-decision-capabilities="openai-api"]')!;
     expect(capPanel).not.toBeNull();
     const modelInput = capPanel.querySelector<HTMLInputElement>('[data-decision-capability-model="openai_decisions"]')!;
@@ -582,12 +604,13 @@ describe('ProvidersSection unified connections list and folds', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
+    await act(async () => { document.querySelector<HTMLButtonElement>('[data-provider-tab=advanced]')!.click(); });
     const removeBtn = document.querySelector<HTMLButtonElement>('[data-provider-remove="managed:kimi-code"]')!;
     expect(removeBtn).not.toBeNull();
     await act(async () => { removeBtn.click(); });
     const dialog = document.body.querySelector<HTMLElement>('[role="alertdialog"]')!;
     expect(dialog).not.toBeNull();
-    const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove provider')!;
+    const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Remove this provider')!;
     await act(async () => { confirmBtn.click(); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });

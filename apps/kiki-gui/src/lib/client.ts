@@ -2324,7 +2324,7 @@ export class KikiClient {
       provider_id: probe.providerId,
       clear_api_key: probe.clearApiKey,
     }));
-    if (!result.ok) throw new Error(result.error.message);
+    if (!result.ok) throw Object.assign(new Error(result.error.message), { status: result.error.status });
     return result.details ?? result.models.map((remote_id) => ({ remote_id }));
   }
 

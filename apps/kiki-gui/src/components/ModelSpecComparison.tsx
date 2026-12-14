@@ -29,15 +29,21 @@ export function ModelSpecComparison({ copy, locale, model, origins, specs, onApp
   const matches = searchModelSpecs(specs, query || model.remoteId);
   const spec = (chosen && specs.includes(chosen) ? chosen : undefined) ?? matchModelSpec(specs, model.remoteId);
 
+  const suggested = spec === undefined ? {} : modelSpecValues(spec);
+  const changed = SPEC_FIELDS.filter((field) => suggested[field] !== undefined && !sameModelSpecValue(model[field], suggested[field]));
+  const fillable = changed.filter((field) => emptyModelSpecField(model, field, origins)).length;
+  const status = fillable > 0 ? copy.fillCount(fillable) : changed.length > 0 ? copy.noFillable : copy.noChanges;
+  const action = spec === undefined ? copy.searchSpec
+    : fillable > 0 ? copy.inspectSpec : changed.length > 0 ? copy.viewDifferences : copy.searchOtherSpecs;
+
   return (
     <details className="rounded-md border border-hairline px-2 py-1.5" data-model-spec-comparison>
-      <summary className="min-h-7 cursor-pointer text-xs font-medium pointer-coarse:min-h-11">
-        {copy.specs}{spec !== undefined ? ` · ${sourceLabel(copy, spec.source)}` : ''}
+      <summary className="flex min-h-8 cursor-pointer flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-xs pointer-coarse:min-h-11">
+        <span className="min-w-0 break-words text-ink-soft">{spec === undefined ? copy.noSpec
+          : `${copy.matched} ${spec.provider} · ${spec.name} (${sourceLabel(copy, spec.source)}) · ${status}`}</span>
+        <span className="font-medium text-accent-ink">{action}</span>
       </summary>
-      <div className="space-y-2 pb-1">
-        {spec === undefined ? <p className="text-xs text-ink-soft">{copy.noSpec}</p> : (
-          <p className="break-all text-xs text-ink-soft">{spec.name} · {spec.id} · {spec.provider}</p>
-        )}
+      <div className="space-y-2 px-1 pt-2 pb-1">
         <label className="block space-y-1 text-xs text-ink-soft">
           <span>{copy.specSearch}</span>
           <input type="search" className={INPUT} value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -54,23 +60,25 @@ export function ModelSpecComparison({ copy, locale, model, origins, specs, onApp
             ))}
           </div>
         ) : null}
-        {spec === undefined ? null : <SpecDiff key={JSON.stringify(spec)} copy={copy} locale={locale} model={model} origins={origins} spec={spec} onApply={onApply} />}
+        {spec === undefined ? null : <SpecDiff key={JSON.stringify(spec)} copy={copy} locale={locale} model={model} origins={origins} spec={spec} suggestions={suggested} changed={changed} fillable={fillable > 0} onApply={onApply} />}
       </div>
     </details>
   );
 }
 
-function SpecDiff({ copy, locale, model, origins, spec, onApply }: {
+function SpecDiff({ copy, locale, model, origins, spec, suggestions, changed, fillable, onApply }: {
   copy: ProviderModelMessages;
   locale: string;
   model: ProviderModelDraft;
   origins: FieldOrigins;
   spec: ModelSpec;
+  suggestions: SpecValues;
+  changed: readonly SpecField[];
+  fillable: boolean;
   onApply: (spec: ModelSpec, fields?: ReadonlySet<SpecField>) => void;
 }) {
   const [checked, setChecked] = useState<ReadonlySet<SpecField>>(() => new Set());
   const scope = useId();
-  const suggestions = modelSpecValues(spec);
   const labels: Record<SpecField, string> = {
     displayName: copy.displayName,
     maxContextSize: copy.context,
@@ -79,15 +87,13 @@ function SpecDiff({ copy, locale, model, origins, spec, onApply }: {
     capabilities: copy.capabilities,
     supportEfforts: copy.efforts,
   };
-  const changed = SPEC_FIELDS.filter((field) => suggestions[field] !== undefined && !sameModelSpecValue(model[field], suggestions[field]));
   const overwrites = changed.filter((field) => checked.has(field) && origins[field] !== 'service');
-  const fillable = changed.some((field) => emptyModelSpecField(model, field, origins));
   const show = (value: SpecValues[SpecField], explicit: boolean) => {
     if (typeof value === 'number') return value === 0 ? copy.missing : value.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
     if (Array.isArray(value)) return value.join(', ') || (explicit ? '[]' : copy.missing);
     return value || copy.missing;
   };
-  if (changed.length === 0) return <p className="text-xs text-ink-soft">{copy.noChanges}</p>;
+  if (changed.length === 0) return null;
 
   return (
     <div className="space-y-2">
@@ -112,7 +118,7 @@ function SpecDiff({ copy, locale, model, origins, spec, onApply }: {
         ))}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={SECONDARY_BUTTON} disabled={!fillable} onClick={() => { onApply(spec); setChecked(new Set()); }}>{copy.fill}</button>
+        {fillable ? <button type="button" className={SECONDARY_BUTTON} onClick={() => { onApply(spec); setChecked(new Set()); }}>{copy.fill}</button> : null}
         <button type="button" className={SECONDARY_BUTTON} disabled={overwrites.length === 0} onClick={() => { onApply(spec, new Set(overwrites)); setChecked(new Set()); }}>{copy.apply}</button>
       </div>
     </div>
