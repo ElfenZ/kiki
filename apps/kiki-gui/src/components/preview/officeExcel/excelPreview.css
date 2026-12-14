@@ -157,7 +157,5 @@
   font-weight: 650;
 }
 .xlsx-sheets button:hover { text-decoration: underline; }
-@media (pointer: coarse) {
-  .xlsx-sheets button { min-height: 44px; }
-  .xlsx-close { width: 44px; height: 44px; }
-}
+:where(html[data-input='touch']) .xlsx-sheets button { min-height: 44px; }
+:where(html[data-input='touch']) .xlsx-close { width: 44px; height: 44px; }
