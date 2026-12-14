@@ -4,7 +4,7 @@ import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DiscoveredModel } from '@kiki/protocol';
+import type { DiscoveredModel, RefreshProviderModelsResponse } from '@kiki/protocol';
 import type { ProviderDraft } from '@kiki/session-core/settings';
 import { I18nProvider } from '../i18n';
 import type { ModelSpec } from '../lib/useModelSpecs';
@@ -12,14 +12,23 @@ import { blankProviderDraft, ProviderFields } from './ProviderFields';
 import { matchModelSpec } from './providerModelSpecs';
 import type { ModelProtocolChoice } from './settings/modelProtocolDraft';
 
-const { discover } = vi.hoisted(() => ({ discover: vi.fn<() => Promise<DiscoveredModel[]>>() }));
+const { discover, refreshProvider } = vi.hoisted(() => ({
+  discover: vi.fn<() => Promise<DiscoveredModel[]>>(),
+  refreshProvider: vi.fn<() => Promise<RefreshProviderModelsResponse>>(),
+}));
 const astra: ModelSpec = { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', provider: 'openai', source: 'official', context: 1_050_000, input: 922_000, output: 128_000, capabilities: ['thinking'] };
 const sol: ModelSpec = { id: 'gpt-6.3-sol', name: 'GPT-6.3 Sol', provider: 'openai', source: 'models.dev', context: 500_000, output: 64_000 };
 const shadowAstra: ModelSpec = { ...astra, provider: 'gateway', source: 'models.dev', context: 500_000, output: 32_000 };
-const specs = [shadowAstra, astra, sol];
+const sol62: ModelSpec = { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', provider: 'openai', source: 'models.dev', context: 1_050_000, input: 922_000, output: 128_000 };
+const vivgridSol: ModelSpec = { ...sol62, provider: 'vivgrid', context: 1_000_000, input: undefined };
+const conflicting: ModelSpec[] = [
+  { id: 'vendor/chat-v1', name: 'Gateway A', provider: 'gateway-a', source: 'models.dev', context: 100_000 },
+  { id: 'vendor/chat-v1', name: 'Gateway B', provider: 'gateway-b', source: 'models.dev', context: 200_000 },
+];
+const specs = [shadowAstra, astra, sol, vivgridSol, sol62, ...conflicting];
 vi.mock('../lib/useModelSpecs', () => ({ useModelSpecs: () => ({ specs }) }));
 vi.mock('../state/connection', () => {
-  const connection = { client: { discoverProviderDraft: discover } };
+  const connection = { client: { discoverProviderDraft: discover, refreshProvider } };
   return { useConnection: () => connection };
 });
 
@@ -32,6 +41,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('navigator', { language: 'en-US' });
   discover.mockReset();
+  refreshProvider.mockReset();
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -44,12 +54,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-function Harness({ start, initialModelId }: { start: ProviderDraft; initialModelId?: string }) {
+function Harness({ start, initialModelId, managed, oauthRefresh, onRefreshed }: {
+  start: ProviderDraft;
+  initialModelId?: string;
+  managed?: boolean;
+  oauthRefresh?: boolean;
+  onRefreshed?: () => Promise<void>;
+}) {
   const [draft, setDraft] = useState(start);
   const [protocols, setProtocols] = useState<readonly ModelProtocolChoice[]>([]);
   current = draft;
   return <QueryClientProvider client={queryClient}><I18nProvider>
-    <ProviderFields draft={draft} hasStoredKey={initialModelId !== undefined} refreshProviderId={initialModelId ? draft.id : undefined}
+    <ProviderFields draft={draft} hasStoredKey={initialModelId !== undefined} refreshProviderId={initialModelId || managed || oauthRefresh ? draft.id : undefined}
+      managed={managed} oauthRefresh={oauthRefresh} onRefreshed={onRefreshed}
       initialModelId={initialModelId} modelProtocols={protocols} onModelProtocolsChange={setProtocols} onChange={setDraft}
       renderModelSettings={(id) => <div data-extra-settings={id} />} />
   </I18nProvider></QueryClientProvider>;
@@ -104,6 +121,7 @@ describe('ProviderFields model management', () => {
     discover.mockResolvedValue([]);
     await click(byText('Test connection & pull models'));
     expect(discover).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'edge', baseUrl: '', apiKey: '' }));
+    expect(refreshProvider).not.toHaveBeenCalled();
     await type(inputFor('Display name', detail), 'My model');
     await type(inputFor('Model ID', detail), astra.id);
     expect(current.models[0]?.remoteId).toBe('unmatched');
@@ -132,6 +150,48 @@ describe('ProviderFields model management', () => {
     expect(document.activeElement?.textContent).toContain(sol.name);
   });
 
+  it('pulls managed Codex suggestions from the local OAuth cache without API-key discovery', async () => {
+    const id = 'managed:openai-codex';
+    refreshProvider.mockResolvedValue({
+      changed: [], failed: [], unchanged: [],
+      discovered: [{ provider_id: id, source: 'local_codex_cache', fetched_at: null, attempted_at: 1, models: [{ remote_id: sol62.id, max_input_size: 64_000 }] }],
+    });
+    queryClient.setQueryData(['discovered-models'], { items: [] });
+    await act(async () => root.render(<Harness start={{ ...blank(), id, baseUrl: '' }} managed />));
+    await click(byText('Test connection & pull models'));
+    expect(discover).not.toHaveBeenCalled();
+    expect(refreshProvider).toHaveBeenCalledWith(id, undefined);
+    expect(queryClient.getQueryState(['discovered-models'])?.isInvalidated).toBe(true);
+    expect(container.textContent).toMatch(/Codex.{0,25}cache/i);
+    await click(inputFor(sol62.id));
+    await click(byText('Add selected (1)'));
+    expect(current.models[0]).toMatchObject({ remoteId: sol62.id, maxContextSize: 1_050_000, maxInputSize: 64_000, maxOutputSize: 128_000 });
+  });
+
+  it('reports saved OAuth model additions and removals and refreshes the provider list', async () => {
+    const id = 'account';
+    const onRefreshed = vi.fn(async () => {});
+    refreshProvider.mockResolvedValue({ changed: [{ provider_id: id, provider_name: 'Account', added: 2, removed: 1 }], failed: [], unchanged: [] });
+    await act(async () => root.render(<Harness start={{ ...blank(), id }} oauthRefresh onRefreshed={onRefreshed} />));
+    await type(inputFor('Model ID'), 'unsaved-model');
+    await click(byText('Add ID'));
+    const unsaved = current;
+    await click(byText('Test connection & pull models'));
+    expect(discover).not.toHaveBeenCalled();
+    expect(refreshProvider).toHaveBeenCalledWith(id, undefined);
+    expect(onRefreshed).toHaveBeenCalledOnce();
+    expect(current).toBe(unsaved);
+    expect(container.textContent).toMatch(/2 added.*1 removed/i);
+  });
+
+  it('leaves conflicting model specs for the user to choose', async () => {
+    await act(async () => root.render(<Harness start={blank()} />));
+    await type(inputFor('Model ID'), 'vendor/chat-v1');
+    await click(byText('Add ID'));
+    expect(current.models[0]).toMatchObject({ remoteId: 'vendor/chat-v1', maxContextSize: 250_000, displayName: '' });
+    expect(container.querySelectorAll('[data-model-spec-comparison] [role="group"] button')).toHaveLength(2);
+  });
+
   it('drops a late discovery for the previous target and still allows manual add', async () => {
     let finish!: (models: DiscoveredModel[]) => void;
     discover.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
@@ -154,5 +214,20 @@ it('only auto-matches exact IDs, the verified alias, or a unique normalized ID',
   expect(matchModelSpec(specs, 'astra')).toBeUndefined();
   expect(matchModelSpec(specs, astra.id)).toBe(astra);
   expect(matchModelSpec([astra, { ...astra, context: 500_000 }], astra.id)).toBeUndefined();
-  expect(matchModelSpec([sol, { ...sol, provider: 'another', context: 800_000 }], sol.id)).toBeUndefined();
+});
+
+it('prefers the unique first-party Sol entry for exact and normalized IDs without crossing versions or variants', () => {
+  for (const id of [sol62.id, 'GPT-6.2 Sol', '6.2 sol']) expect(matchModelSpec(specs, id)).toBe(sol62);
+  expect(matchModelSpec(specs, '6.3 sol')).toBe(sol);
+  expect(matchModelSpec(specs, '6.2 terra')).toBeUndefined();
+  for (const suffix of ['pro', 'fast', 'healthcare']) expect(matchModelSpec(specs, `6.2 sol ${suffix}`)).toBeUndefined();
+});
+
+it('accepts matching limits without a first-party record, but treats each missing or conflicting limit as ambiguous', () => {
+  const row = { ...sol62, provider: 'gateway' };
+  const others = { ...row, provider: 'other' };
+  expect(matchModelSpec([row, others], 'GPT-6.2 Sol')).toBe(row);
+  for (const limit of ['context', 'input', 'output'] as const) {
+    expect(matchModelSpec([row, { ...others, [limit]: undefined }], row.id)).toBeUndefined();
+  }
 });

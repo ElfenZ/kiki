@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -84,6 +85,51 @@ describe('configured provider API key resolution', () => {
     expect(reads).toEqual(['EXAMPLE_PROVIDER_KEY']);
     expect(resolveConfiguredProviderApiKey({ apiKeyEnv: 'EXAMPLE_PROVIDER_KEY', env: { EXAMPLE_PROVIDER_KEY: '' } }, { apiKey: 'legacy-fixture' }, runtimeEnv)).toEqual({ apiKey: undefined, envName: 'EXAMPLE_PROVIDER_KEY' });
     expect(reads).toEqual(['EXAMPLE_PROVIDER_KEY']);
+  });
+});
+
+describe('draft provider probe URLs', () => {
+  const models = { data: [{ id: 'gateway-model' }] };
+  const scenarios = [
+    { name: 'retries an HTML homepage with /v1/models', type: 'anthropic', basePath: '/', first: 200, alternate: 200, outcome: 'success' },
+    { name: 'retries invalid JSON with /v1/models', type: 'openai', basePath: '/', first: 200, alternate: 200, outcome: 'success' },
+    { name: 'retries 404 with /v1/models', type: 'openai', basePath: '/', first: 404, alternate: 200, outcome: 'success' },
+    { name: 'retries 405 with /v1/models', type: 'openai_responses', basePath: '/', first: 405, alternate: 200, outcome: 'success' },
+    { name: 'reports a non-model endpoint when both paths serve HTML', type: 'anthropic', basePath: '/', first: 200, alternate: 200, outcome: 'endpoint' },
+    { name: 'does not append /v1 twice', type: 'anthropic', basePath: '/v1/', first: 200, alternate: undefined, outcome: 'endpoint' },
+    { name: 'reports a 401 on the alternate path instead of the HTML error', type: 'anthropic', basePath: '/', first: 200, alternate: 401, outcome: 'unauthorized' },
+    { name: 'does not retry a 401 on the initial path', type: 'openai_responses', basePath: '/', first: 401, alternate: undefined, outcome: 'unauthorized' },
+  ];
+
+  it.each(scenarios)('$name', async ({ type, basePath, first, alternate, outcome }) => {
+    const paths: Array<string | undefined> = [];
+    const credentials: unknown[] = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url);
+      credentials.push(type === 'anthropic' ? req.headers['x-api-key'] : req.headers.authorization);
+      const fallback = paths.length > 1;
+      const status = (fallback ? alternate : first) ?? 500;
+      const invalid = status === 200 && (!fallback || outcome === 'endpoint');
+      res.writeHead(status, { 'content-type': invalid && type === 'anthropic' ? 'text/html; charset=utf-8' : 'application/json' });
+      res.end(invalid ? '<html>Homepage</html>' : JSON.stringify(models));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string') throw new Error('Expected a TCP address');
+      const result = await probeProviderModels({ type, baseUrl: `http://127.0.0.1:${address.port}${basePath}`, apiKey: 'fixture-key' });
+      expect(paths).toEqual(alternate === undefined ? [`${basePath}models`] : ['/models', '/v1/models']);
+      expect(credentials).toEqual(paths.map(() => type === 'anthropic' ? 'fixture-key' : 'Bearer fixture-key'));
+      if (outcome === 'success') {
+        expect(result).toEqual({ ok: true, models: ['gateway-model'], details: [{ remoteId: 'gateway-model' }] });
+      } else if (outcome === 'endpoint') {
+        expect(result).toEqual({ ok: false, error: { kind: 'endpoint', message: 'Provider endpoint did not return a JSON model list.' } });
+      } else {
+        expect(result).toEqual({ ok: false, error: { kind: 'unauthorized', status: 401, message: 'Provider rejected the credentials (HTTP 401).' } });
+      }
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
   });
 });
 
