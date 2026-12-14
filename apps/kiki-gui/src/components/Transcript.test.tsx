@@ -12807,7 +12807,7 @@ describe('virtualizer scroll row-measurement guards and compact assistant row ac
   });
 
   it('falls back to the first surviving row of the same turnId when the top visible partial stub splits into multiple rows', async () => {
-    const head = virtualBlocks(20, 'split-head');
+    const head = virtualBlocks(5, 'split-head');
     const partialStub: Block = {
       ...assistantBlock('split-t20-stub', 'Partial stub at viewport top'),
       turnId: 't20',
@@ -12817,8 +12817,8 @@ describe('virtualizer scroll row-measurement guards and compact assistant row ac
     await renderSettled(root, virtualTranscript(transcriptState([...head, partialStub, ...tail])));
     const scroll = container.querySelector<HTMLElement>('[data-transcript-scroll]')!;
     await settleVirtualizer();
-    // Scroll directly onto row 20 (partialStub) + 12px inset.
-    await setTranscriptScroll(scroll, 24 + 20 * (120 + 16) + 12);
+    // Mount the stub in the top window before scrolling to its measured offset.
+    await setTranscriptScroll(scroll, 0);
     await settleVirtualizer();
     const stubEl = container.querySelector<HTMLElement>('[data-block-id="split-t20-stub"]')!;
     expect(stubEl).not.toBeNull();
