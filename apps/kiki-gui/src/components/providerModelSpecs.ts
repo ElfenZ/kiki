@@ -4,22 +4,45 @@ import type { ModelSpec } from '../lib/useModelSpecs';
 // Keep version numbers, variant suffixes and vendor namespaces in the key.
 const normalizeId = (value: string) => value.trim().toLowerCase().replaceAll(/[-_\s]+/g, '-');
 const ASTRA_ID = 'gpt-6.3-astra';
+const FIRST_PARTY_PROVIDERS = [
+  [/^(?:gpt-|o\d|chatgpt|codex)/, 'openai'],
+  [/^claude/, 'anthropic'],
+  [/^(?:gemini|gemma)/, 'google'],
+  [/^grok/, 'xai'],
+  [/^deepseek/, 'deepseek'],
+  [/^kimi/, 'moonshotai'],
+  [/^glm/, 'zai'],
+  [/^qwen/, 'alibaba'],
+  [/^(?:mistral|codestral|magistral)/, 'mistral'],
+] as const;
+
+function chooseModelSpec(candidates: readonly ModelSpec[], normalizedId: string): ModelSpec | undefined {
+  const first = candidates[0];
+  if (first === undefined || candidates.length === 1) return first;
+  const provider = FIRST_PARTY_PROVIDERS.find(([prefix]) => prefix.test(normalizedId))?.[1];
+  const originals = candidates.filter((spec) => spec.provider === provider);
+  if (originals.length === 1) return originals[0];
+  return candidates.every((spec) => spec.context === first.context && spec.input === first.input && spec.output === first.output)
+    ? first : undefined;
+}
 
 export function matchModelSpec(specs: readonly ModelSpec[], remoteId: string): ModelSpec | undefined {
   const id = remoteId.trim();
   const normalized = normalizeId(id);
   if (!normalized) return undefined;
   if (normalized === ASTRA_ID || normalized === '6.3-astra') {
-    // The verified OpenAI entry owns this alias and its limits; directory
-    // rows with the same ID can describe different providers' variants.
+    // The verified OpenAI entry owns this alias and its limits.
     const official = specs.filter((spec) => spec.id === ASTRA_ID && spec.provider === 'openai' && spec.source === 'official');
     if (official.length === 1) return official[0];
   }
   const exact = specs.filter((spec) => spec.id === id);
-  if (exact.length > 0) return exact.length === 1 ? exact[0] : undefined;
-  const matchId = normalized === '6.3-astra' ? ASTRA_ID : normalized;
-  const candidates = specs.filter((spec) => normalizeId(spec.id) === matchId);
-  return candidates.length === 1 ? candidates[0] : undefined;
+  if (exact.length > 0) return chooseModelSpec(exact, normalized);
+  const candidates = specs.filter((spec) => normalizeId(spec.id) === normalized);
+  if (candidates.length > 0) return chooseModelSpec(candidates, normalized);
+  // Accept shorthand such as “6.2 Sol” only against the full versioned GPT ID.
+  if (!/^\d+\.\d+-[a-z][a-z0-9-]*$/.test(normalized)) return undefined;
+  const gptId = `gpt-${normalized}`;
+  return chooseModelSpec(specs.filter((spec) => normalizeId(spec.id) === gptId), gptId);
 }
 
 export function searchModelSpecs(specs: readonly ModelSpec[], query: string): ModelSpec[] {

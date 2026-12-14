@@ -718,6 +718,8 @@ export function ProviderFields({
   managed = false,
   idLocked = false,
   refreshProviderId,
+  oauthRefresh = false,
+  onRefreshed,
   catalogModels = [],
   modelProtocols,
   onModelProtocolsChange,
@@ -741,8 +743,11 @@ export function ProviderFields({
    * fields only (in-place renaming is not part of this slice).
    */
   idLocked?: boolean;
-  /** Lets read-only discovery use the configured credential on the server. */
+  /** Lets discovery use the configured connection on the server. */
   refreshProviderId?: string;
+  /** Saved OAuth connections use the account-aware refresh even outside the managed UI. */
+  oauthRefresh?: boolean;
+  onRefreshed?: () => Promise<void>;
   catalogModels?: readonly ProviderModelCatalogChoice[];
   /**
    * Per-row request format choices, index-aligned with `draft.models`. The
@@ -765,6 +770,8 @@ export function ProviderFields({
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
   const { client } = useConnection();
+  const queryClient = useQueryClient();
+  const accountRefresh = managed || oauthRefresh;
   const { specs } = useModelSpecs(false);
   const customProfiles = useCustomIdentityChoices();
   const idIssue = fieldIssue?.field === 'id' ? issueText(locale, fieldIssue.issue) : null;
@@ -780,7 +787,7 @@ export function ProviderFields({
     setProbeFeedback(null);
     setProbing(false);
     return () => { probeGeneration.current += 1; };
-  }, [client, refreshProviderId, draft.baseUrl, draft.apiKey, draft.clearApiKey, draft.type]);
+  }, [client, refreshProviderId, accountRefresh, draft.baseUrl, draft.apiKey, draft.clearApiKey, draft.type]);
 
   const [keyEditing, setKeyEditing] = useState(false);
   useEffect(() => { setKeyEditing(false); }, [baselineApiKey, hasStoredKey, apiKeyEnv, revealKey]);
@@ -894,6 +901,47 @@ export function ProviderFields({
     setProbing(true);
     setProbeFeedback(null);
     try {
+      if (accountRefresh) {
+        if (refreshProviderId === undefined) {
+          setProbeFeedback({ tone: 'info', text: t('st.fetchModels.serverUnsupported') });
+          return;
+        }
+        if (draft.baseUrl !== catalogTarget.baseUrl || draft.type !== catalogTarget.type) {
+          setProbeFeedback({ tone: 'info', text: t('st.fetchModels.unsavedTarget') });
+          return;
+        }
+        // Account credentials and local Codex cache are resolved by the server.
+        const result = await client.refreshProvider(refreshProviderId, undefined);
+        await queryClient.invalidateQueries({ queryKey: ['discovered-models'] });
+        const change = result.changed.find((entry) => entry.provider_id === refreshProviderId);
+        const failure = result.failed.find((entry) => entry.provider === refreshProviderId);
+        if (failure !== undefined) throw new Error(failure.reason);
+        if (change !== undefined) await onRefreshed?.();
+        if (probeGeneration.current !== generation) return;
+
+        const suggestions = result.discovered?.find((group) => group.provider_id === refreshProviderId);
+        if (suggestions !== undefined) setLocalSuggestions(suggestions.models);
+        if (change !== undefined) {
+          setProbeFeedback({ tone: 'success', text: t('st.fetchModels.serverChanged', { added: change.added, removed: change.removed }) });
+        } else if (suggestions !== undefined) {
+          const count = suggestions.models.length;
+          const text = suggestions.source === 'local_codex_cache'
+            ? count === 0
+              ? t('st.fetchModels.localCodexCacheEmpty')
+              : suggestions.fetched_at === null
+                ? t('st.fetchModels.localCodexCacheUndated', { count })
+                : t('st.fetchModels.localCodexCache', { count, date: new Date(suggestions.fetched_at).toLocaleDateString(locale) })
+            : count === 0
+              ? t('st.fetchModels.noNewSuggestions')
+              : t('st.fetchModels.suggestions', { count });
+          setProbeFeedback({ tone: 'success', text });
+        } else {
+          setProbeFeedback(result.unchanged.includes(refreshProviderId)
+            ? { tone: 'success', text: t('st.fetchModels.serverUnchanged') }
+            : { tone: 'info', text: t('st.fetchModels.serverUnsupported') });
+        }
+        return;
+      }
       const models = await client.discoverProviderDraft({
         type: draft.type,
         baseUrl: draft.baseUrl,
@@ -1576,6 +1624,8 @@ export function ProviderEditor({
             managed={managed}
             idLocked
             refreshProviderId={provider.id}
+            oauthRefresh={accountMethod !== undefined || savedProvider.oauth !== undefined || savedProvider.model_source === 'oauth-catalog'}
+            onRefreshed={onSaved}
             catalogModels={catalogModels}
             modelProtocols={modelProtocols}
             onModelProtocolsChange={setModelProtocols}
