@@ -1,6 +1,11 @@
 export const PROVIDER_ID = 'edge-z';
 export const ASTRA_ID = 'gpt-6.3-astra';
 export const ASTRA_LIMITS = { context: 1_050_000, input: 922_000, output: 128_000 };
+export const SOL_ID = 'gpt-6.3-sol';
+// Synthetic Sol values distinguish it from Astra without claiming vendor limits.
+export const SOL_LIMITS = { context: 200_000, input: 168_000, output: 32_000 };
+export const NEW_PROVIDER_URL = 'https://proof-new.example.test/v1';
+export const newProviderModels = [{ remote_id: 'proof-new-chat', display_name: 'Proof New Chat' }];
 export const PROVIDER_ORDER = ['edge-cn-an', 'edge-cn', 'edge-z', 'edge-a', 'edge-b', 'edge-g', 'edge-paused', 'edge-paused-d'];
 export const SAVED_MODEL = { remote_id: 'gpt-6.2-astra', display_name: 'GPT‑6.2 Astra', max_context_size: 262_144 };
 
@@ -27,15 +32,18 @@ const fixtureCatalogTime = Date.UTC(2026, 11, 13, 4);
 // Discovery supplies IDs and names, deliberately without limits. Only the
 // separate specs endpoint can supply the three Astra values to the draft.
 const discovered = [
-  { remote_id: 'gpt-6.3-sol', display_name: 'GPT-6.3 Sol' },
-  { remote_id: ASTRA_ID, display_name: '6.3 Astra' },
-  { remote_id: 'fixture-model-10', display_name: 'Fixture Model 10' },
-  { remote_id: 'fixture-model-2', display_name: 'Fixture Model 2' },
+  { remote_id: SOL_ID, display_name: 'GPT-6.3 Sol' },
+  { remote_id: ASTRA_ID, display_name: 'GPT-6.3 Astra' },
+  ...Array.from({ length: 125 }, (_, index) => {
+    const n = 125 - index;
+    return { remote_id: `fixture-model-${n}`, display_name: `Fixture Model ${n}` };
+  }),
 ];
 export const modelSpecs = {
   specs: [
     { id: SAVED_MODEL.remote_id, name: SAVED_MODEL.display_name, provider: 'OpenAI', context: SAVED_MODEL.max_context_size, source: 'models.dev' },
-    { id: ASTRA_ID, name: 'GPT-6.3 Astra', provider: 'OpenAI', ...ASTRA_LIMITS, source: 'official' },
+    { id: ASTRA_ID, name: 'GPT-6.3 Astra', provider: 'OpenAI', ...ASTRA_LIMITS, capabilities: ['thinking', 'tool_use', 'image_in'], efforts: ['medium', 'high'], source: 'official' },
+    { id: SOL_ID, name: 'GPT-6.3 Sol', provider: 'Fixture', ...SOL_LIMITS, source: 'models.dev' },
   ],
   last_success: fixtureCatalogTime,
   refresh_due: false,

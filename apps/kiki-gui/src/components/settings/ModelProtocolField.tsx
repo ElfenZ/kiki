@@ -40,7 +40,7 @@ function originText(label: string, source: BindingOrigin, envName: string | unde
   return `${label} (${envName})`;
 }
 
-export function ModelProtocolField({ model, value, resolved, source, endpointSource, authSource, endpointEnv, authEnv, onChange, disabled = false }: {
+export function ModelProtocolField({ model, value, resolved, source, endpointSource, authSource, endpointEnv, authEnv, onChange, disabled = false, inProviderDialog = false }: {
   /** Alias or remote id, only for the accessible name. */
   model: string;
   value: ModelProtocolChoice;
@@ -59,15 +59,18 @@ export function ModelProtocolField({ model, value, resolved, source, endpointSou
   authEnv?: string;
   onChange: (next: ModelProtocolChoice) => void;
   disabled?: boolean;
+  inProviderDialog?: boolean;
 }) {
   const { t } = useI18n();
   const inheritLabel = resolved === undefined
-    ? t('st.modelProtocol.inherit')
-    : t('st.modelProtocol.inheritResolved', { format: t(MODEL_PROTOCOL_LABEL[resolved]) });
+    ? t(inProviderDialog ? 'st.providers.inheritProtocol' : 'st.modelProtocol.inherit')
+    : t(inProviderDialog ? 'st.providers.inheritProtocolResolved' : 'st.modelProtocol.inheritResolved', { format: t(MODEL_PROTOCOL_LABEL[resolved]) });
   const choices: { value: ModelProtocolChoice; label: string; hint?: string }[] = [
     { value: 'inherit', label: inheritLabel },
     ...MODEL_PROTOCOLS.map((protocol) => ({ value: protocol, label: t(MODEL_PROTOCOL_LABEL[protocol]), hint: protocol })),
   ];
+  const originLabel = (origin: BindingOrigin) => t(inProviderDialog && origin === 'provider'
+    ? 'st.providers.bindingOrigin' : ORIGIN_LABEL[origin]);
   const effectiveFormat = value === 'inherit' ? resolved : value;
   const effectiveSource = value === 'inherit' ? source : 'model';
   return (
@@ -85,8 +88,8 @@ export function ModelProtocolField({ model, value, resolved, source, endpointSou
               })}
               {endpointSource !== undefined || authSource !== undefined
                 ? ` · ${t('st.modelProtocol.bindingOrigins', {
-                  endpoint: originText(t(ORIGIN_LABEL[endpointSource ?? 'none']), endpointSource ?? 'none', endpointEnv),
-                  credential: originText(t(ORIGIN_LABEL[authSource ?? 'none']), authSource ?? 'none', authEnv),
+                  endpoint: originText(originLabel(endpointSource ?? 'none'), endpointSource ?? 'none', endpointEnv),
+                  credential: originText(originLabel(authSource ?? 'none'), authSource ?? 'none', authEnv),
                 })}`
                 : ''}
             </span>

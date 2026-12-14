@@ -108,19 +108,19 @@ export function CatalogImportPicker({
       <Hint>{t('st.catalog.intro')}</Hint>
       {total > 0 ? (
         <div className="max-w-[420px]">
-          <SearchField value={query} onChange={setQuery} placeholder={t('st.catalog.searchPlaceholder')} ariaLabel={t('st.catalog.searchAria')} />
+          <SearchField value={query} onChange={setQuery} placeholder={t('st.providers.catalogSearch')} ariaLabel={t('st.providers.catalogSearch')} />
         </div>
       ) : null}
       {catalog.isLoading ? <Hint>{t('st.catalog.loading')}</Hint> : null}
       {catalog.isError ? (
         <div className="flex flex-wrap items-center gap-3">
-          <FeedbackLine feedback={{ tone: 'error', text: t('st.catalog.loadFailed', { detail: errorText(locale, catalog.error) }) }} />
+          <FeedbackLine feedback={{ tone: 'error', text: t('st.providers.catalogLoadFailed', { detail: errorText(locale, catalog.error) }) }} />
           <button type="button" className={SECONDARY_BUTTON} onClick={() => void catalog.refetch()}>{t('common.retry')}</button>
         </div>
       ) : null}
       {catalog.isSuccess && total === 0 ? <Hint>{t('st.catalog.empty')}</Hint> : null}
       {total > 0 && items.length === 0 ? (
-        <p data-catalog-no-match className="text-[12px] text-ink-faint">{t('st.catalog.noMatch', { query: query.trim() })}</p>
+        <p data-catalog-no-match className="text-[12px] text-ink-faint">{t('st.providers.catalogNoMatch', { query: query.trim() })}</p>
       ) : null}
       {items.length > 0 ? (
         <ul data-catalog-list className="max-h-[420px] overflow-y-auto rounded-lg border border-hairline bg-panel">

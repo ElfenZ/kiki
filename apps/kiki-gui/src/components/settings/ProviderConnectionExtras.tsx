@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { errorText } from '@kiki/session-core/i18n';
 import { useI18n } from '../../i18n';
 import { useConnection } from '../../state/connection';
+import type { ProviderWrites } from '../ProviderFields';
 import { FeedbackLine, Hint, InlineError, type Feedback } from '../controls';
 import { useDirtyReporter } from '../dirtyGuard';
 import { Icon } from '../icons';
@@ -133,7 +134,11 @@ function NamedValues({ kind, entries, onChange, disabled, issueId }: {
  * OAuth credential storage as a read-only status. Saves on its own, like the
  * generation defaults beside it.
  */
-export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: string; onSaved?: () => Promise<void> }) {
+export function ProviderConnectionExtras({ providerId, onSaved, providerWrites }: {
+  providerId: string;
+  onSaved?: () => Promise<void>;
+  providerWrites?: ProviderWrites;
+}) {
   const { client } = useConnection();
   const { t, locale } = useI18n();
   const queryClient = useQueryClient();
@@ -161,7 +166,7 @@ export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: 
     setIssueId(null);
   };
   useEffect(() => {
-    if (entity === undefined || saving || dirty || entity.revision === revision) return;
+    if (entity === undefined || dirty || saving || entity.revision === revision) return;
     reset();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- reset reads the same entity
   }, [entity, dirty, saving, revision]);
@@ -170,19 +175,24 @@ export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: 
   if (entity === undefined) return <Hint>{t('st.runtime.loading')}</Hint>;
 
   const save = async () => {
+    if (saving || providerWrites?.busy === true) return;
     const unnamed = [...headers, ...env].find((entry) => !entry.stored && entry.name.trim() === '' && entry.value.mode === 'set');
     if (unnamed !== undefined) { setIssueId(unnamed.id); return; }
+    const release = providerWrites?.tryAcquire();
+    if (providerWrites !== undefined && release === undefined) return;
+    const baseRevision = providerWrites?.revisionFrom(revision) ?? revision;
     setSaving(true);
     setFeedback(null);
     try {
       const customHeaders = namedPatch(headers, entity.custom_header_keys ?? []);
       const envPatch = namedPatch(env, entity.env_keys ?? []);
-      await client.updateProvider(providerId, {
-        base_revision: revision,
+      const updated = await client.updateProvider(providerId, {
+        base_revision: baseRevision,
         ...(source !== storedSource ? { model_source: source === 'inherit' ? null : source } : {}),
         ...(customHeaders === undefined ? {} : { custom_headers: customHeaders }),
         ...(envPatch === undefined ? {} : { env: envPatch }),
       });
+      providerWrites?.acknowledge(baseRevision, updated);
       const fresh = await query.refetch();
       if (fresh.data !== undefined) {
         setSource(fresh.data.model_source ?? 'inherit');
@@ -198,6 +208,7 @@ export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: 
       setFeedback({ tone: 'error', text: errorText(locale, error) });
     } finally {
       setSaving(false);
+      release?.();
     }
   };
 
@@ -233,7 +244,7 @@ export function ProviderConnectionExtras({ providerId, onSaved }: { providerId: 
           })}
         </p>
       ) : null}
-      <SettingsDraftFooter saved={justSaved} id={`provider-extras-${providerId}`} dirty={dirty} saving={saving}
+      <SettingsDraftFooter saved={justSaved} id={`provider-extras-${providerId}`} dirty={dirty} saving={saving} saveDisabled={providerWrites?.busy}
         onSave={() => void save()} onDiscard={() => { reset(); setFeedback(null); }} />
       <FeedbackLine feedback={feedback} />
     </div>

@@ -7,7 +7,8 @@ import { createServer } from 'vite';
 import { FIXTURE_TOKEN, startFixtureServer } from './fixture-server.mjs';
 import { applyFixtureTheme } from './lib/theme-preference.mjs';
 import {
-  ASTRA_ID, ASTRA_LIMITS, modelSpecs, PROVIDER_ID, PROVIDER_ORDER, SAVED_MODEL,
+  ASTRA_ID, ASTRA_LIMITS, modelSpecs, NEW_PROVIDER_URL, newProviderModels, PROVIDER_ID, PROVIDER_ORDER,
+  SAVED_MODEL, SOL_ID, SOL_LIMITS,
 } from '../fixtures/provider-management.scenario.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -50,8 +51,17 @@ async function isolate(context, web, fixture) {
       await route.fulfill({ json: {} });
       return;
     }
-    const headers = { 'access-control-allow-origin': web };
-    const ok = (data) => route.fulfill({ headers, json: { code: 0, msg: 'ok', data, request_id: 'provider-management-proof' } });
+    const ok = (data) => route.fulfill({ headers: { 'access-control-allow-origin': web },
+      json: { code: 0, msg: 'ok', data, request_id: 'provider-management-proof' } });
+    if (pathname === '/api/providers:probe' && request.method() === 'POST') {
+      if (request.postDataJSON().base_url !== NEW_PROVIDER_URL) {
+        unexpected.push('model probe used an unexpected endpoint');
+        await route.abort();
+        return;
+      }
+      await ok({ ok: true, models: newProviderModels.map((model) => model.remote_id), details: newProviderModels });
+      return;
+    }
     if (pathname === '/api/catalog/model-specs' && ['GET', 'POST'].includes(request.method())) {
       await ok(modelSpecs);
       return;
@@ -101,88 +111,207 @@ async function walk(page, url, { theme, width }, shot) {
   await search.fill('');
   await list.locator('[data-connection-row="edge-a"]').waitFor();
 
-  const dialog = page.locator('[data-edit-connection-panel]').getByRole('dialog');
-  const panes = dialog.locator('[data-provider-model-panes]');
-  const available = panes.getByRole('region', exact('可选模型'));
-  const availableToggle = panes.getByRole('button', exact('可选模型'));
-  const selectedToggle = panes.getByRole('button', { name: /^已选模型/ });
-  const saved = panes.getByRole('button', { name: /gpt-6\.2-astra/ });
-  const astra = panes.getByRole('button', { name: new RegExp(ASTRA_ID.replaceAll('.', '\\.')) });
-  const footer = dialog.locator('footer');
-  const cancel = footer.getByRole('button', exact('取消'));
-  const narrow = width === 390;
-  await manage.click();
-  await panes.waitFor();
-  await cancel.waitFor();
-  await footer.getByRole('button', { name: /^保存/ }).waitFor();
-  await shot('02-edit-dialog');
+  await walkDialogs(page, width, shot, list, manage);
+}
 
-  if (narrow) {
-    await selectedToggle.click();
-    await saved.waitFor();
-    await available.waitFor({ state: 'hidden' });
-    await shot('03-narrow-selected');
-    await availableToggle.click();
-    await saved.waitFor({ state: 'hidden' });
-  }
-  const astraCandidate = available.getByRole('checkbox', { name: /6\.3 Astra/ });
-  await astraCandidate.waitFor();
-  await panes.scrollIntoViewIfNeeded();
-  await noOverflow(dialog);
-  if (!narrow) {
-    const selected = panes.getByRole('region', { name: /^已选模型/ });
-    const [left, right] = await Promise.all([available.boundingBox(), selected.boundingBox()]);
-    assert.ok(left && right && left.x + left.width <= right.x + 1 && Math.abs(left.y - right.y) <= 2,
-      'available and selected panels must sit side by side');
-  }
-  await shot(narrow ? '04-narrow-available' : '03-two-panes');
+const providerDialog = (page, mode) => page.locator(`[data-${mode}-connection-panel]`).getByRole('dialog');
+const tab = (dialog, name) => dialog.locator(`[role="tab"][data-provider-tab="${name}"]`);
+const panel = (dialog, name) => dialog.locator(`[role="tabpanel"][data-provider-panel="${name}"]`);
+const selected = (dialog, name) => dialog.locator(`[data-provider-tab="${name}"][aria-selected="true"]`).waitFor();
+const focused = (scope, selector) => scope.locator(`${selector}:focus`).waitFor();
+const baseUrl = '[data-provider-focus="baseUrl"]';
 
-  await available.getByRole('searchbox', exact('搜索可选模型')).fill('6.3');
-  await astraCandidate.check();
-  await available.getByRole('checkbox', { name: /6\.3 Sol/ }).check();
-  await available.getByRole('button', exact('添加所选 (2)')).click();
-  await saved.click();
-  const detail = panes.locator('[data-provider-model-detail]');
-  const contextLimit = detail.getByRole('spinbutton', exact('上下文窗口'));
-  const inputLimit = detail.getByRole('spinbutton', exact('最大输入'));
-  const outputLimit = detail.getByRole('spinbutton', exact('最大输出'));
-  const contextTokens = async () => {
-    const unit = await detail.locator('[data-context-unit-choice][aria-pressed="true"]').getAttribute('data-context-unit-choice');
-    return Number(await contextLimit.inputValue()) * { tokens: 1, K: 1000, M: 1_000_000 }[unit];
-  };
-  await contextLimit.waitFor();
-  assert.equal(await contextTokens(), SAVED_MODEL.max_context_size);
-  await shot('05-saved-model-detail');
-  const back = panes.getByRole('button', exact('返回已选模型'));
-  await back.click();
-  await panes.getByRole('button', { name: /gpt-6\.3-sol/ }).click();
-  assert.equal(await inputLimit.inputValue(), '', 'Sol must not inherit the Astra input limit');
-  assert.equal(await outputLimit.inputValue(), '', 'Sol must not inherit the Astra output limit');
-  await back.click();
-  await astra.click();
-  assert.equal(await detail.getByRole('textbox', exact('模型 ID')).inputValue(), ASTRA_ID);
-  assert.deepEqual({
-    context: await contextTokens(), input: Number(await inputLimit.inputValue()), output: Number(await outputLimit.inputValue()),
-  }, ASTRA_LIMITS, `${ASTRA_ID}: context, input, output`);
-  await contextLimit.scrollIntoViewIfNeeded();
-  await noOverflow(dialog);
-  await shot('06-astra-autofill');
-
-  await cancel.click();
-  const confirm = page.getByRole('alertdialog');
+async function discard(page, dialog, entry, shot, name) {
+  await dialog.locator('footer').getByRole('button', exact('取消')).click();
+  const confirm = page.getByRole('alertdialog').getByRole('button', exact('丢弃并离开'));
   await confirm.waitFor();
-  await shot('07-discard-confirmation');
-  await confirm.getByRole('button', exact('丢弃并离开')).click();
+  await shot(name);
+  await confirm.click();
   await dialog.waitFor({ state: 'hidden' });
-  await row.locator('[data-provider-manage]:focus').waitFor();
-  await shot('08-cancelled');
+  const handle = await entry.elementHandle();
+  try {
+    await page.waitForFunction((el) => document.activeElement === el, handle, { timeout: 12_000 });
+  } finally {
+    await handle.dispose();
+  }
+}
+
+async function walkDialogs(page, width, shot, list, manage) {
+  const edit = providerDialog(page, 'edit');
+  const models = panel(edit, 'models');
+  const detail = models.locator('[data-provider-model-detail]');
+  const modelSearch = models.getByRole('textbox', exact('搜索或输入模型 ID'));
+  const results = models.locator('[data-provider-model-results]');
+  const candidates = results.getByRole('checkbox');
+  const modelRow = (name) => models.locator('[data-provider-model-row]').filter({ hasText: name });
+  const saved = modelRow(SAVED_MODEL.display_name);
+  const limits = async () => Object.fromEntries(await Promise.all([
+    ['context', '上下文窗口'], ['input', '最大输入'], ['output', '最大输出'],
+  ].map(async ([key, label]) => [key, Number((await detail.getByRole('textbox', exact(label)).inputValue()).replaceAll(',', ''))])));
+  const back = models.getByRole('button', exact('返回已添加模型'));
+  const narrow = width === 390;
+
   await manage.click();
-  await panes.waitFor();
-  if (narrow) await selectedToggle.click();
+  await selected(edit, 'models');
+  assert.deepEqual(await edit.getByRole('tab').allTextContents(), ['模型', '接口与密钥', '高级']);
+  await modelSearch.waitFor();
   await saved.waitFor();
-  assert.equal(await astra.count(), 0, 'discarded Astra was still present on reopen');
-  await cancel.click();
-  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await modelSearch.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  }), true, 'model search must be usable on the first screen without scrolling');
+  if (!narrow) {
+    const preview = models.locator('[data-provider-model-detail-view="preview"]');
+    const heading = preview.getByRole('heading', exact(SAVED_MODEL.display_name));
+    await heading.waitFor();
+    const [left, right, listing] = await Promise.all([saved.boundingBox(), heading.boundingBox(), results.getByRole('list').boundingBox()]);
+    assert.ok(left && right && left.x + left.width <= right.x, 'first saved model and its preview must be side by side before clicking a row');
+    assert.ok(listing && listing.height <= 125, 'desktop candidate results must stay within the compact first-screen area');
+    assert.ok(await heading.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    }), 'saved model detail heading must be visible on the first screen');
+  } else {
+    await detail.waitFor({ state: 'hidden' });
+  }
+  await noOverflow(edit);
+  await shot('02-manage-models-first-screen');
+
+  await candidates.first().waitFor();
+  assert.equal(await candidates.count(), 60);
+  const more = results.getByRole('button', exact('显示更多'));
+  await more.click();
+  assert.equal(await candidates.count(), 120);
+  await more.click();
+  assert.equal(await candidates.count(), 127);
+  await more.waitFor({ state: 'hidden' });
+  await results.getByRole('checkbox', { name: /Fixture Model 125\b/ }).scrollIntoViewIfNeeded();
+  await shot('03-catalog-page-3');
+
+  await modelSearch.fill('6.3');
+  await results.getByRole('checkbox', { name: /6\.3 Astra/ }).check();
+  await results.getByRole('checkbox', { name: /6\.3 Sol/ }).check();
+  await results.getByRole('button', exact('添加所选 (2)')).click();
+  await results.getByRole('button', { name: /^获取结果/, expanded: false }).waitFor();
+  await candidates.first().waitFor({ state: 'hidden' });
+  await saved.click();
+  assert.equal((await limits()).context, SAVED_MODEL.max_context_size);
+  if (narrow) {
+    await saved.waitFor({ state: 'hidden' });
+    await models.locator('[data-provider-model-add]').waitFor({ state: 'hidden' });
+    await back.click();
+    await modelSearch.waitFor();
+    await focused(models, '[data-provider-model-row]');
+  }
+  await modelRow('GPT-6.3 Sol').click();
+  assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), SOL_ID);
+  assert.deepEqual(await limits(), SOL_LIMITS, SOL_ID);
+  if (narrow) await back.click();
+  await modelRow('6.3 Astra').click();
+  assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), ASTRA_ID);
+  assert.deepEqual(await limits(), ASTRA_LIMITS, ASTRA_ID);
+  const specSummary = detail.locator('[data-model-spec-comparison] summary');
+  await specSummary.getByText(/已匹配.*GPT-6\.3 Astra.*官方.*参数已与参考规格一致/).waitFor();
+  await specSummary.getByText('搜索其他规格', { exact: true }).waitFor();
+  assert.equal(await specSummary.getByText('查看并套用', { exact: true }).count(), 0);
+  for (const label of ['思考', '工具调用', '图片输入']) {
+    await detail.locator('[data-draft-model-capabilities]').getByText(label, { exact: true }).waitFor();
+  }
+  for (const label of ['中', '高']) await detail.getByText(label, { exact: true }).waitFor();
+  await detail.getByRole('button', exact('设为默认')).click();
+  await detail.locator('[data-provider-default-model][aria-pressed="true"]').waitFor();
+  if (!narrow) {
+    const [left, right] = await Promise.all([saved.boundingBox(), detail.boundingBox()]);
+    assert.ok(left && right && left.x + left.width <= right.x + 1, 'desktop list and detail must be side by side');
+  } else {
+    await models.locator('[data-provider-model-add]').waitFor({ state: 'hidden' });
+    await saved.waitFor({ state: 'hidden' });
+    const [context, input, output] = await Promise.all(['上下文窗口', '最大输入', '最大输出'].map((name) =>
+      detail.getByRole('textbox', exact(name)).boundingBox()));
+    assert.ok(context && input && output && context.y < input.y && Math.abs(input.y - output.y) <= 1
+      && context.width > input.width + output.width, 'narrow context must span its own row, above input and output');
+  }
+  await detail.locator('[data-provider-model-heading]').scrollIntoViewIfNeeded();
+  await noOverflow(edit);
+  await shot('04-astra-detail-starred');
+  const capacity = detail.getByRole('group', exact('容量'));
+  await capacity.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await shot('04b-astra-capacity-and-labels');
+
+  await tab(edit, 'models').press('ArrowRight');
+  await selected(edit, 'connection');
+  await focused(edit, '[data-provider-tab="connection"]:focus-visible');
+  const connection = panel(edit, 'connection');
+  assert.equal(await connection.locator(baseUrl).inputValue(), `https://${PROVIDER_ID}.example.test/v1`);
+  await connection.locator('[data-secret-field]').waitFor();
+  await detail.waitFor({ state: 'hidden' });
+  await shot('05-connection-keyboard-tab');
+
+  await tab(edit, 'advanced').click();
+  await selected(edit, 'advanced');
+  const advanced = panel(edit, 'advanced');
+  const remove = advanced.locator(`[data-provider-remove="${PROVIDER_ID}"]`);
+  const sections = ['[data-provider-focus="identity"]', '[data-provider-focus="images"]', '[data-generation-editor]', '[data-provider-extras]'];
+  for (const section of sections) await advanced.locator(section).waitFor();
+  await advanced.getByRole('heading', exact('决策用途')).waitFor();
+  assert.equal(await remove.evaluate((el) => el.closest('section') === el.closest('[role="tabpanel"]').lastElementChild), true);
+  await noOverflow(edit);
+  await shot('06-advanced-sections');
+  await remove.scrollIntoViewIfNeeded();
+  await shot('07-advanced-remove-at-bottom');
+
+  await tab(edit, 'connection').click();
+  await connection.locator(baseUrl).fill('not-an-absolute-url');
+  await tab(edit, 'models').click();
+  await edit.locator('[data-provider-save]').click();
+  await selected(edit, 'connection');
+  await focused(connection, baseUrl);
+  await tab(edit, 'connection').locator('[data-provider-tab-error]').waitFor();
+  await shot('08-validation-focus-address');
+
+  await discard(page, edit, manage, shot, '09-discard-edit');
+  await shot('10-edit-focus-restored');
+  await manage.click();
+  await selected(edit, 'models');
+  await saved.waitFor();
+  assert.equal(await models.locator('[data-provider-model-row]').count(), 1, 'discarded models must not reappear');
+  await edit.locator('footer').getByRole('button', exact('取消')).click();
+  await edit.waitFor({ state: 'hidden' });
+
+  await walkAdd(page, shot, list);
+}
+
+async function walkAdd(page, shot, list) {
+  const add = providerDialog(page, 'add');
+  const addEntry = page.locator('[data-add-connection]');
+  await addEntry.click();
+  await add.locator('[data-first-run-lane="key"]').click();
+  await add.locator('[data-first-run-key-elsewhere]').click();
+  await add.locator('[data-connection-source-choice="manual"]').click();
+  await add.locator('[data-provider-template="openai"]').click();
+  await selected(add, 'connection');
+  const connection = panel(add, 'connection');
+  const id = '[data-provider-focus="id"]';
+  const next = add.getByRole('button', exact('下一步：选择模型'));
+  await connection.locator(id).fill('');
+  await next.click();
+  await focused(connection, id);
+  await connection.getByText('请输入供应商 ID。', { exact: true }).waitFor();
+  await connection.locator(baseUrl).fill(NEW_PROVIDER_URL);
+  await connection.locator(id).fill('proof-new');
+  await shot('11-new-connection-first');
+  await next.click();
+  await selected(add, 'models');
+  const models = panel(add, 'models');
+  await focused(models, '[data-connection-test]');
+  await models.locator('[data-connection-test]').click();
+  await models.getByRole('checkbox', { name: /Proof New Chat/ }).check();
+  await models.getByRole('button', exact('添加所选 (1)')).click();
+  await models.getByRole('heading', exact('Proof New Chat')).waitFor();
+  await noOverflow(add);
+  await shot('12-new-model-selected-offline');
+  await discard(page, add, addEntry, shot, '13-discard-new');
+  assert.equal(await list.locator('[data-connection-row="proof-new"]').count(), 0);
 }
 
 async function main() {

@@ -18,6 +18,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { OAuthFlowSnapshot } from '@kiki/protocol';
 import { errorText } from '@kiki/session-core/i18n';
 import type { OAuthMethodStatus } from '../lib/client';
+import { useProviderDialog } from './ProviderDialog';
 import { useI18n } from '../i18n';
 import { useConnection } from '../state/connection';
 import type { Feedback } from './controls';
@@ -49,6 +50,7 @@ export interface OAuthFlowController {
 export function useOAuthFlow(onChanged?: () => Promise<void> | void): OAuthFlowController {
   const { client } = useConnection();
   const { t, locale } = useI18n();
+  const inProviderDialog = useProviderDialog() !== null;
   const queryClient = useQueryClient();
   const [active, setActive] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -85,13 +87,13 @@ export function useOAuthFlow(onChanged?: () => Promise<void> | void): OAuthFlowC
     }
     if (snapshot.status === 'authenticated' && !dismissed.includes(snapshot.flow_id)) {
       if (previousStatus.current === 'pending') {
-        setFeedback({ provider: snapshot.provider, value: { tone: 'success', text: t('st.oauth.authenticated') } });
+        setFeedback({ provider: snapshot.provider, value: { tone: 'success', text: t(inProviderDialog ? 'st.providers.signInComplete' : 'st.oauth.authenticated') } });
       }
       setDismissed((flows) => [...flows, snapshot.flow_id]);
       void refresh();
     }
     previousStatus.current = snapshot.status;
-  }, [snapshot, dismissed, refresh, t]);
+  }, [snapshot, dismissed, refresh, t, inProviderDialog]);
 
   const start = useCallback(async (method: OAuthMethodStatus) => {
     setBusy(method.provider);

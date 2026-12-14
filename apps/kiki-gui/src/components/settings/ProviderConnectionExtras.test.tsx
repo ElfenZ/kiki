@@ -81,6 +81,17 @@ describe('ProviderConnectionExtras', () => {
     expect(button(container, 'Save')?.disabled ?? true).toBe(true);
   });
 
+  it('uses supplier terminology in the Chinese model-source and fallback copy', async () => {
+    vi.stubGlobal('navigator', { language: 'zh-CN' });
+    try {
+      const container = await render();
+      expect(container.querySelector('[data-provider-model-source]')?.textContent).toContain('使用该供应商类型的默认方式');
+      expect(container.textContent).not.toContain('提供商');
+    } finally {
+      vi.stubGlobal('navigator', { language: 'en-US' });
+    }
+  });
+
   it('reads a stored model source into the draft instead of reporting an unsaved change', async () => {
     // A connection whose model list is pinned arrives with a source the form's
     // own default does not have. Reading it is not an edit: an editor that
