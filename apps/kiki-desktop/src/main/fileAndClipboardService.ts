@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   copyFile,
+  lstat,
   mkdir,
   open,
   readFile,
@@ -11,6 +12,7 @@ import {
   type FileHandle,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteBytes, replaceFileNonDestructive } from '@kiki/kaos/atomic-fs';
 import { pastedMediaType } from '@kiki/session-core/composer';
@@ -64,6 +66,8 @@ const WINDOWS_EXECUTABLE_EXTENSIONS = new Set([
   'vhd',
 ]);
 
+const WINDOWS_CONFIRMABLE_EXTENSIONS = new Set(['.exe', '.cmd', '.bat']);
+
 const MACOS_EXECUTABLE_EXTENSIONS = new Set(['app', 'command']);
 const LINUX_EXECUTABLE_EXTENSIONS = new Set(['desktop']);
 
@@ -103,12 +107,7 @@ export function isExecutableHostPath(
   return LINUX_EXECUTABLE_EXTENSIONS.has(ext);
 }
 
-export async function validateHostPath(
-  rawPath: string,
-  op: HostPathOp,
-  platform: NodeJS.Platform = process.platform,
-  homeDir: string = homedir(),
-): Promise<string> {
+function validateLocalHostPath(rawPath: string, platform: NodeJS.Platform, homeDir: string): string {
   if (rawPath.trim() === '' || isRemoteOrDevicePath(rawPath)) {
     throw new Error(
       `Host path ${rawPath} must be a plain local drive path (no UNC, device, or verbatim prefix)`,
@@ -125,20 +124,40 @@ export async function validateHostPath(
   if (!absolute) {
     throw new Error('Host path must be absolute');
   }
-  if (op === 'open' && isExecutableHostPath(target, platform)) {
+  return target;
+}
+
+async function refuseExecutableOpenPath(target: string, platform: NodeJS.Platform): Promise<void> {
+  if (isExecutableHostPath(target, platform)) {
     throw new Error(`Refusing to open executable host path ${target}`);
   }
-  if (op === 'open' && platform === process.platform) {
-    try {
-      const resolved = await realpath(target);
-      if (isExecutableHostPath(resolved, platform)) {
-        throw new Error(`Refusing to open executable host path ${target}`);
-      }
-    } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Refusing to open')) throw error;
+  if (platform === process.platform) {
+    const resolved = await realpath(target).catch(() => undefined);
+    if (resolved !== undefined && isExecutableHostPath(resolved, platform)) {
+      throw new Error(`Refusing to open executable host path ${target}`);
     }
   }
+}
+
+export async function validateHostPath(
+  rawPath: string,
+  op: HostPathOp,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = homedir(),
+): Promise<string> {
+  const target = validateLocalHostPath(rawPath, platform, homeDir);
+  if (op === 'open') await refuseExecutableOpenPath(target, platform);
   return target;
+}
+
+async function inspectWindowsExecutable(path: string) {
+  const resolved = await realpath(path);
+  const info = await lstat(path, { bigint: true });
+  // Reject symlinks and paths redirected by a parent junction or mounted volume.
+  if (!info.isFile() || win32.normalize(resolved).toLowerCase() !== path.toLowerCase()) {
+    throw new Error(`Refusing to run a path that is not a direct local file: ${path}`);
+  }
+  return { resolved, info };
 }
 
 export function validateExternalUrl(raw: string): string {
@@ -184,6 +203,7 @@ export interface FileAndClipboardDeps {
     | readonly string[]
     | null;
   readonly revealInFileManager: (validatedPath: string) => Promise<void> | void;
+  readonly confirmExecutableLaunch: (validatedPath: string) => Promise<boolean>;
   readonly openWithDefaultApp: (validatedPath: string) => Promise<void>;
   readonly openExternal: (validatedUrl: string) => Promise<void>;
 }
@@ -381,8 +401,39 @@ export class FileAndClipboardService {
 
   async openPath(rawPath: string): Promise<void> {
     this.requireLocalWorkspace();
-    const validated = await validateHostPath(rawPath, 'open', this.platform);
-    await this.deps.openWithDefaultApp(validated);
+    const target = validateLocalHostPath(rawPath, this.platform, homedir());
+    if (
+      this.platform !== 'win32' ||
+      !WINDOWS_CONFIRMABLE_EXTENSIONS.has(win32.extname(target).toLowerCase())
+    ) {
+      await refuseExecutableOpenPath(target, this.platform);
+      await this.deps.openWithDefaultApp(target);
+      return;
+    }
+
+    const path = win32.normalize(target);
+    if (/[:\p{Cc}\p{Bidi_Control}]/u.test(path.slice(2)) || /[. ](?:\\|$)/.test(path)) {
+      throw new Error(`Refusing to run an ambiguous Windows path: ${path}`);
+    }
+    const before = await inspectWindowsExecutable(path);
+    this.requireLocalWorkspace();
+    if (await this.deps.confirmExecutableLaunch(before.resolved) !== true) return;
+
+    const after = await inspectWindowsExecutable(path).catch((error) => {
+      throw new Error('The executable changed during confirmation. Open it again to review it.', { error });
+    });
+    if (
+      before.resolved !== after.resolved ||
+      before.info.dev !== after.info.dev ||
+      before.info.ino !== after.info.ino ||
+      before.info.size !== after.info.size ||
+      before.info.mtimeNs !== after.info.mtimeNs ||
+      before.info.ctimeNs !== after.info.ctimeNs
+    ) {
+      throw new Error('The executable changed during confirmation. Open it again to review it.');
+    }
+    this.requireLocalWorkspace();
+    await this.deps.openWithDefaultApp(after.resolved);
   }
 
   async openExternalUrl(rawUrl: string): Promise<void> {

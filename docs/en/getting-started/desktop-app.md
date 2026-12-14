@@ -81,7 +81,9 @@ Stopping a service disconnects other windows, the CLI, and external clients usin
 
 If the service identity or protocol compatibility cannot be confirmed, the service state cannot be read, or shutdown fails, Kiki records a diagnostic in `logs/desktop-backend.log` and exits without asking for confirmation again. Reopen the desktop to inspect the diagnostic and retry the shutdown.
 
-Opening a file from the file menu hands it to the app your system associates with that file type. The menu does not launch these types, because starting them would run code outside the app: `.app` and `.command` on macOS, `.desktop` on Linux, and executables and scripts on Windows. A shortcut pointing at one of those is refused too. Other files, including ordinary text files, open normally, and **Reveal in file manager** is unaffected.
+Opening a file from the file menu hands it to the app your system associates with that file type. On Windows, opening a local `.exe`, `.cmd`, or `.bat` by its direct path shows a native warning every time, with the full path and the risks of running the file. **Cancel** is the default. Closing the warning leaves the file unopened. Choose **Run** only if you trust the file. If the file changes while the warning is open, Kiki refuses to launch it; open it again to review it.
+
+Other blocked Windows file types, including `.lnk` shortcuts, still cannot be opened. Kiki also refuses links that resolve to blocked targets, and continues to block `.app` and `.command` on macOS and `.desktop` on Linux. Ordinary files still open normally, and **Reveal in file manager** is unaffected.
 
 ## Roll back
 

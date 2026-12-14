@@ -318,17 +318,12 @@ describe('kiki-desktop real unpacked binary E2E (Layer 2)', () => {
     expect(healthAfterRestart.status).toBe(200);
     for (const r of readInstanceReceipts(mainHome)) trackedPids.add(r.pid);
 
-    // 3. Verify dangerous executable block in files.openPath and external navigation block.
-    const exeBlocked = await page.evaluate(async () => {
+    // 3. Verify that blocked file types are rejected before the shell sees the path.
+    const blockedPath = join(scratch, process.platform === 'win32' ? 'blocked.lnk' : 'blocked.desktop');
+    await expect(page.evaluate(async (path) => {
       const bridge = (window as unknown as { __KIKI_ELECTRON__: ElectronBridge }).__KIKI_ELECTRON__;
-      try {
-        await bridge.files.openPath('C:\\Windows\\System32\\calc.exe');
-        return 'allowed';
-      } catch (error) {
-        return error instanceof Error ? error.message : String(error);
-      }
-    });
-    expect(exeBlocked).toMatch(/executable|refus|block|forbidden/i);
+      await bridge.files.openPath(path);
+    }, blockedPath)).rejects.toThrow(/Refusing to open executable host path/);
 
     await page.evaluate(() => {
       window.location.href = 'https://example.com/phishing-attempt';

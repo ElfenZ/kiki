@@ -1,5 +1,7 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'pathe';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -254,6 +256,7 @@ describe('host path and URL safety', () => {
       showOpenDialog: async () => null,
       readOsClipboardFilePaths: () => [audioFile, docFile],
       revealInFileManager: () => undefined,
+      confirmExecutableLaunch: async () => false,
       openWithDefaultApp: async () => undefined,
       openExternal: async () => undefined,
     });
@@ -293,6 +296,85 @@ describe('host path and URL safety', () => {
   });
 });
 
+describe.skipIf(process.platform !== 'win32')('Windows executable open confirmation', () => {
+  function fileService(dir: string, confirmExecutableLaunch = vi.fn(async (_path: string) => false)) {
+    const openWithDefaultApp = vi.fn(async (_path: string) => undefined);
+    const revealInFileManager = vi.fn();
+    const service = new FileAndClipboardService({
+      tempSaveDir: dir,
+      showSaveDialog: async () => null,
+      showOpenDialog: async () => null,
+      readOsClipboardFilePaths: () => null,
+      revealInFileManager,
+      confirmExecutableLaunch,
+      openWithDefaultApp,
+      openExternal: async () => undefined,
+    });
+    return { service, confirmExecutableLaunch, openWithDefaultApp, revealInFileManager };
+  }
+
+  it.each(['EXE', 'cmd', 'bat'])('prompts for every direct .%s open and launches only on explicit approval', async (ext) => {
+    const dir = makeTempDir();
+    const target = join(dir, `Local tool.${ext}`);
+    writeFileSync(target, 'inert test fixture');
+    const { service, confirmExecutableLaunch, openWithDefaultApp } = fileService(dir);
+    confirmExecutableLaunch.mockResolvedValueOnce(true);
+
+    await service.openPath(target);
+    await expect(service.openPath(target)).resolves.toBeUndefined();
+    expect(confirmExecutableLaunch.mock.calls).toEqual([[realpathSync(target)], [realpathSync(target)]]);
+    expect(openWithDefaultApp.mock.calls).toEqual([[realpathSync(target)]]);
+  });
+
+  it('keeps other dangerous types, indirect targets and SSH workspaces out of the run flow', async () => {
+    const dir = makeTempDir();
+    const exe = join(dir, 'tool.exe');
+    const txt = join(dir, 'notes.txt');
+    writeFileSync(exe, 'inert test fixture');
+    writeFileSync(txt, 'inert test fixture');
+    mkdirSync(join(dir, 'folder.cmd'));
+    const { service, confirmExecutableLaunch, openWithDefaultApp, revealInFileManager } = fileService(dir);
+    const junction = join(dir, 'junction');
+    const subdir = join(dir, 'real');
+    mkdirSync(subdir);
+    writeFileSync(join(subdir, 'tool.exe'), 'inert test fixture');
+    symlinkSync(subdir, junction, 'junction');
+
+    for (const path of [
+      join(dir, 'tool.lnk'), join(dir, 'tool.ps1'), `${exe}. `, join(dir, 'folder.cmd'),
+      join(junction, 'tool.exe'), '\\\\server\\share\\tool.exe', 'tool.exe',
+    ]) {
+      await expect(service.openPath(path)).rejects.toThrow();
+    }
+    await service.openPath(txt);
+    await service.revealPath(exe);
+    service.setWorkspaceScope('ssh');
+    await expect(service.openPath(exe)).rejects.toThrow(/SSH workspace/);
+    expect(confirmExecutableLaunch).not.toHaveBeenCalled();
+    expect(openWithDefaultApp.mock.calls).toEqual([[txt]]);
+    expect(revealInFileManager.mock.calls).toEqual([[exe]]);
+  });
+
+  it.each(['edited', 'replaced', 'removed'])('refuses to launch if the confirmed file was %s during the prompt', async (change) => {
+    const dir = makeTempDir();
+    const target = join(dir, 'tool.exe');
+    writeFileSync(target, 'inert test fixture');
+    const confirm = vi.fn(async (path: string) => {
+      if (change === 'edited') writeFileSync(path, 'edited inert test fixture');
+      if (change === 'replaced') {
+        renameSync(path, `${path}.old`);
+        writeFileSync(path, 'inert test fixture');
+      }
+      if (change === 'removed') rmSync(path);
+      return true;
+    });
+    const { service, openWithDefaultApp } = fileService(dir, confirm);
+
+    await expect(service.openPath(target)).rejects.toThrow(/changed during confirmation/);
+    expect(openWithDefaultApp).not.toHaveBeenCalled();
+  });
+});
+
 describe('save sink, notifications, prefs, updates, IPC Zod validation, and Electron Fuses', () => {
   it('streams chunks through save sink, enforces 64 KiB cap, and reads tokenized selections only', async () => {
     const dir = makeTempDir();
@@ -306,6 +388,7 @@ describe('save sink, notifications, prefs, updates, IPC Zod validation, and Elec
       showOpenDialog: async () => [sourceImage],
       readOsClipboardFilePaths: () => [sourceImage],
       revealInFileManager: () => undefined,
+      confirmExecutableLaunch: async () => false,
       openWithDefaultApp: async () => undefined,
       openExternal: async () => undefined,
     });
@@ -702,13 +785,16 @@ describe('save sink, notifications, prefs, updates, IPC Zod validation, and Elec
       },
       onActivateWindow: () => undefined,
     });
+    const confirmExecutableLaunch = vi.fn(async () => false);
+    const openWithDefaultApp = vi.fn(async () => undefined);
     const files = new FileAndClipboardService({
       tempSaveDir: join(dir, 'tmp'),
       showSaveDialog: async () => null,
       showOpenDialog: async () => null,
       readOsClipboardFilePaths: () => null,
       revealInFileManager: () => undefined,
-      openWithDefaultApp: async () => undefined,
+      confirmExecutableLaunch,
+      openWithDefaultApp,
       openExternal: async () => undefined,
     });
     const prefsAndUpdates = new PrefsAndUpdateService({
@@ -743,6 +829,14 @@ describe('save sink, notifications, prefs, updates, IPC Zod validation, and Elec
     await expect(
       handlers[IPC_CHANNELS.desktopWritePrefs]({ prefs: { unknownKey: true } }),
     ).rejects.toThrow(/Invalid IPC payload/);
+
+    if (process.platform === 'win32') {
+      const path = join(dir, 'tool.exe');
+      writeFileSync(path, 'inert test fixture');
+      await expect(handlers[IPC_CHANNELS.filesOpenPath]({ path, confirmed: true })).resolves.toBeUndefined();
+      expect(confirmExecutableLaunch).toHaveBeenCalledWith(realpathSync(path));
+      expect(openWithDefaultApp).not.toHaveBeenCalled();
+    }
   });
 
   it('verifies Electron Fuses policy (RunAsNode=DISABLE, GrantFileProtocolExtraPrivileges=DISABLE)', () => {
