@@ -4743,29 +4743,15 @@ async function scenarioAgentReferences() {
 async function scenarioSubagentApproval() {
   await selectSession('Fixture: subagent approval');
   await sendPrompt('Clean the build output.');
-  // The child's request surfaces in the MAIN transcript, tagged with its
-  // subagent name — and it is actionable in place.
-  const card = page.locator('[data-approval-id="approval_fixture_child"]');
-  await card.waitFor({ timeout: 15_000 });
+  const approval = '[data-approval-id="approval_fixture_child"]';
+  const mainTray = page.locator('[data-needs-you-tray]').filter({ has: page.locator(approval) });
+  await mainTray.locator('[data-approval-decisions]').waitFor({ timeout: 15_000 });
   await waitForText(S.fromSubagentApprover);
   await shot('subagent-approval-main');
-  await card.locator('button', { hasText: S.approve }).click();
-  // The same approval ID unblocks the child; its resolved fact remains inline
-  // as a history line and no pending controls survive.
-  await card.waitFor({ state: 'detached', timeout: 10_000 });
-  await waitForText('The gated cleanup finished.');
-  const revealResolvedApproval = async () => {
-    // Resolved approvals render in place — nothing to unfold first.
-    const line = page.locator('[data-history-line]', { hasText: S.approved }).first();
-    await line.waitFor({ timeout: 10_000 });
-    return line;
-  };
-  await revealResolvedApproval();
-  if (await page.locator('[data-approval-id="approval_fixture_child"]').count() !== 0) throw new Error('resolved child approval still exposes pending actions');
-  await page.waitForSelector('[data-header-working]', { state: 'detached', timeout: 20_000 });
-  // Focusing the child retains that same archived approval, without pending actions.
-  // Subagent panels open as preview-workspace tabs by default — no route change.
-  const childCard = page.locator('[data-subagent-id="agent-worker"]');
+
+  // Open the child while still pending. Its split controls must live inside
+  // the inline card, not in a composer tray footer.
+  const childCard = page.locator('[data-subagent-id="agent-worker"] [data-agent-open="agent-worker"]');
   const childRail = page.locator('[data-agent-id="agent-worker"]');
   if (await childCard.count() > 0) {
     await childCard.click();
@@ -4774,8 +4760,30 @@ async function scenarioSubagentApproval() {
     await childRail.waitFor({ timeout: 10_000 });
     await childRail.click();
   }
-  await page.locator('[data-preview-tabpanel="panel:agent-worker"]').waitFor({ timeout: 10_000 });
-  await revealResolvedApproval();
+  const panel = page.locator('[data-preview-tabpanel="panel:agent-worker"]');
+  const card = panel.locator(approval);
+  const decisions = card.locator('[data-approval-decisions]');
+  await decisions.waitFor({ timeout: 10_000 });
+  if (await card.getByRole('checkbox').count() !== 0) throw new Error('child approval still exposes the legacy checkbox');
+  await shot('subagent-approval-agent-pending');
+  for (const [trigger, item, name] of [
+    ['reject-menu', 'reject-note', 'reject'],
+    ['allow-menu', 'allow-session', 'allow'],
+  ]) {
+    await decisions.locator(`[data-approval-${trigger}]`).click();
+    const menuItem = page.locator(`[role="menu"] [data-approval-${item}]`);
+    await menuItem.waitFor({ timeout: 5_000 });
+    await shot(`subagent-approval-agent-${name}-menu`);
+    await page.keyboard.press('Escape');
+    await menuItem.waitFor({ state: 'detached', timeout: 5_000 });
+  }
+  await decisions.locator('[data-approval-approve]').click();
+  await card.waitFor({ state: 'detached', timeout: 10_000 });
+  await waitForText('The gated cleanup finished.');
+  await page.waitForSelector('[data-header-working]', { state: 'detached', timeout: 20_000 });
+  await page.locator('[data-history-line]:not([data-preview-tabpanel] *)', { hasText: S.approved }).first()
+    .waitFor({ state: 'attached', timeout: 10_000 });
+  await panel.locator('[data-history-line]', { hasText: S.approved }).first().waitFor({ timeout: 10_000 });
   if (await page.locator('[data-approval-id="approval_fixture_child"]').count() !== 0) throw new Error('resolved child approval still exposes pending actions');
   await page.waitForTimeout(400);
   await shot('subagent-approval-agent-page');

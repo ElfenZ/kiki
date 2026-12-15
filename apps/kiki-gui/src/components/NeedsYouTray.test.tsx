@@ -9,6 +9,7 @@ import type { ApprovalBlock } from '@kiki/session-core/session';
 import { shortcutPreferencesSchema } from '@kiki/session-core/settings/shortcuts';
 import { I18nProvider } from '../i18n';
 import { applyShortcutPreferences, resetShortcutRuntime } from '../lib/shortcuts';
+import { ApprovalCard } from './Interactions';
 import { NeedsYouTray } from './NeedsYouTray';
 
 const reactActEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean };
@@ -264,6 +265,55 @@ describe('NeedsYouTray approval chords', () => {
     vi.advanceTimersByTime(700);
     press('n');
     expect(onResolveApproval).toHaveBeenLastCalledWith('a2', 'rejected');
+  });
+
+  it.each(['reject', 'allow'] as const)('suspends approval chords while the child %s menu is open', async (menu) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    resetShortcutRuntime('windows');
+    const resolveMain = vi.fn(async () => {});
+    const resolveChild = vi.fn(async () => {});
+    await renderTray([approval('approval-main', 'pnpm test')], resolveMain);
+    const child = document.createElement('div');
+    document.body.append(child);
+    const childRoot = createRoot(child);
+    roots.push(childRoot);
+    await act(async () => {
+      childRoot.render(
+        <MemoryRouter>
+          <I18nProvider>
+            <ApprovalCard block={{ ...approval('approval-child', 'pnpm lint'), originAgentId: 'agent-child' }}
+              originAgentName="Worker" onResolve={resolveChild} />
+          </I18nProvider>
+        </MemoryRouter>,
+      );
+    });
+    vi.advanceTimersByTime(700);
+
+    const trigger = child.querySelector<HTMLButtonElement>(`[data-approval-${menu}-menu]`)!;
+    await act(async () => { trigger.click(); });
+    const popup = document.querySelector(`[role="menu"][id="${trigger.getAttribute('aria-controls')}"]`)!;
+    const menuItem = popup.querySelector('[role="menuitem"]')!;
+    expect(document.activeElement).toBe(menuItem);
+    const pressInMenu = (key: string) => act(async () => {
+      menuItem.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    });
+    await pressInMenu('y');
+    await pressInMenu('n');
+    expect(resolveMain).not.toHaveBeenCalled();
+    expect(resolveChild).not.toHaveBeenCalled();
+
+    await pressInMenu('Escape');
+    expect(popup.isConnected).toBe(false);
+    expect(document.activeElement).toBe(trigger);
+    press('y');
+    expect(resolveMain).toHaveBeenCalledExactlyOnceWith('approval-main', 'approved');
+
+    await act(async () => { trigger.click(); });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    await act(async () => { childRoot.render(null); });
+    press('n');
+    expect(resolveMain.mock.calls).toEqual([['approval-main', 'approved'], ['approval-main', 'rejected']]);
+    expect(resolveChild).not.toHaveBeenCalled();
   });
 
   it('answers the remapped chords instead of a hardcoded y/n', async () => {
