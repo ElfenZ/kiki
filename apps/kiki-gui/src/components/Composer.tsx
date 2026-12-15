@@ -5119,8 +5119,13 @@ function ComposerFull({
                         ? 'min-w-0 shrink @max-[30rem]/toolbar:hidden'
                       : segment.key === 'execution'
                         ? 'min-w-0 shrink @max-[30rem]/toolbar:hidden'
+                      // A phone drops profile + execution, so the compact
+                      // trigger is the only model entry there — a toolbar wider
+                      // than 30rem (a 620px phone, landscape) must not hide it.
                       : segment.key === 'compact-model'
-                        ? 'hidden min-w-0 flex-1 @max-[30rem]/toolbar:flex'
+                        ? phoneMode
+                          ? 'min-w-0 flex-1'
+                          : 'hidden min-w-0 flex-1 @max-[30rem]/toolbar:flex'
                       : 'min-w-0 shrink'
                   }`}
                 >
@@ -5479,6 +5484,21 @@ function CompactModelSheet({
     if (!open) return;
     notifyFloatingGroupOpen(COMPOSER_FLOATING_GROUP, 'compact-model-sheet', triggerRef.current);
     return registerOverlay('compact-model-sheet');
+  }, [open]);
+  // A pick inside the sheet can hand off to a confirmation (switch model,
+  // fresh context) that renders in the page the sheet is portaled over: the
+  // drawer paints above that dialog, so its Cancel and confirm buttons become
+  // unreachable. Yield the sheet the moment a confirmation appears — the
+  // dialog then owns the screen, and closing it keeps the usual toolbar.
+  useEffect(() => {
+    if (!open || typeof document === 'undefined' || typeof MutationObserver !== 'function') return;
+    const yieldToConfirmation = () => {
+      if (document.querySelector('[role="alertdialog"][aria-modal="true"]') !== null) setOpen(false);
+    };
+    const observer = new MutationObserver(yieldToConfirmation);
+    observer.observe(document.body, { childList: true, subtree: true });
+    yieldToConfirmation();
+    return () => { observer.disconnect(); };
   }, [open]);
   const guardSubPopoverDismiss = (nextOpen: boolean, eventDetails: { reason?: string; event?: Event; cancel: () => void }) => {
     if (!nextOpen && (eventDetails.reason === 'outside-press' || eventDetails.reason === 'escape-key')) {

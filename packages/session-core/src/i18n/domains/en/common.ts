@@ -521,6 +521,7 @@ export const commonEn = {
   'modelSwitch.dialog.rememberRule': 'Applies to rule “{rule}”',
   'modelSwitch.dialog.saveEdit': 'Save changes',
   'modelSwitch.dialog.settings': 'Switch settings',
+  'modelSwitch.dialog.targetModel': 'Switch to',
   'modelSwitch.dialog.title': 'Switch to {model}',
   'modelSwitch.dialog.titleSameModel': 'Continue with a new context',
   'modelSwitch.effortUnavailable': '{model} does not support thinking effort “{effort}”.',

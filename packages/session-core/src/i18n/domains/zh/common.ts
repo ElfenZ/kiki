@@ -521,6 +521,7 @@ export const commonZh = {
   'modelSwitch.dialog.rememberRule': '应用于规则「{rule}」',
   'modelSwitch.dialog.saveEdit': '保存更改',
   'modelSwitch.dialog.settings': '切换设置',
+  'modelSwitch.dialog.targetModel': '切换到',
   'modelSwitch.dialog.title': '切换到 {model}',
   'modelSwitch.dialog.titleSameModel': '使用新上下文继续',
   'modelSwitch.effortUnavailable': '{model} 不支持思考强度「{effort}」。',

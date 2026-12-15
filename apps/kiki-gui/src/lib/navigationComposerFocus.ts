@@ -3,6 +3,16 @@ import { isCoarsePointer } from './layoutHooks';
 import { anyOverlayOpen } from './uiBusy';
 import { composerInputOf } from './composerInput';
 
+export function findVisibleModelPickerTrigger(root: Element | null | undefined): HTMLButtonElement | undefined {
+  const candidates = root?.querySelectorAll<HTMLButtonElement>(
+    'button:is([data-execution-trigger], [data-compact-model-sheet-trigger], [data-model-picker])',
+  );
+  if (candidates === undefined) return undefined;
+  return [...candidates].find((button) =>
+    !button.matches(':disabled') && button.getClientRects().length > 0 && getComputedStyle(button).visibility === 'visible',
+  );
+}
+
 type Caret = { start: number; end: number; direction: 'forward' | 'backward' | 'none'; value: string };
 
 function composerKey(node: HTMLElement): string {

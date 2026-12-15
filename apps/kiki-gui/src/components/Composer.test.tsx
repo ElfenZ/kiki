@@ -557,6 +557,59 @@ describe('Composer host compatibility', () => {
     expect(permTrigger.getAttribute('aria-label')).toContain('Full access');
   });
 
+  it.each([
+    { label: 'phone mode', coarse: true, phone: true },
+    { label: 'wide touch screen', coarse: true, phone: false },
+    { label: 'desktop', coarse: false, phone: false },
+  ])('keeps one reachable model entry in $label', async ({ coarse, phone }) => {
+    const mediaWindow = window as unknown as Record<string, unknown>;
+    const original = mediaWindow['matchMedia'];
+    mediaWindow['matchMedia'] = (query: string) => ({
+      matches: query === '(pointer: coarse)'
+        ? coarse
+        : query === '(pointer: coarse) and (max-width: 639px)' && phone,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    });
+    try {
+      const { container } = await renderComposer({
+        execution: { executor: 'native', profile: undefined, overrides: undefined },
+        onChangeExecution: vi.fn(),
+        model: 'fixture/kiki-pro',
+        permissionMode: 'manual',
+      });
+      const status = container.querySelector('[data-composer-status]')!;
+      const keys = [...status.querySelectorAll<HTMLElement>(':scope > [data-status-segment]')]
+        .map((el) => el.dataset['statusSegment']);
+      const compact = status.querySelector<HTMLElement>('[data-status-segment="compact-model"]')!;
+      expect(compact).not.toBeNull();
+      expect(compact.querySelector('[data-compact-model-sheet-trigger]')).not.toBeNull();
+
+      if (phone) {
+        // A phone renders no profile/execution segment, so nothing else would
+        // open the picker: the compact trigger must never be layout-hidden.
+        expect(keys).not.toContain('profile');
+        expect(keys).not.toContain('execution');
+        expect(compact.className).not.toContain('hidden');
+        expect(compact.className).not.toContain('@max-[30rem]/toolbar:flex');
+      } else {
+        // Every other pointer keeps the original toolbar breakpoint, where the
+        // full profile/execution pair takes the row once it is wide enough.
+        expect(keys).toEqual(expect.arrayContaining(['profile', 'execution', 'compact-model']));
+        expect(compact.className).toContain('hidden');
+        expect(compact.className).toContain('@max-[30rem]/toolbar:flex');
+      }
+    } finally {
+      if (original === undefined) delete mediaWindow['matchMedia'];
+      else mediaWindow['matchMedia'] = original;
+    }
+  });
+
   it('submits browser prompts synchronously without VS Code preflight state', async () => {
     const onSend = vi.fn();
     const { container } = await renderComposer({ value: 'browser prompt', onSend });

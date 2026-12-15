@@ -41,10 +41,12 @@ import { type AgentProfileCatalogMode } from '../../lib/agentProfileCatalog';
 import type { KikiClient } from '../../lib/client';
 import { useLayerHistory } from '../../lib/layerHistory';
 import { pushActionableModelOrErrorToast } from '../../lib/modelConfigError';
+import { findVisibleModelPickerTrigger } from '../../lib/navigationComposerFocus';
 import { parseServerPermissionMode, RECOMMENDED_PERMISSION_MODE } from '../../lib/permissionModes';
 import { pushToast } from '../../lib/toasts';
 import { anyOverlayOpen } from '../../lib/uiBusy';
 import { ConnectionScope, useOptionalConnection, type ConnectionValue } from '../../state/connection';
+import { MobileModelSwitchQueue } from './MobileModelSwitchQueue';
 import type { MobileSessionStreamResult } from './useMobileSessionStream';
 
 const LazyRightRail = lazy(() =>
@@ -186,6 +188,7 @@ function MobileChatWorkspaceBody({
     }
   }, [permissionOverride, stream.state.permissionMode]);
   const previewRef = useRef<MediaPreviewApi | null>(null);
+  const composerDockRef = useRef<HTMLDivElement>(null);
   const lastRestoredNonceRef = useRef<number | undefined>(undefined);
   const location = useLocation();
   const navigate = useNavigate();
@@ -457,6 +460,17 @@ function MobileChatWorkspaceBody({
 
   return (
     <ConnectionScope value={scopedConnection}>
+      <MobileModelSwitchQueue
+        sessionId={sessionId}
+        client={client}
+        active={state.loaded}
+        catalogItems={modelCatalog}
+        pickerModels={modelCatalog}
+        currentModel={sessionModel}
+        carriedThinking={state.thinkingEffort ?? session?.agent_config?.execution?.selection?.overrides?.thinking ?? undefined}
+        configModelSwitch={configQuery.data?.model_switch}
+        busy={state.busy}
+      >
       <MediaPreviewProvider
         sessionId={sessionId}
         cwd={session?.metadata?.cwd}
@@ -526,8 +540,7 @@ function MobileChatWorkspaceBody({
                   onRetryFailedTurn={onRetryFailedTurn}
                   onRetryCompaction={onRetryCompaction}
                   onOpenModelPicker={() => {
-                    // Focus or open model sheet via composer's model trigger
-                    document.querySelector<HTMLButtonElement>('[data-composer-compact-sheet-trigger], [data-model-picker-trigger]')?.click();
+                    findVisibleModelPickerTrigger(composerDockRef.current)?.click();
                   }}
                   onOpenProviderSettings={onOpenProviderSettings}
                   onCompactContext={
@@ -541,6 +554,7 @@ function MobileChatWorkspaceBody({
               )}
 
               <div
+                ref={composerDockRef}
                 data-mobile-composer-dock=""
                 data-composer-seat=""
                 className="relative shrink-0 px-3 pt-1 pb-[calc(10px+var(--kiki-safe-bottom-inset))]"
@@ -663,6 +677,7 @@ function MobileChatWorkspaceBody({
           </MessageViewContext.Provider>
         </TranscriptDetailProvider>
       </MediaPreviewProvider>
+      </MobileModelSwitchQueue>
     </ConnectionScope>
   );
 }

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
-import { MAIN_AGENT_ID, personaGreeting, type UserBlock } from '@kiki/session-core/session';
+import { personaGreeting, type UserBlock } from '@kiki/session-core/session';
 import { API_CODES, isSessionLockedMessage } from '@kiki/session-core/transport';
 import { pushToast } from '../../lib/toasts';
 
@@ -16,11 +16,7 @@ function InspectorIcon() {
   );
 }
 import { lazyComponent } from '../../lib/lazyComponent';
-import {
-  canFaithfullyRetryUserBlock,
-  ModelSwitchActionsContext,
-  type ModelSwitchNoticeActions,
-} from '../../components/timeline/transcriptDeliveryContext';
+import { canFaithfullyRetryUserBlock } from '../../components/timeline/transcriptDeliveryContext';
 
 const ActionSheet = lazyComponent(() =>
   import('../../components/overlays/ActionSheet').then((m) => m.ActionSheet),
@@ -79,7 +75,6 @@ export function MobileChatScreen({
   const [selectedModel, setSelectedModel] = useState<string | undefined>(undefined);
   const [planMode, setPlanMode] = useState(false);
   const [recoveringInterruption, setRecoveringInterruption] = useState(false);
-  const [pendingSwitchOperationId, setPendingSwitchOperationId] = useState<string | undefined>(undefined);
   const [restoreDraft, setRestoreDraft] = useState<{ readonly text: string; readonly nonce: number } | undefined>(undefined);
   const isRoot = variant === 'root';
 
@@ -185,75 +180,6 @@ export function MobileChatScreen({
     }
     onOpenWorkbench();
   }, [onOpenProviderSettings, onOpenWorkbench]);
-
-  const runModelSwitchAction = useCallback(
-    (
-      operationId: string,
-      run: () => Promise<unknown>,
-      failureKey: 'modelSwitch.cancelFailed' | 'modelSwitch.recoverFailed',
-    ) => {
-      setPendingSwitchOperationId(operationId);
-      void run()
-        .then(() => {
-          void stream.resync();
-        })
-        .catch((error: unknown) => {
-          pushToast({
-            tone: 'error',
-            text: t(failureKey, {
-              detail: error instanceof Error ? error.message : String(error),
-            }),
-          });
-        })
-        .finally(() => {
-          setPendingSwitchOperationId((current) => (current === operationId ? undefined : current));
-        });
-    },
-    [stream, t],
-  );
-
-  const modelSwitchActions = useMemo<ModelSwitchNoticeActions>(() => ({
-    pendingOperationId: pendingSwitchOperationId,
-    edit: () => {
-      document.querySelector<HTMLButtonElement>('[data-composer-compact-sheet-trigger], [data-model-picker-trigger]')?.click();
-    },
-    cancel: typeof client.cancelAgentModelSwitch === 'function'
-      ? (operationId) => {
-          runModelSwitchAction(
-            operationId,
-            () => client.cancelAgentModelSwitch(sessionId, MAIN_AGENT_ID, operationId),
-            'modelSwitch.cancelFailed',
-          );
-        }
-      : undefined,
-    retry: typeof client.recoverAgentModelSwitch === 'function'
-      ? (operationId) => {
-          runModelSwitchAction(
-            operationId,
-            () => client.recoverAgentModelSwitch(sessionId, MAIN_AGENT_ID, operationId, 'retry'),
-            'modelSwitch.recoverFailed',
-          );
-        }
-      : undefined,
-    retryAsFresh: typeof client.recoverAgentModelSwitch === 'function'
-      ? (operationId) => {
-          runModelSwitchAction(
-            operationId,
-            () => client.recoverAgentModelSwitch(sessionId, MAIN_AGENT_ID, operationId, 'retry', 'fresh'),
-            'modelSwitch.recoverFailed',
-          );
-        }
-      : undefined,
-    keepOriginal: typeof client.recoverAgentModelSwitch === 'function'
-      ? (operationId) => {
-          runModelSwitchAction(
-            operationId,
-            () => client.recoverAgentModelSwitch(sessionId, MAIN_AGENT_ID, operationId, 'keep_original'),
-            'modelSwitch.recoverFailed',
-          );
-        }
-      : undefined,
-  }), [client, pendingSwitchOperationId, runModelSwitchAction, sessionId]);
 
   const handleRecoverInterruption = useCallback(() => {
     if (recoveringInterruption || stream.state.busy || typeof client.recoverSession !== 'function') return;
@@ -432,7 +358,7 @@ export function MobileChatScreen({
             </div>
           </div>
         ) : (
-          <ModelSwitchActionsContext.Provider value={modelSwitchActions}>
+          <>
             {showLoadedLockedBanner ? (
               <div
                 role="alert"
@@ -491,7 +417,7 @@ export function MobileChatScreen({
                 onOpenProviderSettings={handleOpenProviderSettings}
               />
             </Suspense>
-          </ModelSwitchActionsContext.Provider>
+          </>
         )}
       </div>
 

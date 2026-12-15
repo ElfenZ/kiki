@@ -108,6 +108,7 @@ import {
 import { projectPresentedText, readTextPresentation, type ContentRef } from '@kiki/transcript';
 import { MediaPreviewProvider, PreviewToggleButton, useMediaPreview } from './mediaPreview';
 import { getBackEntry } from '../lib/navHistory';
+import { findVisibleModelPickerTrigger } from '../lib/navigationComposerFocus';
 import { parseServerPermissionMode } from '../lib/permissionModes';
 import type { MediaPreviewApi } from './mediaPreviewContext';
 import {
@@ -5378,9 +5379,7 @@ boundExecution,
     void actions.send(text, []);
   }, [actions, controller, locale, revealOwnSend, setDraft, state.busy, t]);
   const handleOpenModelPicker = useCallback(() => {
-    const trigger = slots.dock?.querySelector<HTMLButtonElement>(
-      '[data-execution-trigger], [data-compact-model-trigger], [data-composer-model-picker]',
-    );
+    const trigger = findVisibleModelPickerTrigger(slots.dock?.closest('[data-composer-seat]'));
     trigger?.focus();
     trigger?.click();
   }, [slots.dock]);
@@ -5983,7 +5982,10 @@ boundExecution,
     suppressQueueOnlyRecovery: showRecoveryHoldBar,
     modelCatalog: modelsQuery.data?.items,
     modelCatalogScope: scopeId,
-    onOpenModelPicker: handleOpenModelPicker,
+    // An externally driven session is seated by ExternalSessionComposer, which
+    // carries no model and no picker: offering "switch model" there would be a
+    // button that can only do nothing.
+    onOpenModelPicker: externalClient === undefined ? handleOpenModelPicker : undefined,
     onOpenProviderSettings: handleOpenProviderSettings,
     onCompactContext: handleCompactFromError,
   }), [
@@ -5995,7 +5997,7 @@ boundExecution,
     openForkSession, openAgentRoute, handleContinueFailedTurn, handleRetryFailedTurn,
     handleRetryCompaction, state.session?.interrupted_work, handleRecoverInterruption,
     recoveringInterruption, showRecoveryHoldBar, modelsQuery.data?.items, scopeId,
-    handleOpenModelPicker, handleOpenProviderSettings, handleCompactFromError,
+    externalClient, handleOpenModelPicker, handleOpenProviderSettings, handleCompactFromError,
   ]);
   const mainDockNode = useMemo(() => (
     <>
