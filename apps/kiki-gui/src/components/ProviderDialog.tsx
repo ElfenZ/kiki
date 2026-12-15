@@ -1,11 +1,28 @@
-import { createContext, useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useId, useMemo, useRef, useState, type ReactNode, type ReactElement } from 'react';
+import { Tooltip } from '@base-ui/react/tooltip';
+import { floatingSurfaceZIndex } from '../lib/uiBusy';
 
 import { useI18n } from '../i18n';
 import { ConfirmDialog } from './ConfirmDialog';
-import { Dialog, DIALOG_PANEL_BASE, DIALOG_PANEL_SIZES, DIALOG_SHEET_OVERLAY_CLASS } from './Dialog';
+import { Dialog, DIALOG_PANEL_FRAME, DIALOG_PANEL_SIZES, DIALOG_SHEET_OVERLAY_CLASS } from './Dialog';
 import { DirtyGuardContext, useDirtyGuard, useGuardedNavigate } from './dirtyGuard';
 import { Icon } from './icons';
 import { SECONDARY_BUTTON } from './ui';
+
+export const PROVIDER_QUIET_BUTTON = 'inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-2 text-xs text-ink-soft hover:bg-ink/[0.05] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-50 pointer-coarse:min-h-11';
+
+export function ProviderActionTooltip({ label, children }: { label: string; children: ReactElement }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger render={children} />
+      <Tooltip.Portal>
+        <Tooltip.Positioner sideOffset={6} style={{ zIndex: floatingSurfaceZIndex(null) }}>
+          <Tooltip.Popup className="rounded-md bg-ink px-2 py-1 text-xs text-paper">{label}</Tooltip.Popup>
+        </Tooltip.Positioner>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
 
 const PROVIDER_TABS = ['models', 'connection', 'advanced'] as const;
 export type ProviderTab = (typeof PROVIDER_TABS)[number];
@@ -22,7 +39,7 @@ export function ProviderTabs({ active, onChange, panels, dirty, error }: {
   const buttons = useRef<Partial<Record<ProviderTab, HTMLButtonElement | null>>>({});
   return (
     <>
-      <div role="tablist" aria-label={t('st.providers.tabs')} className="flex gap-1 border-b border-hairline">
+      <div role="tablist" aria-label={t('st.providers.tabs')} className="flex shrink-0 gap-1 border-b border-hairline">
         {PROVIDER_TABS.map((tab, index) => (
           <button key={tab} ref={(element) => { buttons.current[tab] = element; }} type="button" role="tab"
             id={`${id}-${tab}-tab`} aria-controls={`${id}-${tab}-panel`} data-provider-tab={tab}
@@ -48,7 +65,7 @@ export function ProviderTabs({ active, onChange, panels, dirty, error }: {
       </div>
       {PROVIDER_TABS.map((tab) => (
         <div key={tab} role="tabpanel" id={`${id}-${tab}-panel`} aria-labelledby={`${id}-${tab}-tab`}
-          data-provider-panel={tab} hidden={active !== tab} className="space-y-4 pt-4">
+          data-provider-panel={tab} hidden={active !== tab} className={tab === 'models' ? 'py-3' : 'space-y-4 pt-4 pb-6'}>
           {panels[tab]}
         </div>
       ))}
@@ -96,7 +113,7 @@ export function ProviderDialogActions({ children }: { children?: ReactNode }) {
   const dialog = useProviderDialog();
   if (dialog === null) return <>{children}</>;
   return (
-    <footer className="sticky bottom-0 z-10 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-hairline bg-panel px-5 py-3">
+    <footer data-provider-dialog-actions className="shrink-0 sticky bottom-0 z-10 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-hairline bg-panel px-5 py-3">
       <button type="button" className={SECONDARY_BUTTON} disabled={dialog.writeLock.busy} onClick={dialog.close}>{t('common.cancel')}</button>
       {children}
     </footer>
@@ -139,7 +156,7 @@ export function ProviderDialog({ title, mode, onClose, children }: {
       overlayData={mode === 'add' ? { 'data-add-connection-panel': '' } : { 'data-edit-connection-panel': '' }}
       stacked
       overlayClassName={DIALOG_SHEET_OVERLAY_CLASS}
-      panelClassName={`${DIALOG_PANEL_BASE} ${DIALOG_PANEL_SIZES.xl} flex max-h-[calc(var(--kiki-visual-height,100dvh)-2rem-var(--kiki-safe-top-inset))] min-h-0 flex-col overflow-hidden p-0 max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[var(--kiki-safe-bottom-inset)]`}
+      panelClassName={`${DIALOG_PANEL_FRAME} ${DIALOG_PANEL_SIZES.xl} provider-dialog flex max-h-[calc(var(--kiki-visual-height,100dvh)-2rem-var(--kiki-safe-top-inset))] min-h-0 flex-col overflow-hidden px-6 max-md:max-w-none max-md:rounded-b-none max-md:border-x-0 max-md:border-b-0 max-md:pb-[var(--kiki-safe-bottom-inset)]`}
     >
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-hairline px-5 py-3">
         <h2 className="min-w-0 break-words font-display text-[18px] leading-7 font-bold text-ink">{title}</h2>
@@ -150,7 +167,12 @@ export function ProviderDialog({ title, mode, onClose, children }: {
       </header>
       <DirtyGuardContext.Provider value={{ ...guard, navigate, reportDirty, dirty: guard?.dirty ?? false }}>
         <ProviderDialogContext.Provider value={context}>
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain scroll-pb-24 px-5 pt-4">{children}</div>
+          <div data-provider-dialog-body className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain scroll-pb-24 px-5 pt-4"
+            onToggle={(event) => {
+              if (event.target instanceof HTMLDetailsElement && event.target.open) {
+                event.target.scrollIntoView?.({ block: 'nearest' });
+              }
+            }}>{children}</div>
         </ProviderDialogContext.Provider>
       </DirtyGuardContext.Provider>
       <ConfirmDialog

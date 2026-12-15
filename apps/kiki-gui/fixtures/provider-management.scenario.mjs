@@ -8,6 +8,11 @@ export const NEW_PROVIDER_URL = 'https://proof-new.example.test/v1';
 export const newProviderModels = [{ remote_id: 'proof-new-chat', display_name: 'Proof New Chat' }];
 export const PROVIDER_ORDER = ['edge-cn-an', 'edge-cn', 'edge-z', 'edge-a', 'edge-b', 'edge-g', 'edge-paused', 'edge-paused-d'];
 export const SAVED_MODEL = { remote_id: 'gpt-6.2-astra', display_name: 'GPT‑6.2 Astra', max_context_size: 262_144 };
+export const ALTERNATE_MODEL = { id: 'edge-a/proof-default', provider_id: 'edge-a', remote_id: 'proof-default', display_name: 'Proof Alternate Default', max_context_size: 65_536, enabled: true };
+
+const pickerModels = [ALTERNATE_MODEL, ...Array.from({ length: 6 }, (_, index) => ({
+  ...ALTERNATE_MODEL, id: `edge-a/proof-option-${index + 1}`, remote_id: `proof-option-${index + 1}`, display_name: `Proof Option ${index + 1}`,
+}))];
 
 const providers = [
   { id: 'edge-a', label: 'Atlas 10', enabled: true, status: 'connected' },
@@ -24,7 +29,8 @@ const providers = [
   base_url: `https://${provider.id}.example.test/v1`,
   has_api_key: true,
   model_source: 'discover',
-  models: provider.id === PROVIDER_ID ? [`${PROVIDER_ID}/${SAVED_MODEL.remote_id}`] : [],
+  models: provider.id === PROVIDER_ID ? [`${PROVIDER_ID}/${SAVED_MODEL.remote_id}`]
+    : provider.id === ALTERNATE_MODEL.provider_id ? pickerModels.map(({ id }) => id) : [],
 }));
 const defaultModel = `${PROVIDER_ID}/${SAVED_MODEL.remote_id}`;
 const fixtureCatalogTime = Date.UTC(2026, 11, 13, 4);
@@ -59,7 +65,7 @@ export default {
     providers: Object.fromEntries(providers.map(({ id, type, base_url, enabled, has_api_key }) => [id, { type, base_url, enabled, has_api_key }])),
   },
   providers,
-  models: [{ id: defaultModel, provider_id: PROVIDER_ID, ...SAVED_MODEL, enabled: true }],
+  models: [{ id: defaultModel, provider_id: PROVIDER_ID, ...SAVED_MODEL, enabled: true }, ...pickerModels],
   discoveredModels: [{ provider_id: PROVIDER_ID, fetched_at: fixtureCatalogTime, attempted_at: fixtureCatalogTime, models: discovered }],
   providerHealth: [{ provider_id: PROVIDER_ID, model_id: defaultModel, ok: false, checked_at: fixtureCatalogTime, duration_ms: 200, error_code: 'request_failed', http_status: 401 }],
   catalogProviders: [],

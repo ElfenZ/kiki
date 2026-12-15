@@ -66,7 +66,7 @@ function Harness({ start, initialModelId, managed, oauthRefresh, onRefreshed }: 
   const navigation = useProviderFieldNavigation('models');
   current = draft;
   return <QueryClientProvider client={queryClient}><I18nProvider>
-    <ProviderFields draft={draft} navigation={navigation} hasStoredKey={initialModelId !== undefined} refreshProviderId={initialModelId || managed || oauthRefresh ? draft.id : undefined}
+    <ProviderFields draft={draft} baseline={start} navigation={navigation} hasStoredKey={initialModelId !== undefined} refreshProviderId={initialModelId || managed || oauthRefresh ? draft.id : undefined}
       managed={managed} oauthRefresh={oauthRefresh} onRefreshed={onRefreshed}
       initialModelId={initialModelId} modelProtocols={protocols} onModelProtocolsChange={setProtocols} onChange={setDraft}
       renderModelToggle={(id) => <div data-extra-settings={id} />} />
@@ -74,8 +74,8 @@ function Harness({ start, initialModelId, managed, oauthRefresh, onRefreshed }: 
 }
 
 const byText = (text: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.trim() === text)!;
-const inputFor = (label: string, scope: ParentNode = container) => [...scope.querySelectorAll('label')].find((node) => (node.textContent?.trim() === label || node.querySelector('span')?.textContent?.trim() === label))!.control as HTMLInputElement;
-const addInput = () => container.querySelector<HTMLInputElement>('[aria-label="Search or enter a model ID"]')!;
+const inputFor = (label: string, scope: ParentNode = container) => [...scope.querySelectorAll('label')].find((node) => (node.control?.getAttribute('aria-label') === label || node.textContent?.trim() === label || node.querySelector('span')?.textContent?.trim() === label))!.control as HTMLInputElement;
+const addInput = () => container.querySelector<HTMLInputElement>('[aria-label="Search models or enter an ID"]')!;
 const click = async (button: HTMLElement) => { await act(async () => button.click()); };
 const type = async (input: HTMLInputElement, value: string) => {
   const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
@@ -88,30 +88,84 @@ const type = async (input: HTMLInputElement, value: string) => {
 const blank = () => ({ ...blankProviderDraft(), id: 'edge', baseUrl: 'https://example.test/v1' });
 
 describe('ProviderFields model management', () => {
-  it('keeps multi-selection across searches, applies individual specs and leaves directory IDs off the available list', async () => {
+  it('updates the draft on each check or uncheck and leaves directory IDs off the available list', async () => {
     discover.mockResolvedValue([
       { remote_id: '6.3 Astra', max_input_size: 64_000, max_output_size: 64_000, capabilities: [] },
       { remote_id: 'third-party/model' },
     ]);
     await act(async () => root.render(<Harness start={blank()} />));
-    await click(byText('Get model list'));
+    await click(byText('Get models'));
     const search = addInput();
     await type(search, 'astra');
     await click(inputFor('6.3 Astra'));
     await type(search, 'third-party');
     await click(inputFor('third-party/model'));
-    await click(byText('Add selected (2)'));
-    expect(byText('Model list results (0)').getAttribute('aria-expanded')).toBe('false');
-    expect(container.querySelector('[data-provider-model-detail-view=preview] [data-provider-model-heading]')?.textContent).toBe(astra.name);
+    expect(inputFor('third-party/model').checked).toBe(true);
+    expect(container.querySelector('[data-provider-model-detail-view]')).toBeNull();
     expect(current.models).toHaveLength(2);
     expect(current.models.find((item) => item.remoteId === '6.3 Astra')).toMatchObject({
       displayName: astra.name, maxContextSize: 1_050_000, maxInputSize: 64_000, maxOutputSize: 64_000, capabilities: [],
     });
     expect(current.models.some((item) => item.remoteId === sol.id)).toBe(false);
-    await click([...container.querySelectorAll('button')].find((button) => button.textContent?.includes(astra.name))!);
+    const summary = () => container.querySelector('[data-model-spec-comparison] summary')?.textContent;
+    expect(inputFor('third-party/model').labels?.[0]?.textContent).toBe('third-party/model');
+    await click([...container.querySelectorAll<HTMLElement>('[data-provider-model-row]')].find((button) => button.textContent?.includes(astra.name))!);
+    const workbench = container.querySelector('[data-provider-model-workbench]')!;
+    expect(workbench.nextElementSibling?.getAttribute('data-provider-model-detail-view')).toBe('active');
+    // Discovery supplied different input/output ceilings and an explicit empty capabilities list.
+    expect(summary()).toContain('3 fields differ from the reference specs');
+    await click(inputFor('third-party/model'));
+    expect(current.models.map((model) => model.remoteId)).toEqual(['6.3 Astra']);
+    expect(workbench.nextElementSibling?.getAttribute('data-provider-model-detail-view')).toBe('active');
     expect(container.querySelector('[data-extra-settings]')).toBeNull();
     expect(container.querySelector('[aria-label="Apply: Maximum input"]')).toBeNull();
     expect(container.querySelector('[aria-label="Apply: Capabilities"]')).toBeNull();
+  });
+
+  it.each(['button', 'Enter'])('adds the real remote ID for an exact display-name match via %s', async (method) => {
+    discover.mockResolvedValue([{ remote_id: astra.id, display_name: astra.name }]);
+    await act(async () => root.render(<Harness start={blank()} />));
+    await click(byText('Get models'));
+    await type(addInput(), astra.name);
+    expect(container.querySelector('[data-provider-model-results] label')?.textContent).toBe(`${astra.name}${astra.id}`);
+    const add = container.querySelector<HTMLButtonElement>(`button[aria-label="Add ${astra.id}"]`)!;
+    expect(add).not.toBeNull();
+    if (method === 'button') await click(add);
+    else await act(async () => { addInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(current.models.map(({ remoteId }) => remoteId)).toEqual([astra.id]);
+  });
+
+  it('requires a choice for identical names or partial searches, and prefers an exact ID over a namesake', async () => {
+    discover.mockResolvedValue([
+      { remote_id: 'vendor/a', display_name: 'Same model' },
+      { remote_id: 'vendor/b', display_name: 'Same model' },
+      { remote_id: 'vendor/c', display_name: 'vendor/a' },
+    ]);
+    await act(async () => root.render(<Harness start={blank()} />));
+    await click(byText('Get models'));
+    for (const query of ['Same model', 'Same']) {
+      await type(addInput(), query);
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(query === 'Same model' ? 'Multiple models share this name' : 'Select a model from the results');
+      expect(byText('Add')).toBeUndefined();
+      expect(byText('Add ID')).toBeUndefined();
+      await act(async () => { addInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+      expect(current.models).toHaveLength(0);
+    }
+    await type(addInput(), 'vendor/a');
+    await click(byText('Add'));
+    expect(current.models.map(({ remoteId }) => remoteId)).toEqual(['vendor/a']);
+  });
+
+  it('lists omitted reference capacities separately from compared fields and names the community reference', async () => {
+    const start = blank();
+    start.models = [{ id: 'edge/partial', remoteId: 'gpt-6.3-sol', displayName: sol.name, maxContextSize: sol.context!, maxOutputSize: sol.output!,
+      capabilities: [], supportEfforts: [], requestIdentityChoice: 'inherit', requestIdentityOverridesJson: '', imageAcceptedTypes: null, imageConvertUnsupported: null }];
+    await act(async () => root.render(<Harness start={start} initialModelId="edge/partial" />));
+    const summary = container.querySelector('[data-model-spec-comparison] summary')?.textContent;
+    expect(summary).toContain('Compared fields match');
+    expect(summary).toContain('Reference does not provide: Maximum input');
+    expect(summary).toContain(`${sol.name} (${sol.id}) · OpenAI · models.dev`);
+    expect(summary).not.toContain('Official');
   });
 
   it('opens the stored detail, protects manual values when retargeting and applies only an explicitly checked difference', async () => {
@@ -123,7 +177,7 @@ describe('ProviderFields model management', () => {
     expect(inputFor('Model ID', detail).value).toBe('unmatched');
     expect(container.querySelectorAll('[data-extra-settings="edge/saved"]').length).toBe(1);
     discover.mockResolvedValue([]);
-    await click(byText('Get model list'));
+    await click(byText('Get models'));
     expect(discover).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'edge', baseUrl: '', apiKey: '' }));
     expect(refreshProvider).not.toHaveBeenCalled();
     await type(inputFor('Display name', detail), 'My model');
@@ -150,9 +204,51 @@ describe('ProviderFields model management', () => {
     await click(container.querySelector('[aria-label="Apply: Display name"]')!);
     await click(apply);
     expect(current.models[0]?.displayName).toBe(sol.name);
-    await click(byText('Back to added models'));
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!);
     expect(container.querySelector('[data-provider-model-detail-view=active]')).toBeNull();
     expect(document.activeElement?.textContent).toContain(sol.name);
+  });
+
+  it('reserves a retargeted saved model’s local ID against additions and new-model ID edits', async () => {
+    discover.mockResolvedValue([{ remote_id: 'old' }, { remote_id: 'new' }]);
+    const start = { ...blank(), models: [{ id: 'edge/old', remoteId: 'old', maxContextSize: 24_000, displayName: 'Original',
+      capabilities: [], supportEfforts: [], requestIdentityChoice: 'inherit' as const, requestIdentityOverridesJson: '',
+      imageAcceptedTypes: null, imageConvertUnsupported: null }] };
+    await act(async () => root.render(<Harness start={start} initialModelId="edge/old" />));
+    await click(byText('Get models'));
+    const detail = container.querySelector('[data-provider-model-detail]')!;
+    await type(inputFor('Model ID', detail), 'new');
+    await click(byText('Keep saved values'));
+    expect(current.models[0]).toMatchObject({ id: 'edge/old', remoteId: 'new', maxContextSize: 24_000 });
+    await click(container.querySelector('[data-provider-model-remove]')!);
+    expect(inputFor('old').disabled).toBe(true);
+    await click(inputFor('old'));
+    await type(addInput(), 'old');
+    expect(container.querySelector<HTMLButtonElement>('button[aria-label="Add old"]')?.disabled).toBe(true);
+    await act(async () => { addInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(current.models).toHaveLength(0);
+    expect(container.textContent).toContain('Undo its removal');
+
+    await type(addInput(), 'another-model');
+    await click(byText('Add ID'));
+    const newId = inputFor('Model ID', container.querySelector('[data-provider-model-detail-view="active"]')!);
+    await type(newId, ' old ');
+    expect(newId.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(newId.getAttribute('aria-describedby')!)?.textContent).toContain('Undo its removal');
+    expect(byText('Use this ID').disabled).toBe(true);
+    await act(async () => { newId.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    expect(current.models.map((model) => model.remoteId)).toEqual(['another-model']);
+
+    await click(byText('Undo'));
+    const original = [...container.querySelectorAll<HTMLButtonElement>('[data-provider-model-row]')]
+      .find((row) => row.textContent?.includes('Original'))!;
+    await click(original);
+    const savedId = inputFor('Model ID', container.querySelector('[data-provider-model-detail-view="active"]')!);
+    await type(savedId, 'old');
+    expect(savedId.hasAttribute('aria-invalid')).toBe(false);
+    await click(byText('Keep saved values'));
+    expect(current.models).toHaveLength(2);
+    expect(current.models.find((model) => model.id === 'edge/old')).toMatchObject({ remoteId: 'old', maxContextSize: 24_000 });
   });
 
   it('pulls managed Codex suggestions from the local OAuth cache without API-key discovery', async () => {
@@ -163,13 +259,12 @@ describe('ProviderFields model management', () => {
     });
     queryClient.setQueryData(['discovered-models'], { items: [] });
     await act(async () => root.render(<Harness start={{ ...blank(), id, baseUrl: '' }} managed />));
-    await click(byText('Get model list'));
+    await click(byText('Get models'));
     expect(discover).not.toHaveBeenCalled();
     expect(refreshProvider).toHaveBeenCalledWith(id, undefined);
     expect(queryClient.getQueryState(['discovered-models'])?.isInvalidated).toBe(true);
     expect(container.textContent).toMatch(/Codex.{0,25}cache/i);
     await click(inputFor(sol62.id));
-    await click(byText('Add selected (1)'));
     expect(current.models[0]).toMatchObject({ remoteId: sol62.id, maxContextSize: 1_050_000, maxInputSize: 64_000, maxOutputSize: 128_000 });
   });
 
@@ -181,7 +276,7 @@ describe('ProviderFields model management', () => {
     await type(addInput(), 'unsaved-model');
     await click(byText('Add ID'));
     const unsaved = current;
-    await click(byText('Get model list'));
+    await click(byText('Get models'));
     expect(discover).not.toHaveBeenCalled();
     expect(refreshProvider).toHaveBeenCalledWith(id, undefined);
     expect(onRefreshed).toHaveBeenCalledOnce();
@@ -201,22 +296,27 @@ describe('ProviderFields model management', () => {
     vi.stubGlobal('navigator', { language: 'zh-CN' });
     discover.mockResolvedValue([{ remote_id: astra.id, support_efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }]);
     await act(async () => root.render(<Harness start={blank()} />));
-    await click(byText('获取模型列表'));
+    await click(byText('获取模型'));
     await click(inputFor(astra.id));
-    await click(byText('添加所选 (1)'));
+    await click(container.querySelector('[data-provider-model-row]')!);
     const detail = container.querySelector('[data-provider-model-detail]')!;
     expect(inputFor('上下文窗口', detail).value).toBe('1,050,000');
     expect(inputFor('最大输入', detail).value).toBe('922,000');
     expect(inputFor('最大输出', detail).value).toBe('128,000');
     const specSummary = detail.querySelector('[data-model-spec-comparison] summary');
-    expect(specSummary?.textContent).toContain('参数已与参考规格一致');
-    expect(specSummary?.textContent).not.toContain('查看并套用');
-    expect(container.querySelector('[data-provider-model-add]')?.classList.contains('hidden')).toBe(true);
-    const moreSettings = detail.querySelector<HTMLDetailsElement>('[data-provider-model-more]')!;
-    await act(async () => { moreSettings.open = true; });
-    expect(moreSettings.textContent).toContain('沿用供应商协议');
-    expect(moreSettings.textContent).toContain('继承供应商设置');
-    expect(moreSettings.textContent).not.toContain('提供商');
+    expect(specSummary?.textContent).toContain('已对照字段一致');
+    expect(specSummary?.textContent).toContain(`${astra.name} (${astra.id}) · OpenAI · 官方`);
+    expect(specSummary?.textContent).not.toContain('参考未提供');
+    expect(specSummary?.textContent).toContain('更换规格');
+    const advanced = detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!;
+    await click(advanced);
+    expect(advanced.getAttribute('aria-selected')).toBe('true');
+    const panel = document.getElementById(advanced.getAttribute('aria-controls')!)!;
+    expect(panel.textContent).toContain('沿用供应商协议');
+    expect(panel.textContent).toContain('继承供应商设置');
+    expect(panel.textContent).not.toContain('提供商');
+    expect(panel.textContent).toContain('保存供应商后可设置');
+    await click(detail.querySelector('[data-provider-model-tab="basic"]')!);
     expect(detail.textContent).toContain('≈ 1.05M');
     expect(byText('始终思考').title).toBe('always_thinking');
     expect(byText('动态加载工具').title).toBe('dynamically_loaded_tools');
@@ -230,7 +330,7 @@ describe('ProviderFields model management', () => {
     expect(current.defaultModel).toBe('');
   });
 
-  it('focuses the next added row after menu removal, or the list heading after the last row', async () => {
+  it('makes row removal keyboard-focusable, moves focus, and restores saved rows with Undo', async () => {
     const start = blank();
     start.models = ['a-first', 'b-last'].map((remoteId) => ({
       id: `edge/${remoteId}`, remoteId, maxContextSize: 250_000,
@@ -240,21 +340,23 @@ describe('ProviderFields model management', () => {
     await act(async () => root.render(<Harness start={start} />));
     const row = (name: string) => [...container.querySelectorAll<HTMLButtonElement>('[data-provider-model-row]')]
       .find((item) => item.textContent?.startsWith(name))!;
-    const removeActive = async () => {
-      const more = container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
-      await click(more);
-      const remove = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Remove')!;
-      await act(async () => remove.click());
-    };
+    const remove = (name: string) => container.querySelector<HTMLButtonElement>(`[aria-label="Remove ${name}"]`)!;
     const first = row('a-first');
     await click(first);
     await vi.waitFor(() => expect(document.activeElement).toBe(container.querySelector('[data-provider-model-heading]')));
-    expect(first.closest('section')?.classList.contains('hidden')).toBe(true);
-    await removeActive();
+    const button = remove('a-first');
+    expect(button.tabIndex).toBe(0);
+    await act(async () => button.focus());
+    expect(document.activeElement).toBe(button);
+    await click(button);
     expect(document.activeElement).toBe(row('b-last'));
-    await click(row('b-last'));
-    await removeActive();
-    expect(document.activeElement?.textContent).toBe('Added models 0');
+    expect(inputFor('a-first').checked).toBe(false);
+    expect(container.querySelector('[data-provider-model-removed]')?.textContent).toContain('Removed');
+    await click(byText('Undo'));
+    expect(inputFor('a-first').checked).toBe(true);
+    expect(document.activeElement).toBe(row('a-first'));
+    await click(remove('b-last'));
+    expect(document.activeElement?.textContent).toBe('Added models 1');
   });
 
   it('pages the added list without mounting thousands of rows', async () => {
@@ -267,15 +369,25 @@ describe('ProviderFields model management', () => {
     await act(async () => root.render(<Harness start={start} />));
     const rows = () => container.querySelectorAll('[data-provider-model-row]');
     expect(rows()).toHaveLength(60);
-    await click(byText('Show more'));
+    const left = () => container.querySelectorAll('[data-provider-model-results] input[type=checkbox]');
+    expect(left()).toHaveLength(60);
+    const added = rows()[0]!.closest('section')!;
+    await click([...added.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Show more')!);
     expect(rows()).toHaveLength(120);
+    expect(left()).toHaveLength(60);
+    await act(async () => root.render(<Harness start={start} initialModelId="edge/model-9999" />));
+    await vi.waitFor(() => expect(document.activeElement).toBe(container.querySelector('[data-provider-model-heading]')));
+    expect(container.querySelector('[data-provider-model-row][aria-current]')?.textContent).toContain('model-9999');
+    expect(rows()).toHaveLength(121);
+    await click(container.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!);
+    expect(document.activeElement?.textContent).toContain('model-9999');
   });
 
   it('drops a late discovery for the previous target and still allows manual add', async () => {
     let finish!: (models: DiscoveredModel[]) => void;
     discover.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
     await act(async () => root.render(<Harness start={blank()} />));
-    await click(byText('Get model list'));
+    await click(byText('Get models'));
     await click(byText('API & keys'));
     const base = container.querySelector<HTMLInputElement>('#provider-field-base-url')!;
     await type(base, 'https://replacement.example.test/v1');

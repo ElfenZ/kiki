@@ -64,7 +64,7 @@ import { DANGER_GHOST_BUTTON, INPUT, PRIMARY_BUTTON, SECONDARY_BUTTON, SMALL_INP
 import { SectionCard } from './SectionCard';
 import { DecisionJudgeRows } from './DecisionSources';
 import { FORM_LABEL, SettingsDraftFooter, SettingsSegmented, SettingsSelect } from './SettingsPrimitives';
-import { SettingHelp } from './SettingHelp';
+import { ModelBillingField } from './ModelBillingField';
 import { effortLabel } from './profileEditor/profileDraft';
 import { SettingField } from './fields';
 import { useInstantSave } from './useInstantSave';
@@ -2368,21 +2368,8 @@ function ModelCatalogRowEditor({
                 placeholder={entity.remote_id}
               />
             </label>
-            <label className={`${FORM_LABEL} min-w-0 sm:col-span-2`} data-model-pricing-model={entity.id}>
-              <span className="inline-flex items-center gap-1.5">
-                {t('usage.pricing.billingModel')}
-                <SettingHelp>{t('st.models.pricingModelHelp')}</SettingHelp>
-              </span>
-              <input
-                className={`${INPUT} mt-1 font-mono font-normal`}
-                aria-label={t('st.models.pricingModelAria', { model: entity.id })}
-                value={draft.pricingModel ?? ''}
-                spellCheck={false}
-                placeholder={t('st.models.pricingModelPlaceholder')}
-                disabled={saving}
-                onChange={(event) => { setDraft({ ...draft, pricingModel: event.target.value }); }}
-              />
-            </label>
+            <ModelBillingField id={entity.id} value={draft.pricingModel ?? ''} disabled={saving}
+              onChange={(pricingModel) => setDraft({ ...draft, pricingModel })} />
             <div className="min-w-0 space-y-1">
               <p className={FORM_LABEL}>{t('st.modelEditor.provider')}</p>
               <p className="flex h-8 min-w-0 items-center rounded-md bg-ink/[0.03] px-3 font-mono text-[12.5px] text-ink-soft" title={entity.provider_id}>

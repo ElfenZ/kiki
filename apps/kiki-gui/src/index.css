@@ -295,11 +295,68 @@ body {
     top: var(--kiki-visual-offset-top, 0px);
     height: var(--kiki-visual-height, 100%);
   }
-  /* iOS zooms the page when a field under 16px takes focus and leaves it
-   * zoomed. Unlayered on purpose: it has to win over the `text-[..]`
-   * utilities each field carries, which live in Tailwind's utilities layer. */
-  :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']), textarea, select) {
-    font-size: 16px;
+  @supports (-webkit-touch-callout: none) {
+    /* Keep iOS from zooming on focus, even for fields styled by utilities. */
+    :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']), textarea, select) {
+      font-size: 16px;
+    }
+  }
+}
+
+/* A visible Models panel budgets the dialog height before the lists or
+ * details scroll. Flex only the active panel's ancestor chain. The form
+ * fieldset still disables its controls but contributes no extra layout box. */
+.provider-dialog:has([data-provider-panel='models']:not([hidden])) {
+  height: min(48rem, calc(var(--kiki-visual-height, 100dvh) - 2rem - var(--kiki-safe-top-inset)));
+  max-width: min(100%, 1100px);
+}
+
+.provider-dialog :is([data-provider-dialog-body], [data-provider-dialog-body] *):has([data-provider-panel='models']:not([hidden])),
+.provider-dialog [data-provider-panel='models']:not([hidden]) {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.provider-dialog [data-provider-dialog-body]:has([data-provider-panel='models']:not([hidden])) {
+  overflow: hidden;
+}
+
+.provider-dialog fieldset:has([data-provider-panel='models']:not([hidden])) {
+  display: contents;
+}
+
+[data-provider-model-layout] {
+  --provider-model-list-min-height: 15rem;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+html[data-input='touch'] [data-provider-model-layout] {
+  --provider-model-list-min-height: 17rem;
+}
+
+@container provider-models (width >= 38rem) {
+  [data-provider-model-layout] { --provider-model-list-min-height: 12rem; }
+  html[data-input='touch'] [data-provider-model-layout] { --provider-model-list-min-height: 13.5rem; }
+}
+
+/* Reserve list space before allocating the rest to the scrolling detail.
+ * The cap leaves room for both regions when the viewport gets shorter. */
+[data-provider-model-layout][data-detail-open] {
+  grid-template-rows: min(65%, max(35%, var(--provider-model-list-min-height))) minmax(0, 1fr);
+}
+
+.provider-dialog :where(label, .settings-form-label) {
+  font-size: 12px;
+}
+
+@layer utilities {
+  .provider-dialog :where(input, textarea, select) {
+    font-size: 12px;
+  }
+  .provider-dialog :where(input, textarea)::placeholder {
+    font-size: inherit;
   }
 }
 

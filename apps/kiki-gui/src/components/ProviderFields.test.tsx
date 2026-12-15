@@ -332,7 +332,7 @@ async function selectOpenAiPreset(container: HTMLElement) {
 
 async function addManualModel(container: HTMLElement, id: string) {
   await openTab(container, 'models');
-  const input = container.querySelector<HTMLInputElement>('[data-provider-model-panes] input[aria-label="Search or enter a model ID"]')!;
+  const input = container.querySelector<HTMLInputElement>('[data-provider-model-panes] input[aria-label="Search models or enter an ID"]')!;
   await act(async () => { setInputValue(input, id); });
   await act(async () => { buttonByText(container, 'Add ID').click(); });
 }
@@ -599,6 +599,122 @@ describe('ProviderEditor save channel', () => {
     expect(updateProvider).toHaveBeenNthCalledWith(2, COLON_PROVIDER.id, { base_revision: 'provider-rev-2', base_url: 'https://updated.example.test/v1' });
   });
 
+  it.each(['details first', 'parameters first'])('saves model details, parameters and billing at successive revisions (%s)', async (order) => {
+    const pending = Promise.withResolvers<void>();
+    let stored = { ...(await getModel('fast')), revision: 'fast-rev-1', parameters: { temperature: 0.2 }, pricing_model: '' };
+    getModel.mockImplementation(async (id) => id === 'fast' ? stored : {
+      ...FAST_MODELS.find((item) => item.id === id), revision: `${id}-rev-1`, issues: [],
+    });
+    updateModel.mockImplementation(async (_id, patch) => {
+      if (patch.base_revision !== stored.revision) throw new Error('revision conflict');
+      if (patch.parameters !== undefined) await pending.promise;
+      stored = { ...stored, ...patch, revision: `fast-rev-${updateModel.mock.calls.length + 1}` };
+      return stored;
+    });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    const dialog = await manageConnection(container, COLON_PROVIDER.id);
+    await openSelectedModel(dialog, 'Fast');
+    const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail]')!;
+    const name = [...detail.querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === 'Fast')!;
+    await act(async () => { setInputValue(name, 'Edited Fast'); });
+    await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
+    const editor = detail.querySelector<HTMLElement>('[data-generation-editor="model:fast"]')!;
+    await act(async () => {
+      setInputValue(editor.querySelector<HTMLInputElement>('input[type="number"]')!, '0.6');
+      setInputValue(detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!, 'billing/fast');
+    });
+    const saveDialog = buttonByText(dialog, 'Save');
+    const saveParameters = buttonByText(editor, 'Save parameters');
+    const saveBilling = buttonByText(detail, 'Save billing model');
+    if (order === 'details first') await act(async () => { saveDialog.click(); });
+    await act(async () => {
+      saveParameters.click();
+      if (order === 'parameters first') saveDialog.click();
+      saveBilling.click();
+    });
+    expect(updateModel).toHaveBeenCalledTimes(order === 'details first' ? 2 : 1);
+    expect(saveDialog.disabled).toBe(true);
+    expect(saveBilling.disabled).toBe(true);
+    expect(buttonByText(dialog, 'Cancel').disabled).toBe(true);
+    await act(async () => { pending.resolve(); });
+    if (order === 'parameters first') await act(async () => { saveDialog.click(); });
+    await act(async () => { saveBilling.click(); });
+    const details = { display_name: 'Edited Fast' };
+    const parameters = { parameters: { temperature: 0.6 } };
+    const patches = order === 'details first' ? [details, parameters] : [parameters, details];
+    expect(updateModel.mock.calls).toEqual([...patches, { pricing_model: 'billing/fast' }].map((patch, index) => [
+      'fast', { ...patch, base_revision: `fast-rev-${index + 1}` },
+    ]));
+  });
+
+  it('preserves the model’s advanced drafts through removal and undo, then clears them only after confirmed deletion', async () => {
+    getModel.mockResolvedValue({ ...(await getModel('fast')), parameters: { temperature: 0.2 } });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    const dialog = await manageConnection(container, COLON_PROVIDER.id);
+    const openFast = async () => {
+      await openSelectedModel(dialog, 'Fast');
+      const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+      await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
+      return {
+        detail,
+        temperature: detail.querySelector<HTMLInputElement>('[data-generation-editor="model:fast"] input[type="number"]')!,
+        billing: detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!,
+      };
+    };
+    const remove = dialog.querySelector<HTMLButtonElement>('[data-provider-model-remove][aria-label="Remove Fast"]')!;
+    const first = await openFast();
+    await act(async () => { setInputValue(first.temperature, '0.6'); setInputValue(first.billing, 'billing/fast'); });
+    await act(async () => { remove.click(); });
+    expect(dialog.querySelector('[data-provider-model-detail-view="active"]')).toBeNull();
+    expect(deleteModel).not.toHaveBeenCalled();
+    await act(async () => { buttonByText(dialog, 'Undo').click(); });
+    const restored = await openFast();
+    expect(restored.temperature.value).toBe('0.6');
+    expect(restored.billing.value).toBe('billing/fast');
+    await act(async () => { buttonByText(restored.detail, 'Save parameters').click(); });
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith('fast', { base_revision: 'fast-rev-1', parameters: { temperature: 0.6 } });
+    expect(restored.billing.value).toBe('billing/fast');
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('[data-provider-model-remove][aria-label="Remove Fast"]')!.click(); });
+    await act(async () => { buttonByText(dialog, 'Save').click(); });
+    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    await act(async () => { buttonByText(confirmation, 'Save').click(); });
+    expect(deleteModel).toHaveBeenCalledExactlyOnceWith('fast', { baseRevision: 'fast-rev-2' });
+    expect(dialog.isConnected).toBe(false);
+  });
+
+  it.each([false, true])('follows chronological model revisions even when content repeats; external change: %s', async (externalChange) => {
+    const original = await getModel('fast');
+    let stored = { ...original, revision: 'content-X', pricing_model: 'X', parameters: { temperature: 0.2 } };
+    getModel.mockImplementation(async (id) => id === 'fast' ? stored : {
+      ...FAST_MODELS.find((item) => item.id === id), revision: `${id}-rev-1`, issues: [],
+    });
+    updateModel.mockImplementation(async (_id, patch) => {
+      if (patch.base_revision !== stored.revision) throw new Error('model revision conflict');
+      stored = { ...stored, ...patch, revision: patch.pricing_model === undefined ? 'content-new-temperature' : `content-${patch.pricing_model}` };
+      return stored;
+    });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    const dialog = await manageConnection(container, COLON_PROVIDER.id);
+    await openSelectedModel(dialog, 'Fast');
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
+    const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    const temperature = detail.querySelector<HTMLInputElement>('[data-generation-editor="model:fast"] input[type="number"]')!;
+    const billing = detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!;
+    const setBilling = async (value: string) => {
+      await act(async () => { setInputValue(billing, value); });
+      await act(async () => { buttonByText(detail, 'Save billing model').click(); });
+    };
+    await setBilling('Y');
+    await act(async () => { setInputValue(temperature, '0.8'); });
+    await setBilling('X');
+    await setBilling('Z');
+    if (externalChange) stored = { ...stored, revision: 'content-external', pricing_model: 'external' };
+    await act(async () => { buttonByText(detail, 'Save parameters').click(); });
+    expect(updateModel.mock.calls.map(([, patch]) => patch.base_revision)).toEqual(['content-X', 'content-Y', 'content-X', 'content-Z']);
+    expect(stored.parameters.temperature).toBe(externalChange ? 0.2 : 0.8);
+    if (externalChange) expect(detail.textContent).toContain('model revision conflict');
+  });
+
   it('serializes successive decision and extras saves without dropping either draft', async () => {
     const pending = Promise.withResolvers<void>();
     let stored = { ...COLON_PROVIDER, revision: 'provider-rev-1' };
@@ -740,6 +856,25 @@ describe('ProviderEditor save channel', () => {
     }));
   });
 
+  it('returns to Available and focuses Get models on Next after revisiting API & keys', async () => {
+    const { container } = await renderSurface(<NewProviderWizard onSaved={async () => {}} />);
+    await selectOpenAiPreset(container);
+    const next = async () => { await act(async () => { buttonByText(container, 'Next: choose models').click(); }); };
+    await next();
+    await addManualModel(container, 'first');
+    const available = buttonByText(container, 'Available');
+    expect(buttonByText(container, 'Added').getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[data-provider-model-add] [aria-live="polite"]')?.textContent).toBe('1 selected / 1 total');
+    await openTab(container, 'connection');
+    await next();
+    expect(available.getAttribute('aria-pressed')).toBe('true');
+    const fetch = container.querySelector('[data-connection-test]');
+    expect(fetch?.closest('section')?.classList.contains('hidden')).toBe(false);
+    await vi.waitFor(() => expect(document.activeElement).toBe(fetch));
+    expect(discoverProviderDraft).not.toHaveBeenCalled();
+    expect(createProvider).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('keeps the first added model as the default unless the star was explicitly cleared: %s', async (cleared) => {
     const { container } = await renderSurface(<NewProviderWizard onSaved={async () => {}} />);
     await selectOpenAiPreset(container);
@@ -850,10 +985,12 @@ describe('ProviderEditor save channel', () => {
   it('confirms saved model removal and only deletes under its read revision', async () => {
     const { container } = await renderSurface(<ConnectionsTab />);
     const editor = await manageConnection(container, COLON_PROVIDER.id);
-    await openSelectedModel(editor, 'Fast');
-    await act(async () => { editor.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click(); });
-    await act(async () => { editor.querySelector<HTMLElement>('[role="menuitem"]:last-child')!.click(); });
-    expect(editor.textContent).toContain('Marked for removal');
+    const fast = [...editor.querySelectorAll<HTMLLabelElement>('[data-provider-model-results] label')].find((label) => label.textContent?.startsWith('Fast'))!;
+    const checkbox = fast.control as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+    await act(async () => { checkbox.click(); });
+    expect(checkbox.checked).toBe(false);
+    expect(editor.querySelector('[data-provider-model-removed="fast"]')?.textContent).toContain('Removed');
     expect(deleteModel).not.toHaveBeenCalled();
     await act(async () => { buttonByText(editor, 'Save').click(); });
     const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
@@ -930,7 +1067,7 @@ describe('ProviderEditor save channel', () => {
     });
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
     await addManualModel(container, 'new-model');
-    await act(async () => { buttonByText(container, 'Back to added models').click(); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[aria-label="Collapse"]')!.click(); });
     await openSelectedModel(container, 'new-model');
     const caps = container.querySelector<HTMLElement>('[data-draft-model-capabilities]')!;
     for (const remove of [...caps.querySelectorAll<HTMLButtonElement>('button[aria-label^="Remove"]')]) {
@@ -958,7 +1095,6 @@ describe('ProviderEditor save channel', () => {
     await act(async () => { fetch.click(); });
     const choice = [...container.querySelectorAll('label')].find((item) => item.textContent === 'remote-suggested')!;
     await act(async () => { choice.querySelector('input')!.click(); });
-    await act(async () => { buttonByText(container, 'Add selected (1)').click(); });
     expect(createModel).not.toHaveBeenCalled();
     await act(async () => { buttonByText(container, 'Save').click(); });
     expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'remote-suggested', max_context_size: 123456 }));
@@ -1107,11 +1243,12 @@ describe('Connections list', () => {
     expect(baseUrl.value).toBe('https://updated.example.test');
   });
 
-  it('opens the model’s collapsed settings and focuses the invalid request identity on save', async () => {
+  it('opens the model’s Advanced tab and focuses the invalid request identity on save', async () => {
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
     await openSelectedModel(container, 'Fast');
-    const more = container.querySelector<HTMLDetailsElement>('[data-provider-model-more]')!;
-    await act(async () => { more.open = true; });
+    const advanced = container.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!;
+    const basic = container.querySelector<HTMLButtonElement>('[data-provider-model-tab="basic"]')!;
+    await act(async () => { advanced.click(); });
     const detail = container.querySelector('[data-provider-model-detail]')!;
     await pickValue(detail.querySelector('[data-request-identity-choice]')!, 'data-request-identity-choice', 'custom_overrides');
     const invalid = detail.querySelector<HTMLTextAreaElement>('[data-request-identity-overrides]')!;
@@ -1119,12 +1256,12 @@ describe('Connections list', () => {
     await act(async () => {
       setter.call(invalid, '[1]');
       invalid.dispatchEvent(new Event('input', { bubbles: true }));
-      more.open = false;
+      basic.click();
     });
     await openTab(container, 'connection');
     await act(async () => { buttonByText(container, 'Save').click(); });
     await vi.waitFor(() => expect(document.activeElement).toBe(invalid));
-    expect(more.open).toBe(true);
+    expect(advanced.getAttribute('aria-selected')).toBe('true');
     expect(container.querySelector('[data-provider-tab="models"] [data-provider-tab-error]')).not.toBeNull();
     expect(updateModel).not.toHaveBeenCalled();
   });
@@ -1837,7 +1974,7 @@ describe('Connections list', () => {
     const panes = container.querySelector<HTMLElement>('[data-provider-model-panes]')!;
     const options = () => panes.querySelectorAll('[data-provider-model-results] input[type="checkbox"]');
     expect(options()).toHaveLength(60);
-    await act(async () => { setInputValue(panes.querySelector<HTMLInputElement>('input[aria-label="Search or enter a model ID"]')!, 'model-9999'); });
+    await act(async () => { setInputValue(panes.querySelector<HTMLInputElement>('input[aria-label="Search models or enter an ID"]')!, 'model-9999'); });
     expect(options()).toHaveLength(1);
     expect(options()[0]?.parentElement?.textContent).toContain('Bulk Model 9999');
   });
