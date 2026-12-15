@@ -17,12 +17,14 @@ export const PERMISSION_RULES_ROUTE = '/settings/permissions';
  * Appends a user-scope allow rule for `pattern` unless an identical one is
  * already saved. Returns the config the server echoed (or the unchanged one).
  */
-export async function saveAllowRule(client: KikiClient, pattern: string): Promise<KikiConfigResponse> {
+export async function saveAllowRule(client: KikiClient, pattern: string, validate?: () => Promise<boolean>): Promise<KikiConfigResponse> {
+  if (validate !== undefined && !await validate()) throw new Error('Approval request changed before the rule could be saved.');
   const config = await client.getConfig();
   const rules: PermissionRule[] = [...(config.permission?.rules ?? [])];
   if (rules.some((rule) => rule.decision === 'allow' && rule.scope === 'user' && rule.pattern === pattern)) {
     return config;
   }
+  if (validate !== undefined && !await validate()) throw new Error('Approval request changed before the rule could be saved.');
   rules.push({ decision: 'allow', scope: 'user', pattern });
   return client.patchConfig({ permission: { rules } });
 }

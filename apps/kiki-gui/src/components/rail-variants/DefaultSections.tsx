@@ -14,6 +14,7 @@ import { resolveCatalogModel } from '@kiki/session-core/settings';
 import { formatThinkingEffort } from '../../lib/thinkingEffort';
 import type { I18nKey } from '@kiki/session-core/i18n';
 import { useI18n } from '../../i18n';
+import { isNativeBash } from '../../lib/approvalSubmission';
 import { getSubagentScaleConfig } from '../../lib/subagentScaleConfig';
 import { useOptionalConnection, useOptionalControllerRegistry } from '../../state/connection';
 import { AgentCapabilitiesSection, capabilityCounts } from '../agent-panel/AgentCapabilitiesSection';
@@ -119,6 +120,8 @@ export const NeedsYouList = memo(function NeedsYouList({
           const node = origin !== undefined && origin !== MAIN_AGENT_ID ? forest.byId[origin] : undefined;
           const trail = node !== undefined ? [...agentTrail(forest, node.agentId), node.label].join(' › ') : t('rail.ownerMain');
           const busy = sending.has(id);
+          const reviewCommand = item.kind === 'approval' && (isNativeBash(item.request) || item.requestContentPending === true);
+          const review = () => { onReview?.(item.kind, id); };
           return (
             <li key={id} data-needs-you-item={id} className="flex min-w-0 items-center gap-2 py-1.5">
               <span aria-hidden className="h-[7px] w-[7px] shrink-0 rounded-full bg-attention" />
@@ -126,7 +129,7 @@ export const NeedsYouList = memo(function NeedsYouList({
                 <span className="flex min-w-0 items-baseline gap-1.5 leading-5">
                   {node !== undefined ? (
                     <button type="button" data-needs-you-from={node.agentId} title={trail} onClick={() => { onInspect(node.agentId); }} className={`min-w-0 truncate rounded text-[13px] text-ink hover:underline ${FOCUS_RING}`}>{node.label}</button>
-                  ) : <span className="text-[13px] text-ink">{t('rail.ownerMain')}</span>}
+                  ) : <span className="text-[13px] text-ink">{origin === undefined ? t('ia.detail.unknown') : t('rail.ownerMain')}</span>}
                   <span className="shrink-0 text-[12px] leading-4 text-ink-faint tabular-nums">{age(now - Date.parse(item.request.created_at), locale)}</span>
                 </span>
                 {item.kind === 'approval' ? (
@@ -141,7 +144,9 @@ export const NeedsYouList = memo(function NeedsYouList({
               </span>
               {decidable(item) && canDecide ? (
                 <span className="flex shrink-0 items-center gap-0.5">
-                  <button type="button" data-needs-you-approve={id} disabled={busy} onClick={() => { decide(item, 'approved'); }} className={`${APPROVE} disabled:opacity-50 ${FOCUS_RING}`}>{t('inspector.approveInline')}</button>
+                  {reviewCommand
+                    ? <button type="button" data-inspector-review={id} onClick={review} className={`${APPROVE} ${FOCUS_RING}`}>{t('inspector.review')}</button>
+                    : <button type="button" data-needs-you-approve={id} disabled={busy} onClick={() => { decide(item, 'approved'); }} className={`${APPROVE} disabled:opacity-50 ${FOCUS_RING}`}>{t('inspector.approveInline')}</button>}
                   <button type="button" data-needs-you-reject={id} disabled={busy} onClick={() => { decide(item, 'rejected'); }} className={`${REJECT} disabled:opacity-50 ${FOCUS_RING}`}>{t('inspector.rejectInline')}</button>
                 </span>
               ) : (

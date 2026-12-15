@@ -17,17 +17,18 @@
  *     back to labeled raw JSON instead of a misleading pseudo-title.
  */
 
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
 
-import type { ApprovalDecision, PermissionMode, QuestionAnswer, QuestionItem } from '@kiki/protocol';
+import type { ApprovalDecision, ApprovalRequest, PermissionMode, QuestionAnswer, QuestionItem } from '@kiki/protocol';
 
 import type { ApprovalBlock, QuestionBlock } from '@kiki/session-core/session';
 import { settingsCardRoute } from '@kiki/session-core/sessions';
 import { plainInline } from '@kiki/session-core/util';
 import { useI18n } from '../i18n';
+import { approvalIdentity, canApproveRequest, canGrantSession, matchesReviewedApproval, matchingPendingApproval, persistentApprovalRule } from '../lib/approvalSubmission';
 import { PERMISSION_RULES_ROUTE, saveAllowRule } from '../lib/permissionRules';
 import { pushToast } from '../lib/toasts';
 import { registerOverlay } from '../lib/uiBusy';
@@ -59,6 +60,8 @@ import { HistoryLine } from './ActivityHistory';
 import { splitPath } from './PathText';
 import { SshApprovalCard } from './ssh/SshApprovalCard';
 import { useContentContinuation, useTranscriptController, useTranscriptTarget, type ContentBodySource } from './transcriptDetail';
+import { ApprovalRequestDetails } from './ApprovalRequestDetails';
+import { useApprovalCommand } from './useApprovalCommand';
 
 export {
   ApprovalSubject,
@@ -232,7 +235,7 @@ function ApprovalMenuPopover({ popupId, ...props }: ComponentProps<typeof Anchor
 }
 
 export function ApprovalCard({
-  block,
+  block: sourceBlock,
   onResolve,
   originAgentName,
   showShortcutHints = false,
@@ -241,8 +244,12 @@ export function ApprovalCard({
   stickyDecisions = false,
   actionsSlot,
   noteSlot,
+  recoveredRequest,
+  onRecovered,
 }: {
   block: ApprovalBlock;
+  recoveredRequest?: ApprovalRequest;
+  onRecovered?: (request: ApprovalRequest) => void;
   onResolve: (decision: ApprovalDecision, scope?: 'session', selectedOptionId?: string, review?: PlanReviewResponse) => Promise<void>;
   /** Display name of the subagent that issued the request, when not main. */
   originAgentName?: string;
@@ -264,6 +271,10 @@ export function ApprovalCard({
   const connection = useOptionalConnection();
   const queryClient = useContext(QueryClientContext);
   const navigate = useNavigate();
+  const command = useApprovalCommand(sourceBlock, recoveredRequest, onRecovered);
+  const block = { ...sourceBlock, request: command.request };
+  const identity = JSON.stringify([connection?.spaceKey, connection?.scopeId, approvalIdentity(block.request)]);
+  const canApprove = () => command.ready && canApproveRequest(block.request, command.source);
   // "Always allow": the rule the server saved for this card, or a failed write.
   const [savedRule, setSavedRule] = useState<string | null>(null);
   const [ruleFailed, setRuleFailed] = useState(false);
@@ -289,7 +300,7 @@ export function ApprovalCard({
   // completions compare against their captured epoch before touching state.
   const epochRef = useRef(0);
   const approvalId = block.request.approval_id;
-  useEffect(() => {
+  useLayoutEffect(() => {
     epochRef.current += 1;
     respondingRef.current = false;
     setSubmitting(null);
@@ -303,7 +314,7 @@ export function ApprovalCard({
     setNoteOpen(false);
     setNote('');
     setAutoManualPicked(false);
-  }, [approvalId]);
+  }, [identity, connection?.client, sourceBlock.resolution]);
   const display = block.request.tool_input_display;
   // A decided approval renders one resolution line; no diff to build.
   const pendingDecision = block.resolution === undefined;
@@ -326,7 +337,7 @@ export function ApprovalCard({
   const { pending: cutRefs } = useContentContinuation(changeSource, REQUEST_ROOTS, ownerAgentId);
   const detailController = useTranscriptController();
   const changeWhole = detailController !== undefined && cutRefs.length === 0;
-  useEffect(
+  useLayoutEffect(
     () => () => {
       epochRef.current += 1; // unmount: late completions become no-ops
     },
@@ -372,24 +383,25 @@ export function ApprovalCard({
     return <SshApprovalCard block={block} ssh={block.request.ssh} originAgentName={originAgentName} />;
   }
 
-  const planReview = planReviewFromDisplay(block.request.tool_input_display);
+  const planReview = command.native ? undefined : planReviewFromDisplay(block.request.tool_input_display);
   if (planReview !== undefined) {
     return <PlanReviewCard key={approvalId} block={block} plan={planReview} originAgentName={originAgentName}
       showShortcutHints={showShortcutHints} onResolve={onResolve} />;
   }
 
-  const external = externalPermissionFromDisplay(block.request.tool_input_display);
+  const external = command.native ? undefined : externalPermissionFromDisplay(block.request.tool_input_display);
   const planEnter =
     external === undefined &&
     typeof block.request.tool_input_display === 'object' &&
     block.request.tool_input_display !== null &&
     (block.request.tool_input_display as { kind?: unknown }).kind === 'plan_enter';
-  const detail = external === undefined ? approvalDetail(block, t) : undefined;
+  const sharedDetails = command.native || block.request.risk !== undefined || (display as { kind?: unknown } | null)?.kind === 'command';
+  const detail = external === undefined && !sharedDetails ? approvalDetail(block, t) : undefined;
   const file = external === undefined ? approvalFile(display) : undefined;
   const filePath = file === undefined ? undefined : splitPath(file.path);
   // Auto mode is explained on the approval in front of the user, once per
   // device: the line stays until they act on it or decide this card.
-  const explainAuto = permissionMode === 'auto' && !autoExplained && external === undefined && !planEnter;
+  const explainAuto = (!command.native || command.ready) && permissionMode === 'auto' && !autoExplained && external === undefined && !planEnter;
   const acknowledgeAuto = () => {
     writeAutoExplained();
     setAutoExplained(true);
@@ -399,6 +411,7 @@ export function ApprovalCard({
   const submit = (decision: ApprovalDecision, selectedOptionId?: string, feedback?: string, scope?: 'session') => {
     // In-flight guard: drop double-clicks and clicks during submission.
     if (respondingRef.current || answered !== null) return;
+    if (decision === 'approved' && (!canApprove() || scope === 'session' && !canGrantSession(block.request))) return;
     if (explainAuto) acknowledgeAuto();
     const intent = intentFor(decision, scope);
     const epoch = epochRef.current;
@@ -408,9 +421,20 @@ export function ApprovalCard({
     setFailed(false);
     // A note rides the same `feedback` field the plan review sends; an empty
     // note is a plain rejection.
-    void (feedback === undefined
-      ? onResolve(decision, scope, selectedOptionId)
-      : onResolve(decision, scope, selectedOptionId, { feedback }))
+    void (async () => {
+      if (decision === 'approved' && command.native) {
+        const approvals = await connection?.client.listPendingApprovals(block.request.session_id);
+        const live = approvals === undefined ? undefined : matchingPendingApproval(block.request, approvals);
+        if (epochRef.current !== epoch) return;
+        if (live === undefined || !matchesReviewedApproval(block.request, live) || scope === 'session' && !canGrantSession(live)) {
+          command.retry();
+          throw new Error(t('ia.approvalChanged'));
+        }
+      }
+      await (feedback === undefined
+        ? onResolve(decision, scope, selectedOptionId)
+        : onResolve(decision, scope, selectedOptionId, { feedback }));
+    })()
       .then(() => {
         if (epochRef.current !== epoch) return; // stale response — newer request owns the card
         setAnswered(decision);
@@ -430,11 +454,13 @@ export function ApprovalCard({
   // "Always allow": save the exact-call rule the engine offered as a
   // persistent allow rule first, then approve this one call. A failed write
   // approves nothing, so the user never gets a rule they did not see saved.
-  const approvalRule = external === undefined && !planEnter && connection !== null
-    ? block.request.approval_rule
+  const approvalRule = external === undefined && !planEnter && connection !== null && command.ready
+    ? persistentApprovalRule(block.request)
     : undefined;
+  const sessionGrant = !planEnter && command.ready && canGrantSession(block.request);
+  const hasApprovalMenu = sessionGrant || approvalRule !== undefined;
   const allowAlways = () => {
-    if (approvalRule === undefined || connection === null) return;
+    if (approvalRule === undefined || connection === null || !canApprove()) return;
     if (respondingRef.current || answered !== null) return;
     if (explainAuto) acknowledgeAuto();
     const epoch = epochRef.current;
@@ -442,7 +468,12 @@ export function ApprovalCard({
     setSubmitting('allow-rule');
     setFailed(false);
     setRuleFailed(false);
-    void saveAllowRule(connection.client, approvalRule)
+    const authorize = async () => {
+      const live = matchingPendingApproval(block.request, await connection.client.listPendingApprovals(block.request.session_id));
+      return epochRef.current === epoch && live !== undefined && matchesReviewedApproval(block.request, live)
+        && persistentApprovalRule(live) === approvalRule;
+    };
+    void saveAllowRule(connection.client, approvalRule, authorize)
       .then((config) => {
         queryClient?.setQueryData(['config'], config);
         if (epochRef.current !== epoch) return;
@@ -452,7 +483,10 @@ export function ApprovalCard({
           text: t('ia.alwaysAllow.saved', { rule: approvalRule }),
           retry: { label: t('ia.alwaysAllow.manage'), run: () => { void navigate(PERMISSION_RULES_ROUTE); } },
         });
-        return onResolve('approved').then(() => {
+        return authorize().then((valid) => {
+          if (!valid) throw new Error(t('ia.approvalChanged'));
+          return onResolve('approved');
+        }).then(() => {
           if (epochRef.current === epoch) setAnswered('approved');
         }, () => {
           if (epochRef.current === epoch) setFailed(true);
@@ -493,16 +527,16 @@ export function ApprovalCard({
     <button
       type="button"
       data-approval-approve
-      disabled={submitting !== null}
+      disabled={submitting !== null || !command.ready}
       onClick={() => { submit('approved'); }}
-      className={`${PRIMARY_BUTTON_BASE} rounded-l-full focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none`}
+      className={`${PRIMARY_BUTTON_BASE} ${hasApprovalMenu ? 'rounded-l-full' : 'rounded-full'} focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none`}
     >
       {submitting === 'allow-rule' && savedRule === null
         ? t('ia.alwaysAllow.saving')
         : submitting === 'allow-once' || submitting === 'allow-always' || submitting === 'allow-rule'
           ? t('ia.approving')
           : t('ia.approve')}{' '}
-      {showShortcutHints ? (
+      {showShortcutHints && command.ready ? (
         <kbd className="ml-1 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd>
       ) : null}
     </button>
@@ -510,6 +544,7 @@ export function ApprovalCard({
   const rejectButton = (
     <button
       type="button"
+      data-approval-reject
       disabled={submitting !== null}
       onClick={() => { submit('rejected'); }}
       className={REJECT_SPLIT_MAIN}
@@ -578,11 +613,11 @@ export function ApprovalCard({
   const approveSplit = (
     <div data-approval-split="approve" className="inline-flex shrink-0">
       {approveButton}
-      <button
+      {hasApprovalMenu ? <button
         ref={allowMenuRef}
         type="button"
         data-approval-allow-menu
-        aria-label={t('ia.alwaysAllow')}
+        aria-label={t('ia.approveMoreAria')}
         aria-haspopup="menu"
         aria-expanded={allowMenuOpen}
         aria-controls={allowMenuOpen ? allowMenuId : undefined}
@@ -596,8 +631,8 @@ export function ApprovalCard({
         className="flex min-h-8 w-6 cursor-pointer items-center justify-center rounded-r-full border-l border-primary-foreground/25 bg-accent text-primary-foreground transition-colors hover:bg-accent-deep focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:opacity-60 pointer-coarse:min-h-11 pointer-coarse:w-11"
       >
         <Icon name="chevron" size={12} className={`transition-transform ${allowMenuOpen ? '-rotate-90' : 'rotate-90'}`} />
-      </button>
-      {allowMenuOpen && submitting === null ? (
+      </button> : null}
+      {hasApprovalMenu && allowMenuOpen && submitting === null ? (
         <ApprovalMenuPopover
           anchorRef={allowMenuRef}
           side="top"
@@ -605,14 +640,14 @@ export function ApprovalCard({
           popupId={allowMenuId}
           ownerId={allowMenuId}
           role="menu"
-          ariaLabel={t('ia.alwaysAllow')}
+          ariaLabel={t('ia.approveMoreAria')}
           onOpenChange={(open, details) => {
             setAllowMenuOpen(open);
             if (!open && details.reason === 'escape-key') allowMenuRef.current?.focus();
           }}
           className={`anim-enter p-1 outline-none ${POPOVER_SURFACE_CLASS}`}
         >
-          <button
+          {sessionGrant ? <button
             ref={focusMenuItem}
             type="button"
             role="menuitem"
@@ -624,13 +659,16 @@ export function ApprovalCard({
             }}
             className={allowMenuItemClass}
           >
-            {t('ia.remember', { tool: block.request.tool_name })}
-          </button>
+            <span>{t(command.native ? 'ia.rememberExact' : 'ia.remember', { tool: block.request.tool_name })}
+              {command.native ? <small className="block text-ink-soft">{t('ia.rememberExact.hint')}</small> : null}
+            </span>
+          </button> : null}
           {approvalRule !== undefined ? (
             <button
               type="button"
               role="menuitem"
               data-approval-always-allow
+              ref={sessionGrant ? undefined : focusMenuItem}
               title={t('ia.alwaysAllow.title', { rule: approvalRule })}
               onKeyDown={moveMenuFocus}
               onClick={() => {
@@ -639,7 +677,9 @@ export function ApprovalCard({
               }}
               className={allowMenuItemClass}
             >
-              {t('ia.alwaysAllow.rule', { rule: approvalRule })}
+              <span className="min-w-0 break-all">{t('ia.alwaysAllow.rule', { rule: approvalRule })}
+                <small className="block text-ink-soft">{t('ia.alwaysAllow.scope')}</small>
+              </span>
             </button>
           ) : null}
         </ApprovalMenuPopover>
@@ -648,7 +688,7 @@ export function ApprovalCard({
   );
   const decisionRow = (
     <div
-      data-approval-decisions
+      data-approval-decisions={approvalId}
       className={`${!actionsInSlot && !stickyDecisions ? 'mt-2 ' : ''}flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5`}
       aria-busy={submitting !== null}
     >
@@ -778,6 +818,8 @@ export function ApprovalCard({
           <span className="text-ink-soft"> · {block.request.action}</span>
         </p>
       )}
+      {sharedDetails ? <ApprovalRequestDetails key={identity} request={block.request} originName={originAgentName}
+        ready={command.ready} loading={command.loading} retry={command.retry} /> : null}
       {change !== undefined && changeWhole ? <ApprovalChangePreview key={approvalId} change={change} /> : null}
       {change !== undefined && !changeWhole && detailController !== undefined ? (
         <ContentContinuation source={changeSource} roots={REQUEST_ROOTS} label={t('tc.changes')} callerAgentId={ownerAgentId} className="mt-2" />
@@ -993,7 +1035,7 @@ function PlanReviewCard({
             onChange={(event) => { setNote(event.target.value); }} placeholder={t('ia.plan.notePlaceholder')}
             className="mt-1 w-full resize-y rounded-md border border-hairline bg-paper px-3 py-1.5 text-[13px] leading-snug text-ink outline-none placeholder:text-ink-faint focus:border-selected-ink disabled:opacity-60" />
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-2" aria-busy={sending !== null}>
-            <button type="button" data-plan-approve disabled={sending !== null} onClick={() => { send('approve'); }} className={PRIMARY_BUTTON}>
+            <button type="button" data-plan-approve data-approval-approve disabled={sending !== null} onClick={() => { send('approve'); }} className={PRIMARY_BUTTON}>
               {sending === 'approve' ? t('ia.approving') : options !== undefined && choice !== undefined ? t('ia.plan.approveChoice', { option: choice }) : t('ia.plan.approve')}
               {showShortcutHints ? <kbd className="ml-1.5 rounded-[4px] bg-primary-foreground/20 px-1 font-mono text-[11px] font-normal pointer-coarse:hidden">y</kbd> : null}
             </button>
@@ -1001,7 +1043,7 @@ function PlanReviewCard({
               onClick={() => { send('revise'); }} className={SECONDARY_BUTTON}>
               {sending === 'revise' ? t('ia.sending') : t('ia.plan.revise')}
             </button>
-            <button type="button" data-plan-exit disabled={sending !== null} onClick={() => { send('exit'); }}
+            <button type="button" data-plan-exit data-approval-reject disabled={sending !== null} onClick={() => { send('exit'); }}
               className={`${SECONDARY_BUTTON} hover:text-danger`}>
               {sending === 'exit' ? t('ia.rejecting') : t('ia.plan.rejectExit')}
             </button>

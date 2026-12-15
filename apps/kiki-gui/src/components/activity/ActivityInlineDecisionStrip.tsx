@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type {
@@ -12,6 +12,8 @@ import type {
 import type { SessionListData } from '@kiki/session-core/sessions';
 
 import { useI18n } from '../../i18n';
+import { approvalIdentity, canApproveRequest, canGrantSession, isNativeBash, matchesReviewedApproval, matchingPendingApproval } from '../../lib/approvalSubmission';
+import { ApprovalRequestDetails } from '../ApprovalRequestDetails';
 import { isImeKeyEvent } from '../../lib/shortcuts';
 import { pushToast } from '../../lib/toasts';
 import { useOptionalConnection } from '../../state/connection';
@@ -43,8 +45,9 @@ export function activityInlineQueryKey(
   sessionId: string,
   reason: 'approval' | 'question',
   lastSeq: number,
+  spaceKey?: string,
 ) {
-  return ['activity-inline-interaction', sessionId, reason, lastSeq] as const;
+  return ['activity-inline-interaction', sessionId, reason, lastSeq, spaceKey] as const;
 }
 
 function isRejectOptionKind(kind: string): boolean {
@@ -57,38 +60,66 @@ function ApprovalDecisionRow({
   request,
   onOpenThread,
   onSettled,
+  loading,
+  readFailed,
+  retry,
 }: {
   sessionId: string;
   request: ApprovalRequest;
+  loading: boolean;
+  readFailed: boolean;
+  retry: () => void;
   onOpenThread: (target?: ActivityThreadTarget) => void;
   onSettled: (id: string) => void;
 }) {
   const { t } = useI18n();
   const connection = useOptionalConnection();
   const [busy, setBusy] = useState(false);
-  const detail = extractApprovalDetail(request);
+  const native = isNativeBash(request);
+  const ready = request.session_id === sessionId && !readFailed && (!native || !loading) && canApproveRequest(request, 'rest');
+  const detail = native ? { kind: 'standard' as const, canAllowSession: true, snippet: undefined } : extractApprovalDetail(request);
+  const live = useRef(false);
+  const submitting = useRef(false);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, [connection?.client]);
 
   const submit = async (
     decision: ApprovalDecision,
     extra: { scope?: 'session'; selected_option_id?: string } = {},
   ) => {
-    if (busy || typeof connection?.client.resolveApproval !== 'function') return;
+    if (submitting.current || request.session_id !== sessionId || typeof connection?.client.resolveApproval !== 'function') return;
+    if (decision === 'approved' && (!ready || !canApproveRequest(request, 'rest')
+      || extra.scope === 'session' && !canGrantSession(request))) return;
+    submitting.current = true;
     setBusy(true);
     try {
+      if (decision === 'approved' && native) {
+        const candidate = matchingPendingApproval(request, await connection.client.listPendingApprovals(sessionId));
+        if (!live.current) return;
+        if (candidate === undefined || !matchesReviewedApproval(request, candidate)
+          || extra.scope === 'session' && !canGrantSession(candidate)) {
+          retry();
+          return;
+        }
+      }
       await connection.client.resolveApproval(sessionId, request.approval_id, {
         decision,
         scope: extra.scope,
         selected_option_id: extra.selected_option_id,
       });
+      if (!live.current) return;
       onSettled(request.approval_id);
       pushToast({
         tone: 'success',
         text: t(decision === 'approved' ? 'activity.inline.approvedToast' : 'activity.inline.rejectedToast'),
       });
-    } catch (error) {
-      pushToast({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+    } catch {
+      if (live.current) pushToast({ tone: 'error', text: t('ia.sendFailed') });
     } finally {
-      setBusy(false);
+      submitting.current = false;
+      if (live.current) setBusy(false);
     }
   };
 
@@ -106,7 +137,8 @@ function ApprovalDecisionRow({
         ) : null}
       </div>
 
-      {detail.kind === 'standard' && detail.snippet !== undefined ? (
+      <ApprovalRequestDetails request={request} ready={ready} loading={native && loading} retry={retry} />
+      {!native && detail.kind === 'standard' && detail.snippet !== undefined ? (
         <pre
           data-activity-approval-snippet
           className="max-h-24 overflow-auto rounded-md bg-ink/[0.04] px-2.5 py-1.5 font-mono text-[11.5px] leading-[17px] whitespace-pre-wrap break-all text-ink"
@@ -135,13 +167,13 @@ function ApprovalDecisionRow({
             <button
               type="button"
               data-activity-approve={request.approval_id}
-              disabled={busy}
+              disabled={busy || !ready}
               onClick={() => { void submit('approved'); }}
               className={PRIMARY_BTN}
             >
               {t('activity.inline.approve')}
             </button>
-            {detail.canAllowSession ? (
+            {ready && canGrantSession(request) && detail.canAllowSession ? (
               <button
                 type="button"
                 data-activity-allow-session={request.approval_id}
@@ -149,7 +181,9 @@ function ApprovalDecisionRow({
                 onClick={() => { void submit('approved', { scope: 'session' }); }}
                 className={SECONDARY_BTN}
               >
-                {t('activity.inline.allowSession')}
+                <span>{t(native ? 'ia.rememberExact' : 'ia.remember', { tool: request.tool_name })}
+                  {native ? <small className="block">{t('ia.rememberExact.hint')}</small> : null}
+                </span>
               </button>
             ) : null}
             <button
@@ -172,7 +206,7 @@ function ApprovalDecisionRow({
                   key={opt.id}
                   type="button"
                   data-activity-ext-option={opt.id}
-                  disabled={busy}
+                  disabled={busy || !reject && !ready}
                   onClick={() => {
                     void submit(reject ? 'rejected' : 'approved', { selected_option_id: opt.id });
                   }}
@@ -189,7 +223,7 @@ function ApprovalDecisionRow({
             <button
               type="button"
               data-activity-approve={request.approval_id}
-              disabled={busy}
+              disabled={busy || !ready}
               onClick={() => { void submit('approved'); }}
               className={PRIMARY_BTN}
             >
@@ -465,14 +499,16 @@ export function ActivityInlineDecisionStrip({
   const supported = canInlineTriageSession(connection?.client, reason);
 
   const detailQuery = useQuery<ActivityInlineDetail>({
-    queryKey: activityInlineQueryKey(sessionId, reason, lastSeq),
+    queryKey: activityInlineQueryKey(sessionId, reason, lastSeq, connection?.spaceKey),
     enabled: supported,
     staleTime: 10_000,
     queryFn: ({ signal }) =>
       limiter.run(async () => {
+        signal.throwIfAborted();
         const client = connection!.client;
         if (reason === 'approval') {
           const approvals = await client.listPendingApprovals(sessionId);
+          signal.throwIfAborted();
           return { kind: 'approval' as const, approvals };
         }
         const questions = await client.listPendingQuestions(sessionId);
@@ -536,7 +572,9 @@ export function ActivityInlineDecisionStrip({
         <p data-activity-inline-loading className="text-[12px] leading-4 text-ink-faint">
           {t('activity.inline.loading')}
         </p>
-      ) : detailQuery.isError ? (
+      ) : detailQuery.isError && detailQuery.data === undefined ? (
+        <div className="flex flex-wrap gap-1">
+        <button type="button" onClick={() => { void detailQuery.refetch(); }} className={QUIET_BTN}>{t('ia.command.retry')}</button>
         <button
           type="button"
           onClick={() => { onOpenThread(); }}
@@ -545,6 +583,7 @@ export function ActivityInlineDecisionStrip({
           <span>{t('activity.reviewInThread')}</span>
           <Icon name="arrowRight" size={12} />
         </button>
+        </div>
       ) : detailQuery.data?.kind === 'approval' ? (
         pendingApprovals.length === 0 ? (
           <p data-activity-inline-settled className="text-[12px] leading-4 text-ink-faint">
@@ -554,7 +593,10 @@ export function ActivityInlineDecisionStrip({
           <div className="flex flex-col gap-2.5">
             {pendingApprovals.map((req) => (
               <ApprovalDecisionRow
-                key={req.approval_id}
+                key={JSON.stringify([connection?.spaceKey, connection?.scopeId, lastSeq, approvalIdentity(req)])}
+                loading={detailQuery.isFetching}
+                readFailed={detailQuery.isError}
+                retry={() => { void detailQuery.refetch(); }}
                 sessionId={sessionId}
                 request={req}
                 onOpenThread={onOpenThread}

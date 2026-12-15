@@ -16,6 +16,6 @@ export class GitControlPathAccessAskPermissionPolicyService implements Permissio
 
   async evaluate(context: ResolvedToolExecutionHookContext): Promise<PermissionPolicyResult | undefined> {
     const targets = await gitControlFileAccesses(context, this.runtime, this.workspace, this.git);
-    return targets.length === 0 ? undefined : { kind: 'ask' };
+    return targets.length === 0 ? undefined : { kind: 'ask', risk: { kind: 'git_control_path', targets: targets.map((access) => access.path) } };
   }
 }

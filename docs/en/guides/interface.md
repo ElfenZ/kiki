@@ -70,7 +70,11 @@ In a subagent's input box the stop button is disabled while the stop request is 
 
 ## Approvals
 
-An approval appears in the timeline before a protected operation runs, with the option to allow it once or for the session. Auto mode (the default) runs routine tool calls without asking and still asks for sensitive files and external links. Manual mode asks before shell commands and writes outside the workspace, while `Write` / `Edit` inside a trusted directory run without a per-file prompt. YOLO mode skips the sensitive-file prompt unless a deny rule covers it. Pressing `Esc` stops the running turn, and a tool call stopped this way does not execute. `Esc` only does this while the keyboard focus is outside the input box and other text fields; inside one, it belongs to that field, so use the stop button instead.
+The conversation and inbox show the same review details for a Bash approval: the full command, the executing agent, the working directory and runtime, and the risk details supplied by the engine. If a target cannot be determined before execution, the card says so. Expand, scroll or copy the command to review it; approval covers the entire command. If it has not loaded in full, try reading it again or open the original conversation. You can still reject.
+
+**Approve** and `Y` approve once. When the approval menu offers a Bash session grant, it applies only to the same agent, complete command, working directory and runtime. A persistent **Always allow** rule is a separate user rule that can apply across sessions and does not add a working-directory restriction. It is never offered for a dangerous Bash request. **Approve all** is disabled if any Bash command in the batch is incomplete.
+
+Auto mode (the default) runs routine tool calls without asking and still asks for sensitive files and external links. Manual mode asks before shell commands and writes outside the workspace, while `Write` / `Edit` inside a trusted directory run without a per-file prompt. YOLO mode skips the sensitive-file prompt unless a deny rule covers it. Pressing `Esc` stops the running turn, and a tool call stopped this way does not execute. `Esc` only does this while the keyboard focus is outside the input box and other text fields; inside one, it belongs to that field, so use the stop button instead.
 
 ## Right rail
 

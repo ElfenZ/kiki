@@ -1049,17 +1049,24 @@ describe('AgentPermissionPolicyService chain', () => {
     });
   });
 
-  it('exempts dangerous Bash only for the exact previously approved command', async () => {
-    sessionApprovalRulePatterns.push('Bash', 'Bash(rm -rf /tmp/*)', JSON.stringify(['Bash', 'local', '/workspace', 'rm -rf /tmp/build']));
-    await expect(evaluate({ toolName: 'Bash', args: { command: 'rm -rf /tmp/build', timeout: 60 } })).resolves.toMatchObject({
+  it('exempts dangerous Bash only for the exact approved command, directory and runtime', async () => {
+    const fragment = 'rm -rf "$OUT"';
+    const prefix = ['OUT=fixture-output', ...Array<string>(40).fill('echo review fixture'), fragment].join('\n');
+    const command = `${prefix}\nls "$OUT"`;
+    sessionApprovalRulePatterns.push('Bash', 'Bash(rm -rf /tmp/*)', JSON.stringify(['Bash', 'local', '/workspace', command]));
+    await expect(evaluate({ toolName: 'Bash', args: { command, timeout: 60 } })).resolves.toMatchObject({
       policyName: 'session-approval-history', result: { kind: 'approve' },
     });
-    await expect(evaluate({ toolName: 'Bash', args: { command: 'rm -rf /tmp/other', timeout: 60 } })).resolves.toMatchObject({
-      policyName: 'dangerous-bash', result: { kind: 'ask' },
-    });
+    for (const args of [{ command: `${prefix}\nls -la "$OUT"` }, { command, cwd: '/other' }, { command, host: 'fixture-runtime' }]) {
+      const evaluated = await evaluate({ toolName: 'Bash', args: { ...args, timeout: 60 } });
+      expect(evaluated).toMatchObject({
+        policyName: 'dangerous-bash', result: { kind: 'ask', risk: { kind: 'dangerous_bash', category: 'rm -rf', fragment } },
+      });
+      expect(evaluated?.result).toHaveProperty('risk.targets', undefined);
+    }
     sessionApprovalRulePatterns.splice(2);
     await expect(evaluate({ toolName: 'Bash', args: { command: 'rm -rf /tmp/build', timeout: 60 } })).resolves.toMatchObject({
-      policyName: 'dangerous-bash', result: { kind: 'ask' },
+      policyName: 'dangerous-bash', result: { kind: 'ask', risk: { targets: ['/tmp/build'] } },
     });
   });
 

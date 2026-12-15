@@ -1,3 +1,5 @@
+import type { ApprovalRequest as WireApprovalRequest } from '@kiki/protocol';
+
 import {
   ISessionApprovalService,
   ISessionInteractionService,
@@ -165,20 +167,7 @@ export function registerApprovalsRoutes(app: RouteHost, core: Scope): void {
   mountRoute(app, resolveRoute);
 }
 
-export function toWireApproval(interaction: Interaction, sessionId: string): {
-  approval_id: string;
-  session_id: string;
-  agent_id?: string;
-  turn_id?: number;
-  tool_call_id: string;
-  tool_name: string;
-  action: string;
-  tool_input_display: unknown;
-  approval_rule?: string;
-  ssh?: Omit<NonNullable<ApprovalRequest['ssh']>, 'prompts'> & { prompts?: { prompt: string; echo: boolean }[] };
-  created_at: string;
-  expires_at: string;
-} {
+export function toWireApproval(interaction: Interaction, sessionId: string): WireApprovalRequest {
   const p = interaction.payload as ApprovalRequest;
   return {
     approval_id: interaction.id,
@@ -189,6 +178,9 @@ export function toWireApproval(interaction: Interaction, sessionId: string): {
     tool_name: p.toolName,
     action: p.action,
     tool_input_display: p.display,
+    risk: p.risk,
+    command_context: p.commandContext,
+    session_grant: p.sessionGrant,
     approval_rule: p.approvalRule === undefined || p.approvalRule === '' ? undefined : p.approvalRule,
     ssh: p.ssh === undefined ? undefined : { ...p.ssh,
       prompts: p.ssh.prompts?.map((item) => ({ prompt: item.prompt, echo: item.echo })) },

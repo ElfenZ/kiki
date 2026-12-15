@@ -1,3 +1,5 @@
+import type { ApprovalCommandContext, ApprovalRisk, ApprovalSessionGrant } from '@kiki/protocol';
+
 import { createDecorator, type ServiceIdentifier } from '#/_base/di/instantiation';
 import type { ToolInputDisplay } from '#/tool/toolInputDisplay';
 import type { InteractionCancellationReason } from '#/session/interaction/interaction';
@@ -40,6 +42,9 @@ export interface ApprovalRequest {
   readonly display: ToolInputDisplay;
   /** Permission-rule pattern that matches exactly this call (e.g. `Bash(git status)`); absent for external harness permissions. */
   readonly approvalRule?: string;
+  readonly risk?: ApprovalRisk;
+  readonly commandContext?: ApprovalCommandContext;
+  readonly sessionGrant?: ApprovalSessionGrant;
   /** When true, never auto-approve even in `yolo` mode (used for interactive login flows requiring human credentials). */
   readonly requireHumanInteraction?: boolean;
 }

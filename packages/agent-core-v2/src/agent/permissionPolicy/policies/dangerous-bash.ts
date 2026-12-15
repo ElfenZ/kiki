@@ -1,7 +1,4 @@
-import {
-  analyzeDangerousBash,
-  DANGEROUS_BASH_PARSE_OPTIONS,
-} from '#/agent/permission/dangerousBash/analyzeDangerousBash';
+import { describeDangerousBash } from '#/agent/permission/dangerousBash/analyzeDangerousBash';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
 import type {
   PermissionPolicy,
@@ -27,11 +24,13 @@ export class DangerousBashPermissionPolicyService implements PermissionPolicy {
     if (context.toolCall.name !== 'Bash') return undefined;
     const command = bashCommandText(context.args);
     if (command === undefined) return undefined;
-    const verdict = analyzeDangerousBash(command, (source) =>
-      this.bashParser.parse(source, DANGEROUS_BASH_PARSE_OPTIONS),
-    );
-    if (verdict?.kind !== 'dangerous') return undefined;
-    return { kind: 'ask', reason: { dangerous_command: verdict.command } };
+    const risk = describeDangerousBash(command, this.bashParser);
+    if (risk === undefined) return undefined;
+    return {
+      kind: 'ask',
+      reason: { dangerous_command: risk.category },
+      risk,
+    };
   }
 
   upgradeApprove(

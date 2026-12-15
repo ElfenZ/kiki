@@ -1787,7 +1787,15 @@ async function scenarioApprovalsGallery() {
   await page.waitForSelector('[data-needs-you-tray]', { timeout: 10_000 });
   await assertTrayVisible('approvals-gallery');
   await page.waitForTimeout(400);
+  const command = page.locator('[data-approval-command]');
+  await command.waitFor();
+  if (!(await command.textContent())?.endsWith('ls "$OUT"')) throw new Error('approval did not render the command tail');
+  if (await page.locator('[data-approval-risk="dangerous_bash"]').count() !== 1) throw new Error('approval did not render engine risk');
   await shot('approvals-gallery');
+  const expand = page.locator('[data-approval-request-details] button[aria-expanded="false"]');
+  await expand.click();
+  await page.locator('[data-approval-request-details] button[aria-expanded="true"]').waitFor();
+  await shot('approvals-gallery-command-expanded');
   // Reject is a split button: its caret opens "Reject with a note" above the row.
   const rejectCaret = page.locator('[data-approval-decisions] [data-approval-reject-menu]');
   await rejectCaret.click();
@@ -1801,24 +1809,51 @@ async function scenarioApprovalsGallery() {
   await page.locator('[data-approval-decisions] [data-approval-allow-menu]').click();
   const allowSession = page.locator('[role="menu"] [data-approval-allow-session]');
   await allowSession.waitFor({ timeout: 5000 });
+  if (await page.locator('[role="menu"] [data-approval-always-allow]').count() !== 0) throw new Error('dangerous command exposed a persistent rule');
   await page.waitForTimeout(200);
   await shot('approvals-gallery-allow-menu');
   await page.keyboard.press('Escape');
   await allowSession.waitFor({ state: 'detached', timeout: 5000 });
-  // Pick the raw-JSON fallback (the ProbeTool row) from the collapsed rows,
-  // then approve it in the tray to show its outcome line in the timeline.
-  const probeRow = page.locator('[data-tray-item]', { hasText: 'ProbeTool' });
-  if ((await probeRow.count()) > 0) await probeRow.first().click();
-  await page.locator('[data-tray-current] [data-approval-id]').waitFor({ timeout: 5000 });
-  // The decisions live beside "Back to input" now, not inside the scroll area.
-  await page.locator('[data-approval-decisions] [data-approval-approve]').click();
-  await page.waitForTimeout(600);
-  await shot('approvals-gallery-resolved');
-  // Narrow width: the tray still sits above the composer, inside the viewport.
+  const partial = 'approval_gal_bash_partial';
+  const row = page.locator(`[data-needs-you-item="${partial}"]`);
+  await row.waitFor();
+  if (await row.locator('[data-needs-you-approve]').count() !== 0 || await row.locator('[data-needs-you-reject]').count() !== 1) {
+    throw new Error('the rail must offer review and reject, with no direct Bash approval');
+  }
+  await row.locator('[data-inspector-review]').click();
+  await page.locator(`[data-tray-current="${partial}"]`).waitFor();
+  const approve = page.locator('[data-approval-decisions] [data-approval-approve]');
+  const approveAll = page.locator('[data-approval-approve-all]');
+  if (!await approve.isDisabled() || !await approveAll.isDisabled()) throw new Error('incomplete Bash must block individual and batch approval');
+  if (await page.locator('[data-approval-allow-menu]').count() !== 0) throw new Error('incomplete Bash must not show grant options');
+  await shot('approvals-gallery-incomplete');
+  const decisions = [];
+  const watch = (request) => { if (request.method() === 'POST' && request.url().endsWith(`/approvals/${partial}`)) decisions.push(request.postDataJSON().decision); };
+  page.on('request', watch);
+  await page.waitForTimeout(750); // tray hotkey arming delay
+  await page.locator('[data-tray-current] [data-approval-risk]').click();
+  await page.keyboard.press('y');
+  await page.waitForTimeout(150);
+  if (decisions.length !== 0) throw new Error('Y wrote a decision for an incomplete Bash approval');
+  const rejected = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith(`/approvals/${partial}`));
+  await page.keyboard.press('n');
+  if ((await rejected).postDataJSON().decision !== 'rejected') throw new Error('N did not reject the incomplete request');
+  page.off('request', watch);
+  await row.waitFor({ state: 'detached' });
+
   await resizeViewport(390);
   await assertTrayVisible('approvals-gallery-mobile');
+  await command.waitFor();
+  if (!(await command.textContent())?.endsWith('ls "$OUT"')) throw new Error('narrow card lost the command tail');
   await shot('approvals-gallery-tray-mobile');
-  await resizeViewport(1440);
+
+  await page.goto(job().link('/m/assistant'), { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-mobile-needs-you-strip]').click({ timeout: 15_000 });
+  const inbox = page.locator('[data-mobile-needs-you-sheet]');
+  const inboxCommand = inbox.locator('[data-approval-command]');
+  await inboxCommand.waitFor();
+  if (!(await inboxCommand.textContent())?.endsWith('ls "$OUT"')) throw new Error('mobile inbox did not render full pending REST command');
+  await shot('approvals-gallery-inbox-mobile');
 }
 
 async function scenarioExternalHarness() {

@@ -14,6 +14,7 @@ import type {
   ToolInputDisplay,
   UsageStatus,
 } from '@kiki/protocol';
+import { approvalCommandContextSchema, approvalRiskSchema, approvalSessionGrantSchema } from '@kiki/protocol';
 import { agentMessageDeliveredEventSchema } from '@kiki/protocol/agent-message-delivered';
 import { adoptContentPreviewField, carryContentHydration, contentPathValue, mergeContentPreview, isUndoAnchorOrigin, readTextPresentation, transcriptValueEquals } from '@kiki/transcript';
 import { turnGapOf } from './window';
@@ -639,12 +640,16 @@ export function interactionToBlock(interaction: AgentTranscriptInteraction, agen
       request: {
         approval_id: interaction.interactionId,
         session_id: recordString(request, 'sessionId', 'session_id') ?? '',
+        agent_id: originAgentId ?? recordString(request, 'agentId', 'agent_id'),
         turn_id: turnId,
         tool_call_id: toolCallId,
         tool_name: recordString(request, 'toolName', 'tool_name', 'sender') ?? 'tool',
         action: recordString(request, 'action', 'description') ?? summary ?? recordString(request, 'command') ?? 'Approve the action',
         tool_input_display: display,
         approval_rule: recordString(request, 'approvalRule', 'approval_rule'),
+        risk: approvalRiskSchema.safeParse(request['risk']).data,
+        command_context: approvalCommandContextSchema.safeParse(request['commandContext'] ?? request['command_context']).data,
+        session_grant: approvalSessionGrantSchema.safeParse(request['sessionGrant'] ?? request['session_grant']).data,
         // Non-secret SSH card fields (login / host_key); absent on other approvals.
         ...(typeof request['ssh'] === 'object' && request['ssh'] !== null
           ? { ssh: request['ssh'] as NonNullable<ApprovalRequest['ssh']> }
@@ -2906,6 +2911,8 @@ function insertInteractionBlocks(
       const contentRefs = (interaction as { readonly contentRefs?: readonly ContentRef[] }).contentRefs;
       const requestOffloaded = contentRefs?.some((ref) => ref.path[0] === 'request') === true;
       if (block?.kind === 'approval') {
+        block = { ...block, requestContentPending: contentRefs?.some((ref) =>
+          ref.path[0] === 'request' && !['action', 'description'].includes(String(ref.path[1]))) ?? false };
         const prior = previousById.get(block.id);
         if (prior?.kind === 'approval' && (interaction.request === undefined || interaction.request === null)) {
           block = {

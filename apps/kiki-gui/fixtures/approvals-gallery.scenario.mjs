@@ -1,5 +1,5 @@
 /**
- * approvals-gallery — five pending approvals side by side: Bash command,
+ * approvals-gallery — pending approvals: complete and incomplete Bash commands,
  * Edit (file_io), Write create, a url_fetch, and an unknown tool whose
  * display payload has no displayable command (labeled raw-JSON fallback).
  * No script — the point is the cards themselves.
@@ -11,6 +11,13 @@ const SID = 'session_fixture_gallery';
 
 const expires = new Date(Date.now() + 23 * 3600_000).toISOString();
 const created = new Date().toISOString();
+const fragment = 'rm -rf "$OUT"';
+const command = [
+  'OUT=fixture-output',
+  ...Array(35).fill('echo Synthetic approval fixture 🧪'),
+  fragment,
+  'ls "$OUT"',
+].join('\n');
 
 function approval(id, toolName, action, display, toolCallId) {
   return {
@@ -38,7 +45,21 @@ export default {
     [SID]: {
       messages: [],
       pending_approvals: [
-        approval('approval_gal_bash', 'Bash', 'Running: pnpm test', { kind: 'command', command: 'pnpm test' }, 'call_gal_bash'),
+        {
+          ...approval('approval_gal_bash', 'Bash', 'Running: OUT=fixture-output…', { kind: 'command', command }, 'call_gal_bash'),
+          agent_id: 'main',
+          command_context: { runtime: 'local', cwd: 'C:/fixture/workshop', length: command.length },
+          session_grant: 'exact_command',
+          risk: { kind: 'dangerous_bash', category: 'rm -rf', fragment },
+        },
+        {
+          ...approval('approval_gal_bash_partial', 'Bash', 'Running: OUT=fixture-output…',
+            { kind: 'command', command: command.slice(0, 120) }, 'call_gal_bash_partial'),
+          agent_id: 'main',
+          command_context: { runtime: 'local', cwd: 'C:/fixture/workshop', length: command.length + 4 },
+          session_grant: 'exact_command',
+          risk: { kind: 'dangerous_bash', category: 'rm -rf', fragment },
+        },
         approval(
           'approval_gal_edit',
           'Edit',

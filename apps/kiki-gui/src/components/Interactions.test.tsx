@@ -28,6 +28,7 @@ import { getToasts } from '../lib/toasts';
 const configApi = vi.hoisted(() => ({
   getConfig: vi.fn(),
   patchConfig: vi.fn(),
+  listPendingApprovals: vi.fn(async (_sid: string) => [] as ApprovalBlock['request'][]),
 }));
 vi.mock('../state/connection', () => ({
   useOptionalConnection: () => ({ client: configApi }),
@@ -332,7 +333,7 @@ describe('ApprovalCard plan_enter', () => {
   it('offers no "always allow" for a plan-mode switch', async () => {
     const container = await renderCard({ ...PLAN_ENTER_BLOCK, request: { ...PLAN_ENTER_BLOCK.request, approval_rule: 'EnterPlanMode' } },
       () => Promise.resolve());
-    expect((await openApprovalMenu(container, 'allow')).querySelector('[data-approval-always-allow]')).toBeNull();
+    expect(container.querySelector('[data-approval-allow-menu]')).toBeNull();
   });
 });
 
@@ -353,17 +354,21 @@ describe('ApprovalCard always allow', () => {
       session_id: 'session_test',
       tool_call_id: 'call-cmd-1',
       tool_name: 'Bash',
+      agent_id: 'main',
+      command_context: { cwd: '/fixture', runtime: 'local', length: 'git status'.length },
+      session_grant: 'exact_command',
       action: 'Run git status',
       tool_input_display: { kind: 'command', command: 'git status' },
       approval_rule: 'Bash(git status)',
       created_at: '2026-01-01T00:00:00.000Z',
-      expires_at: '2026-01-02T00:00:00.000Z',
+      expires_at: '2099-01-02T00:00:00.000Z',
     },
     resolution: undefined,
   };
   const existing = { decision: 'deny' as const, scope: 'user' as const, pattern: 'Bash(rm -rf*)' };
 
   it('saves a persistent allow rule, then approves this call once', async () => {
+    configApi.listPendingApprovals.mockResolvedValue([COMMAND_BLOCK.request]);
     configApi.getConfig.mockResolvedValue({ permission: { rules: [existing] } });
     configApi.patchConfig.mockImplementation((patch: unknown) => Promise.resolve(patch));
     const calls: unknown[][] = [];
@@ -372,7 +377,8 @@ describe('ApprovalCard always allow', () => {
       return Promise.resolve();
     });
     const button = (await openApprovalMenu(container, 'allow')).querySelector<HTMLButtonElement>('[data-approval-always-allow]')!;
-    expect(button.textContent).toBe('Always allow Bash(git status)');
+    expect(button.textContent).toContain('Always allow Bash(git status)');
+    expect(button.textContent).toContain('across sessions');
     await act(async () => { click(button); });
     expect(configApi.patchConfig).toHaveBeenCalledWith({ permission: { rules: [
       existing, { decision: 'allow', scope: 'user', pattern: 'Bash(git status)' },
@@ -388,8 +394,9 @@ describe('ApprovalCard always allow', () => {
     configApi.getConfig.mockResolvedValue({ permission: { rules: [] } });
     configApi.patchConfig.mockRejectedValue(new Error('write failed'));
     const onResolve = vi.fn(() => Promise.resolve());
-    const container = await renderCard({ ...COMMAND_BLOCK, id: 'approval-cmd-2',
-      request: { ...COMMAND_BLOCK.request, approval_id: 'approval-cmd-2' } }, onResolve);
+    const request = { ...COMMAND_BLOCK.request, approval_id: 'approval-cmd-2' };
+    configApi.listPendingApprovals.mockResolvedValue([request]);
+    const container = await renderCard({ ...COMMAND_BLOCK, id: 'approval-cmd-2', request }, onResolve);
     const menu = await openApprovalMenu(container, 'allow');
     await act(async () => { click(menu.querySelector('[data-approval-always-allow]')!); });
     expect(onResolve).not.toHaveBeenCalled();
@@ -402,6 +409,34 @@ describe('ApprovalCard always allow', () => {
     void _rule;
     const container = await renderCard({ ...COMMAND_BLOCK, request }, () => Promise.resolve());
     expect((await openApprovalMenu(container, 'allow')).querySelector('[data-approval-always-allow]')).toBeNull();
+  });
+
+  it('does not approve or expose a persistent rule for a truncated command even if action and rule look complete', async () => {
+    configApi.listPendingApprovals.mockResolvedValue([]);
+    configApi.patchConfig.mockClear();
+    const onResolve = vi.fn(async () => {});
+    const request = { ...COMMAND_BLOCK.request, tool_input_display: { kind: 'command', command: 'git' } };
+    const container = await renderCard({ ...COMMAND_BLOCK, request, requestContentPending: true }, onResolve);
+    const approve = container.querySelector<HTMLButtonElement>('[data-approval-approve]')!;
+    expect(approve.disabled).toBe(true);
+    await act(async () => { approve.click(); });
+    expect(container.querySelector('[data-approval-command], [data-approval-allow-menu]')).toBeNull();
+    expect(onResolve).not.toHaveBeenCalled();
+    expect(configApi.patchConfig).not.toHaveBeenCalled();
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-approval-reject]')!.click(); });
+    expect(onResolve).toHaveBeenCalledWith('rejected', undefined, undefined);
+  });
+
+  it('does not write a rule when the pending request goes away during the config read', async () => {
+    configApi.listPendingApprovals.mockResolvedValueOnce([COMMAND_BLOCK.request]).mockResolvedValueOnce([]);
+    configApi.getConfig.mockResolvedValue({ permission: { rules: [] } });
+    configApi.patchConfig.mockClear();
+    const onResolve = vi.fn(async () => {});
+    const container = await renderCard(COMMAND_BLOCK, onResolve);
+    const menu = await openApprovalMenu(container, 'allow');
+    await act(async () => { menu.querySelector<HTMLButtonElement>('[data-approval-always-allow]')!.click(); });
+    expect(configApi.patchConfig).not.toHaveBeenCalled();
+    expect(onResolve).not.toHaveBeenCalled();
   });
 });
 
