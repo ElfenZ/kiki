@@ -20,7 +20,7 @@ const contentRead = {
   beginContentRead() { return { release() {}, retry() {} }; },
   isContentRange() { return false; },
 };
-const fixture = vi.hoisted(() => ({ scopeId: undefined as string | undefined, controller: undefined as object | undefined, autoCompact: true, dependencies: undefined as Promise<void> | undefined, queued: true, partialPrompts: false, structureUnread: false, structureError: false, durableIngress: undefined as readonly DurableIngressItem[] | undefined, acquires: 0, releases: 0, persistenceHints: [] as unknown[], loadEntities: vi.fn(async () => true), loadContent: vi.fn(async () => true), beginRead: vi.fn(), releaseRead: vi.fn(), retryRead: vi.fn(), readMedia: vi.fn(), readPreview: vi.fn(), pushToast: vi.fn(), updateSessionProfile: vi.fn(), live: false }));
+const fixture = vi.hoisted(() => ({ scopeId: undefined as string | undefined, controller: undefined as object | undefined, autoCompact: true, dependencies: undefined as Promise<void> | undefined, queued: true, partialPrompts: false, structureUnread: false, structureError: false, durableIngress: undefined as readonly DurableIngressItem[] | undefined, acquires: 0, releases: 0, persistenceHints: [] as unknown[], loadEntities: vi.fn(async () => true), loadContent: vi.fn(async () => true), beginRead: vi.fn(), releaseRead: vi.fn(), retryRead: vi.fn(), readMedia: vi.fn(), readPreview: vi.fn(), pushToast: vi.fn(), updateSessionProfile: vi.fn(), live: false, failedTurn: false, external: false }));
 vi.mock('../lib/toasts', () => ({ pushToast: fixture.pushToast }));
 /** A snapshot field the header shows, cut in the window — the composer's remainder. */
 const STRUCTURE_REF = { source: { kind: 'snapshot' as const, id: '' }, revision: 'rev-1', path: ['session', 'title'], kind: 'text' as const, offset: 12, total: 40 };
@@ -62,9 +62,19 @@ vi.mock('@kiki/session-core/session', async (importOriginal) => {
     readonly state = {
       ...actual.createViewState('session-example'), loaded: true, transcriptReady: true,
       busy: fixture.live, permissionMode: 'manual' as const, planMode: false,
-      session: { id: 'session-example', title: 'Queue recovery example', workspace_id: 'workspace-example', metadata: { cwd: '/example' }, agent_config: { profile: 'agent' }, profile: 'agent', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
-      blocks: fixture.queued ? [{ kind: 'user' as const, id: 'queued-example', promptId: 'queued-example', promptStatus: 'queued' as const, text: 'retain this queued message', createdAt: '2026-01-01T00:00:00Z' }] : [],
+      session: { id: 'session-example', title: 'Queue recovery example', workspace_id: 'workspace-example', metadata: fixture.external
+        ? { cwd: '/example', externalClient: { driver: 'external', connectionId: 'conn-1', clientName: 'ChatGPT', sessionRef: 'extref-1' } }
+        : { cwd: '/example' }, agent_config: { profile: 'agent' }, profile: 'agent', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' },
+      blocks: fixture.failedTurn ? [{
+        kind: 'user' as const, id: 'rate-limited-prompt', turnId: 'rate-limited-turn',
+        text: 'Try this request', createdAt: '2026-01-01T00:00:00Z',
+      }] : fixture.queued ? [{ kind: 'user' as const, id: 'queued-example', promptId: 'queued-example', promptStatus: 'queued' as const, text: 'retain this queued message', createdAt: '2026-01-01T00:00:00Z' }] : [],
       queuedPromptIds: fixture.queued ? ['queued-example'] : [],
+      turnTail: fixture.failedTurn ? {
+        turnId: 'rate-limited-turn', state: 'failed' as const, error: '429 Too Many Requests',
+        endedAt: '2026-01-01T00:00:00Z', durationMs: undefined, ttftMs: undefined,
+        usage: undefined, tokensPerSecond: undefined,
+      } : undefined,
       durableIngress: fixture.durableIngress,
       contentRefs: fixture.structureUnread ? [STRUCTURE_REF] : undefined,
       detailLoads: fixture.structureError
@@ -88,6 +98,7 @@ vi.mock('@kiki/session-core/session', async (importOriginal) => {
     close() {}
     getForest() { return actual.buildAgentForest([], []); }
     retainHistoryRead() { return () => {}; }
+    retainHistoryPreview() { return () => {}; }
     handleSessionRecord() {}
   }
   return {
@@ -100,14 +111,11 @@ vi.mock('@kiki/session-core/session', async (importOriginal) => {
   };
 });
 vi.mock('./TerminalPanel', () => ({ TerminalPanel: () => null }));
-vi.mock('./Transcript', async (original) => ({
-  ...(await original<typeof import('./Transcript')>()),
-  Transcript: ({
-    state, onRetryPending,
-  }: {
-    state: import('@kiki/session-core/session').SessionViewState;
-    onRetryPending?: (promptId: string) => void;
-  }) => {
+vi.mock('./Transcript', async (original) => {
+  const actual = await original<typeof import('./Transcript')>();
+  function Transcript(props: import('./Transcript').TranscriptProps) {
+    const { state, onRetryPending } = props;
+    if (state.turnTail?.state === 'failed') return <actual.Transcript {...props} />;
     const users = state.blocks.filter((block): block is UserBlock => block.kind === 'user');
     return <div data-transcript>
       {users.filter(block => block.promptStatus !== 'queued').map(block => <div key={block.id} data-user-message={block.id}>{block.text}</div>)}
@@ -115,8 +123,9 @@ vi.mock('./Transcript', async (original) => ({
       {users.filter(block => block.optimisticRetryable && block.promptId !== undefined).map(block => <button key={`retry-${block.id}`} type="button" data-pending-retry onClick={() => onRetryPending?.(block.promptId!)}>Retry</button>)}
       {(state.durableIngress ?? []).filter(item => item.admission === 'held').map(item => <button key={`held-${item.prompt_id}`} type="button" data-pending-retry onClick={() => onRetryPending?.(item.prompt_id)}>Retry held</button>)}
     </div>;
-  },
-}));
+  }
+  return { ...actual, Transcript };
+});
 vi.mock('./SelectionQuoteButton', () => ({ SelectionQuoteButton: ({ onAnnotate }: { onAnnotate: (quote: string, comment: string) => string }) => <><button data-fixture-quote onClick={() => onAnnotate('new passage', '')}>Annotate without comment</button><button data-fixture-annotation onClick={() => onAnnotate('new annotated passage', 'keep this note')}>Annotate new passage</button></> }));
 vi.mock('./mediaPreview', () => ({ PreviewToggleButton: () => null, useMediaPreview: () => undefined, MediaPreviewProvider: ({ children }: { children: ReactNode }) => <>{children}</> }));
 vi.mock('./RightRail', () => ({ RightRail: () => null }));
@@ -144,6 +153,8 @@ beforeEach(() => {
   fixture.pushToast.mockClear();
   fixture.updateSessionProfile.mockReset().mockResolvedValue({});
   fixture.live = false;
+  fixture.failedTurn = false;
+  fixture.external = false;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
   resetDraftMemoryForTests();
@@ -167,6 +178,69 @@ it('keeps a queued composer seat mounted when real auto-compaction status is ava
   for (let i = 0; i < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(container.querySelector('[data-composer-input][contenteditable]')).not.toBeNull();
   expect(container.querySelector('[data-queue-count]')?.textContent).toContain('1');
+});
+
+it.each(['execution', 'compact-model'] as const)('opens a usable %s picker from the rate-limit error card, never the hidden one', async (segment) => {
+  fixture.queued = false;
+  fixture.failedTurn = true;
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider><MemoryRouter initialEntries={['/s/session-example']}><Routes>
+        <Route element={<ConversationShell />}><Route path="/s/:id" element={<SessionRouteView sessionId="session-example" sessions={[]} onToggleSidebar={() => {}} />} /></Route>
+      </Routes></MemoryRouter></I18nProvider>
+    </QueryClientProvider>));
+
+  const execution = container.querySelector<HTMLButtonElement>('[data-composer-seat] #composer-execution-select')!;
+  const compact = container.querySelector<HTMLButtonElement>('[data-composer-seat] [data-compact-model-sheet-trigger]')!;
+  const [trigger, hiddenTrigger] = segment === 'execution' ? [execution, compact] : [compact, execution];
+  hiddenTrigger.closest<HTMLElement>('[data-status-segment]')!.hidden = true;
+  // jsdom doesn't lay out the visible button or apply the toolbar's container query.
+  trigger.getClientRects = () => [new DOMRect(0, 0, 24, 24)] as unknown as DOMRectList;
+  const wasClicked = vi.fn();
+  const hiddenWasClicked = vi.fn();
+  trigger.addEventListener('click', wasClicked);
+  hiddenTrigger.addEventListener('click', hiddenWasClicked);
+  await act(async () => { container.querySelector<HTMLButtonElement>('[data-turn-tail-switch-model]')!.click(); });
+  expect(hiddenWasClicked).not.toHaveBeenCalled();
+  expect(wasClicked).toHaveBeenCalledOnce();
+  for (let i = 0; i < 3; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+
+  // The click has to end in an open picker, not just a focused button.
+  if (segment === 'execution') {
+    expect(execution.getAttribute('aria-expanded')).toBe('true');
+    const panel = document.body.querySelector<HTMLElement>('[data-execution-panel]');
+    expect(panel).not.toBeNull();
+    // …and the open panel still offers choices to pick.
+    expect(panel!.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+  } else {
+    expect(compact.getAttribute('aria-expanded')).toBe('true');
+    const sheet = document.body.querySelector<HTMLElement>('[data-compact-model-sheet]');
+    expect(sheet).not.toBeNull();
+    // Both the profile and the model rows stay reachable inside it.
+    expect(sheet!.querySelector('#composer-profile-select')).not.toBeNull();
+    expect(sheet!.querySelector('#composer-execution-select')).not.toBeNull();
+  }
+});
+
+it('offers no model hand-off on a rate-limit card in a session with no Kiki model', async () => {
+  fixture.queued = false;
+  fixture.failedTurn = true;
+  fixture.external = true;
+  root = createRoot(container);
+  await act(async () => root!.render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider><MemoryRouter initialEntries={['/s/session-example']}><Routes>
+        <Route element={<ConversationShell />}><Route path="/s/:id" element={<SessionRouteView sessionId="session-example" sessions={[]} onToggleSidebar={() => {}} />} /></Route>
+      </Routes></MemoryRouter></I18nProvider>
+    </QueryClientProvider>));
+
+  // The seat is the note composer, which carries no model behind it.
+  expect(container.querySelector('[data-composer-seat] [data-xs-note-composer]')).not.toBeNull();
+  expect(container.querySelector('[data-composer-seat] [data-compact-model-sheet-trigger]')).toBeNull();
+  expect(container.querySelector('[data-composer-seat] #composer-execution-select')).toBeNull();
+  // A switch-model action here could only do nothing, so the card drops it.
+  expect(container.querySelector('[data-turn-tail-state="failed"] [data-turn-tail-switch-model]')).toBeNull();
 });
 
 it('does not render historical durable receipts as footer message notices', async () => {

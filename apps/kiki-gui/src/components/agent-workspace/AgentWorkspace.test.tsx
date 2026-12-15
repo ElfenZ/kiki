@@ -191,6 +191,7 @@ vi.mock('../Transcript', async () => {
   const { memo } = await import('react');
   const { useInteractionPlacement: readPlacement } = await import('../Interactions');
   const { AdmissionLine, useAdmissionView } = await import('../timeline/AdmissionLine');
+  const { TurnTailSurface } = await import('../timeline/TurnTailSurface');
   function Admission({ promptId }: { promptId?: string }) {
     const view = useAdmissionView(promptId);
     return view && <AdmissionLine view={view} />;
@@ -209,6 +210,9 @@ vi.mock('../Transcript', async () => {
       data-message-view-session={messageView.sessionId ?? ''}
       data-message-view-persona={messageView.persona?.name ?? ''}
       data-message-view-internal={messageView.internalProse ? 'true' : 'false'}>
+      {state.turnTail?.state === 'failed' ? (
+        <TurnTailSurface agentId={agentId ?? 'main'} tail={state.turnTail} onOpenModelPicker={props.onOpenModelPicker} />
+      ) : null}
       {state.blocks.filter((block) => block.kind === 'user').map(block =>
         <span key={block.id} data-timeline-user={block.text} data-timeline-optimistic={block.optimisticStatus}>
           <Admission promptId={block.promptId} />
@@ -2016,6 +2020,41 @@ it('blocks a truly invalid native model and effort while external identities rem
   await typeText(composerInput(dock), 'resume');
   expect(dock.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.disabled).toBe(true);
   expect(dock.querySelector('[data-selection-diagnostic]')?.textContent).toContain('vendor/missing');
+});
+
+it('opens the visible, enabled child composer model picker from a rate-limit error card', async () => {
+  const forest = testForest();
+  const controller = controllerStub({
+    forest,
+    agentStates: { child: {
+      ...EMPTY_AGENT_STATE,
+      turnTail: {
+        turnId: 'rate-limited-turn', state: 'failed', error: '429 Too Many Requests',
+        endedAt: '2026-01-01T00:00:00Z', durationMs: undefined, ttftMs: undefined,
+        usage: undefined, tokensPerSecond: undefined,
+      },
+    } },
+  });
+  await renderWorkspace({ forest, controller });
+  await settle();
+
+  const trigger = dock.querySelector<HTMLButtonElement>('#composer-model-select')!;
+  const hiddenTrigger = document.createElement('button');
+  hiddenTrigger.setAttribute('data-execution-trigger', '');
+  hiddenTrigger.hidden = true;
+  const disabledTrigger = document.createElement('button');
+  disabledTrigger.setAttribute('data-compact-model-sheet-trigger', '');
+  disabledTrigger.disabled = true;
+  trigger.before(hiddenTrigger, disabledTrigger);
+  // Supply the layout rects jsdom lacks for both rendered buttons.
+  trigger.getClientRects = disabledTrigger.getClientRects = () => [new DOMRect(0, 0, 24, 24)] as unknown as DOMRectList;
+  const wasClicked = vi.fn();
+  const hiddenWasClicked = vi.fn();
+  trigger.addEventListener('click', wasClicked);
+  hiddenTrigger.addEventListener('click', hiddenWasClicked);
+  await act(async () => { container.querySelector<HTMLButtonElement>('[data-turn-tail-switch-model]')!.click(); });
+  expect(hiddenWasClicked).not.toHaveBeenCalled();
+  expect(wasClicked).toHaveBeenCalledOnce();
 });
 
 it('waits for the real child binding and offers retry on failure instead of assuming native', async () => {

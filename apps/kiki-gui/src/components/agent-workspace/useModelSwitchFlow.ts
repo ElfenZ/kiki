@@ -187,9 +187,22 @@ export interface UseModelSwitchFlowResult {
   readonly dialog: ModelSwitchDialogState | undefined;
   readonly setDialog: (dialog: ModelSwitchDialogState | undefined) => void;
   readonly dialogEffort: ModelSwitchDialogEffort | undefined;
+  /**
+   * Effort levels a switch to `toModel` would offer, with `carried` resolved
+   * against that model's catalog row. Surfaces that let the user retarget an
+   * already-queued operation resolve the panel against the picked model with
+   * this, so effort validation and substitution follow the shared rules instead
+   * of being re-implemented per surface.
+   */
+  readonly resolveTargetSwitchEffort: (toModel: string, carried: string | undefined) => ModelSwitchDialogEffort;
   readonly pendingSetting: OptimisticBindingSetting | undefined;
   readonly submitting: boolean;
-  readonly submit: (choice: ModelSwitchSubmitChoice) => Promise<void>;
+  /**
+   * `false` when the request was refused or failed (already reported by a
+   * toast): a queued edit's revision guard no longer holds, so the caller
+   * re-reads its queue instead of offering the same stale stop again.
+   */
+  readonly submit: (choice: ModelSwitchSubmitChoice) => Promise<boolean>;
   readonly open: (toModel: string, explicitMode?: ModelSwitchMode) => Promise<void>;
   readonly applyEffortSetting: (model: string, effort: string | undefined) => Promise<boolean>;
   readonly noticeActions: ModelSwitchNoticeActions;
@@ -388,9 +401,9 @@ export function useModelSwitchFlow({
             { detail: effortError },
           ),
         });
-        return;
+        return false;
       }
-      if (submittingRef.current) return;
+      if (submittingRef.current) return false;
       submittingRef.current = true;
       setSubmitting(true);
       let optimisticSeq: number | undefined;
@@ -525,7 +538,7 @@ export function useModelSwitchFlow({
             },
           ),
         });
-        return;
+        return false;
       } finally {
         submittingRef.current = false;
         setSubmitting(false);
@@ -571,6 +584,7 @@ export function useModelSwitchFlow({
           ...(retryAfterSwitchId !== undefined ? { afterModelSwitch: retryAfterSwitchId } : {}),
         });
       }
+      return true;
     },
     [agentId, carriedThinking, catalogAliases, catalogItems, client, modelSwitchPrefs, modelSwitches, queryClient, record, sessionId, setDialog, t],
   );
@@ -822,6 +836,7 @@ export function useModelSwitchFlow({
     dialog,
     setDialog,
     dialogEffort,
+    resolveTargetSwitchEffort,
     pendingSetting,
     submitting,
     submit,

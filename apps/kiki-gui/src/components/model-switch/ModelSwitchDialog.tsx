@@ -9,7 +9,7 @@
  * attachments untouched.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
 import type { I18nKey } from '@kiki/session-core/i18n';
 import { useI18n } from '../../i18n';
@@ -64,6 +64,13 @@ export interface ModelSwitchDialogProps {
   readonly onConfirm: (choice: ModelSwitchChoice) => void;
   readonly onCancel: () => void;
   readonly onOpenSettings?: () => void;
+  /**
+   * A target-model row rendered above the mode radios. Surfaces that edit an
+   * already-queued operation let the user change which model it lands on; the
+   * caller owns that choice and re-renders with the new `toModel`, so the
+   * title, hints and effort levels all follow it.
+   */
+  readonly modelPicker?: ReactNode;
 }
 
 export function ModelSwitchDialog({
@@ -84,6 +91,7 @@ export function ModelSwitchDialog({
   onConfirm,
   onCancel,
   onOpenSettings,
+  modelPicker,
 }: ModelSwitchDialogProps) {
   const { t } = useI18n();
   const effortLabel = (level: string) => {
@@ -101,21 +109,42 @@ export function ModelSwitchDialog({
   // The preselection must be a mode this panel actually shows: a same-model
   // entry never preselects the hidden direct row.
   const initialSelection = modes.includes(initialMode) ? initialMode : modes[0]!;
-  const [mode, setMode] = useState<ModelSwitchMode>(initialSelection);
-  const [remember, setRemember] = useState(false);
   const levels = efforts ?? [];
   const initialLevel = initialEffort !== undefined && levels.includes(initialEffort) ? initialEffort : undefined;
-  const [effort, setEffort] = useState<string | undefined>(initialLevel);
+  const [pickedMode, setPickedMode] = useState<ModelSwitchMode>(initialSelection);
+  const [remember, setRemember] = useState(false);
+  // `undefined`: untouched, follow the resolution; `null`: the user chose the
+  // automatic row; a string: the user chose that level.
+  const [pickedEffort, setPickedEffort] = useState<string | null | undefined>(undefined);
   const groupRef = useRef<HTMLDivElement>(null);
   const effortRef = useRef<HTMLDivElement>(null);
-  // Re-arm the choice each time the panel opens for a new pick.
+  // Re-arm the panel once per opening, not on every prop change: a target pick
+  // re-renders with another model and other levels, and resetting there would
+  // silently discard the mode and effort the user just chose.
+  const armedRef = useRef(false);
   useEffect(() => {
-    if (open) {
-      setMode(initialSelection);
-      setRemember(false);
-      setEffort(initialLevel);
+    if (!open) {
+      armedRef.current = false;
+      return;
     }
-  }, [open, initialSelection, initialLevel]);
+    if (armedRef.current) return;
+    armedRef.current = true;
+    setPickedMode(initialSelection);
+    setRemember(false);
+    setPickedEffort(undefined);
+  }, [open, initialSelection]);
+
+  // The target can change under a standing pick (a retarget of a queued switch,
+  // or a same-model entry hiding `direct`). A pick the new target cannot honour
+  // falls back to that target's own resolution — which substitutes an illegal
+  // level for a legal one — while an untouched or explicitly automatic effort
+  // keeps following that resolution instead of freezing on a carried level.
+  const mode = modes.includes(pickedMode) ? pickedMode : initialSelection;
+  const effort = pickedEffort === null
+    ? undefined
+    : pickedEffort !== undefined && levels.includes(pickedEffort)
+      ? pickedEffort
+      : initialLevel;
 
   const onGroupKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
@@ -124,7 +153,7 @@ export function ModelSwitchDialog({
     event.preventDefault();
     const index = modes.indexOf(mode);
     const next = modes[(index + delta + modes.length) % modes.length]!;
-    setMode(next);
+    setPickedMode(next);
     groupRef.current?.querySelector<HTMLButtonElement>(`[data-model-switch-mode="${next}"]`)?.focus();
   };
   // The default option leads the row, exactly as in the composer's effort menu.
@@ -136,7 +165,7 @@ export function ModelSwitchDialog({
     event.preventDefault();
     const index = effortOptions.indexOf(effort);
     const next = effortOptions[(index + delta + effortOptions.length) % effortOptions.length];
-    setEffort(next);
+    setPickedEffort(next ?? null);
     effortRef.current?.querySelector<HTMLButtonElement>(`[data-model-switch-effort="${next ?? ''}"]`)?.focus();
   };
 
@@ -156,14 +185,18 @@ export function ModelSwitchDialog({
       tone="default"
       busy={submitting}
       onConfirm={() => { onConfirm({ mode, remember, effort }); }}
-      onCancel={onCancel}
+      // While the save is out neither Esc, the backdrop nor Cancel may close the
+      // panel: the request is already gone and dismissing it would hide both the
+      // failure and the operation it was writing.
+      onCancel={() => { if (!submitting) onCancel(); }}
     >
+      {modelPicker !== undefined ? <div data-model-switch-target className="mt-4">{modelPicker}</div> : null}
       <div
         ref={groupRef}
         role="radiogroup"
         aria-label={t('modelSwitch.dialog.modesAria')}
         onKeyDown={onGroupKey}
-        className="mt-4 flex flex-col"
+        className={modelPicker !== undefined ? 'mt-3 flex flex-col' : 'mt-4 flex flex-col'}
       >
         {modes.map((entry) => {
           const checked = entry === mode;
@@ -176,7 +209,7 @@ export function ModelSwitchDialog({
               data-model-switch-mode={entry}
               tabIndex={checked ? 0 : -1}
               disabled={submitting}
-              onClick={() => { setMode(entry); }}
+              onClick={() => { setPickedMode(entry); }}
               className="group flex items-start gap-2.5 rounded-md px-1.5 py-2 text-left transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.04] focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-60 pointer-coarse:py-3"
             >
               <span
@@ -228,7 +261,7 @@ export function ModelSwitchDialog({
                     data-model-switch-effort={level ?? ''}
                     tabIndex={checked ? 0 : -1}
                     disabled={submitting}
-                    onClick={() => { setEffort(level); }}
+                    onClick={() => { setPickedEffort(level ?? null); }}
                     className={`rounded px-2 py-0.5 text-[11.5px] max-sm:px-1.5 max-sm:text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-selected-ink/40 focus-visible:outline-none disabled:opacity-60 pointer-coarse:py-1.5 ${
                       checked ? EFFORT_SELECTED_CLASS : EFFORT_IDLE_CLASS
                     }`}

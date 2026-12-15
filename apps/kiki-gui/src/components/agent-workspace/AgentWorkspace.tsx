@@ -70,6 +70,7 @@ import { usePromoteAgent, type PromoteAgentAction } from '../../lib/usePromoteAg
 import { NavBackButton } from '../NavBackButton';
 import { anyOverlayOpen } from '../../lib/uiBusy';
 import { parseServerPermissionMode } from '../../lib/permissionModes';
+import { findVisibleModelPickerTrigger } from '../../lib/navigationComposerFocus';
 import { useMediaQuery, usePhoneMode } from '../../lib/layoutHooks';
 import { AgentBreadcrumb, AgentFamilyPopover } from '../AgentBreadcrumb';
 import {
@@ -1968,10 +1969,7 @@ function ChildAgentWorkspace({
     if (embedded && !transcriptVisible && queueEditRef.current !== null) handleQueueEditCancel();
   }, [embedded, transcriptVisible, queueEditRef, handleQueueEditCancel]);
   const handleOpenModelPicker = useCallback(() => {
-    const root = dockScopeRef.current ?? slots.dock;
-    const trigger = root?.querySelector<HTMLButtonElement>(
-      '[data-execution-trigger], [data-compact-model-trigger], [data-composer-model-picker]',
-    );
+    const trigger = findVisibleModelPickerTrigger(dockScopeRef.current ?? slots.dock);
     trigger?.focus();
     trigger?.click();
   }, [slots.dock]);
