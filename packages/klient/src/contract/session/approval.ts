@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod';
+import { approvalCommandContextSchema, approvalRiskSchema, approvalSessionGrantSchema } from '@kiki/protocol';
 
 import { noResult } from '../helpers.js';
 import type { ServiceContract } from '../types.js';
@@ -22,6 +23,9 @@ export const approvalRequestSchema = /* @__PURE__ */ z.object({
   /** Protocol `ToolInputDisplay` — mirrored as `unknown` (see file header). */
   display: z.unknown(),
   approvalRule: z.string().optional(),
+  risk: approvalRiskSchema.optional(),
+  commandContext: approvalCommandContextSchema.optional(),
+  sessionGrant: approvalSessionGrantSchema.optional(),
 });
 
 export const approvalResponseSchema = /* @__PURE__ */ z.object({

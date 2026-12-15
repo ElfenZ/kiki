@@ -8,6 +8,24 @@ export type ApprovalDecision = z.infer<typeof approvalDecisionSchema>;
 export const approvalScopeSchema = /* @__PURE__ */ z.enum(['session']);
 export type ApprovalScope = z.infer<typeof approvalScopeSchema>;
 
+export const approvalRiskSchema = /* @__PURE__ */ z.object({
+  kind: z.enum(['dangerous_bash', 'sensitive_file', 'external_link', 'git_control_path']),
+  category: z.string().optional(),
+  fragment: z.string().optional(),
+  targets: z.array(z.string()).optional(),
+});
+export type ApprovalRisk = z.infer<typeof approvalRiskSchema>;
+
+export const approvalCommandContextSchema = /* @__PURE__ */ z.object({
+  runtime: z.string().min(1),
+  cwd: z.string().min(1),
+  length: z.number().int().positive(),
+});
+export type ApprovalCommandContext = z.infer<typeof approvalCommandContextSchema>;
+
+export const approvalSessionGrantSchema = /* @__PURE__ */ z.enum(['tool', 'exact_command']);
+export type ApprovalSessionGrant = z.infer<typeof approvalSessionGrantSchema>;
+
 export const approvalRequestSchema = /* @__PURE__ */ z.object({
   approval_id: z.string().min(1),
   session_id: z.string().min(1),
@@ -19,6 +37,9 @@ export const approvalRequestSchema = /* @__PURE__ */ z.object({
   tool_input_display: z.unknown(),
   /** Permission-rule pattern matching exactly this call, e.g. `Bash(git status)`. */
   approval_rule: z.string().min(1).optional(),
+  risk: approvalRiskSchema.optional(),
+  command_context: approvalCommandContextSchema.optional(),
+  session_grant: approvalSessionGrantSchema.optional(),
   ssh: z.object({
     kind: z.enum(['login', 'host_key']),
     hostname: z.string(), user: z.string(), port: z.number(),

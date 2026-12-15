@@ -16,6 +16,6 @@ export class SensitiveFileAccessAskPermissionPolicyService implements Permission
     const access = fileAccesses(context).find((fileAccess) => isSensitiveFile(fileAccess.path));
     if (access === undefined) return undefined;
     if (this.mode.mode === 'yolo') return { kind: 'approve' };
-    return { kind: 'ask' };
+    return { kind: 'ask', risk: { kind: 'sensitive_file', targets: [access.path] } };
   }
 }

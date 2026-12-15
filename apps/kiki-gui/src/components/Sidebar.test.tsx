@@ -5477,7 +5477,7 @@ describe('Sidebar railDocked aggregation & t1167 per-space 运行', () => {
       initialEntries: ['/s/s-existing'],
       nowMs: FIXTURE_NOW_MS,
     });
-    mounted.queryClient.setQueryData(activityInlineQueryKey('s-main-apr', 'approval', 4), {
+    mounted.queryClient.setQueryData(activityInlineQueryKey('s-main-apr', 'approval', 4, 'main'), {
       kind: 'approval',
       approvals: [
         {

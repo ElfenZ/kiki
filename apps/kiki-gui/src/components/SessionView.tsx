@@ -12,7 +12,7 @@ import { Popover } from '@base-ui/react/popover';
 import { replaceEqualDeep, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useMatch, useNavigate, useParams } from 'react-router-dom';
 
-import type { DeferredAppendTiming, MessageContent, PermissionMode, PersonaSummary, PromptPlanGate, PromptSkillActivation, PromptSubmission, Session, SessionPendingInteraction, SessionSeedMode } from '@kiki/protocol';
+import type { ApprovalRequest, DeferredAppendTiming, MessageContent, PermissionMode, PersonaSummary, PromptPlanGate, PromptSkillActivation, PromptSubmission, Session, SessionPendingInteraction, SessionSeedMode } from '@kiki/protocol';
 import type { SelectionQuote } from '@kiki/session-core/composer';
 import { useEmbedMode } from '../embed/embedContext';
 import { useEmbedContextBridge } from '../embed/embedContextBridge';
@@ -207,6 +207,8 @@ import { useInteractionTray } from './agent-workspace/useInteractionTray';
 import { reportAttention } from '../lib/awayNotify';
 import { useViewedSession } from '../lib/useAwayNotifications';
 import { pushToast, pushUndoToast } from '../lib/toasts';
+import { approvalIdentity, canApproveRequest, isNativeBash, matchesReviewedApproval, matchingPendingApproval, recoverApprovalRequest } from '../lib/approvalSubmission';
+import { clickApprovalDecision, previewApprovalWorkspace } from '../lib/approvalShortcuts';
 import { useThreadTitle } from '../lib/threadTitles';
 import { actionChordText, matchesShortcutAction, useShortcutState } from '../lib/shortcuts';
 import { anyOverlayOpen, floatingSurfaceZIndex, registerOverlay } from '../lib/uiBusy';
@@ -1967,6 +1969,11 @@ export function shouldClearPendingProfileOnSendError(error: unknown): boolean {
  * Batch approval resolution: settles every pending card, reporting how many
  * decisions failed to send (individual cards keep their own retry path).
  */
+function reviewedBatchRequest(item: ApprovalBlock, recovered: readonly ApprovalRequest[] | undefined): ApprovalRequest | undefined {
+  if (canApproveRequest(item.request, 'transcript', item.requestContentPending)) return item.request;
+  return recoverApprovalRequest(item.request, recovered === undefined ? undefined : matchingPendingApproval(item.request, recovered));
+}
+
 export async function resolveAllApprovals(
   controller: Pick<SessionController, 'resolveApproval'>,
   approvalIds: readonly string[],
@@ -2093,12 +2100,13 @@ export function approvalShortcutRoot(
   const focusedPreview = element?.closest<HTMLElement>('[data-preview-workspace]');
   const preview = focusedPreview ?? (previewCoversMain
     ? root.querySelector<HTMLElement>('[data-preview-workspace]:not([hidden])') : null);
-  if (preview !== null && preview !== undefined && !preview.hidden) {
-    return preview.querySelector('[data-preview-tabpanel]:not([hidden]) [data-agent-workspace-target]');
-  }
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-agent-workspace-target]')).find(
-    (workspace) => workspace.dataset['agentWorkspaceTarget'] === (routedAgentId ?? MAIN_AGENT_ID),
-  ) ?? null;
+  if (preview !== null) return previewApprovalWorkspace(preview, element);
+  const eventWorkspace = element?.closest<HTMLElement>('[data-agent-workspace-target]') ?? null;
+  const routeWorkspace = Array.from(root.querySelectorAll<HTMLElement>('[data-agent-workspace-target]')).find(
+    (workspace) => workspace.dataset['agentWorkspaceTarget'] === (routedAgentId ?? MAIN_AGENT_ID)
+      && workspace.closest('[data-preview-workspace], [hidden], [inert]') === null,
+  );
+  return eventWorkspace !== null && eventWorkspace !== routeWorkspace ? null : routeWorkspace ?? null;
 }
 
 /** True when Escape should go to the PTY instead of closing chrome or aborting. */
@@ -2662,7 +2670,7 @@ const SessionWorkspace = memo(function SessionWorkspace({
     restoredComposer.execution,
   );
   const [batchConfirm, setBatchConfirm] = useState<
-    { decision: 'approved' | 'rejected'; ids: readonly string[] } | undefined
+    { decision: 'approved' | 'rejected'; ids: readonly string[]; owner: object; identities: readonly string[]; recovered?: readonly ApprovalRequest[] } | undefined
   >(undefined);
   const queueEditor = useQueueEditState(sessionDraftKey);
   const { queueEdit, queueEditRef } = queueEditor;
@@ -2728,6 +2736,12 @@ const SessionWorkspace = memo(function SessionWorkspace({
       ? createHandoff.ephemeral ? 'temporary' : 'saved'
       : knownSession === undefined ? 'unknown' : knownSession.ephemeral === true ? 'temporary' : 'saved';
   const { controller, leaseReady } = useActiveController(sessionId, selectedAgentId, persistenceHint);
+  const batchOwner = useMemo(() => ({}), [controller, client, scopeId, spaceKey, sessionId, selectedAgentId, wsStatus]);
+  const currentBatchOwner = useRef<object | undefined>(undefined);
+  useLayoutEffect(() => {
+    currentBatchOwner.current = batchOwner;
+    return () => { currentBatchOwner.current = undefined; };
+  }, [batchOwner]);
 
   const initialBindingIntentRef = useRef({ model: initialOptionsRef.current.model, thinking: initialOptionsRef.current.thinking });
   const skillBindingChangeRef = useRef<ComposerModelBindingChange | undefined>(undefined);
@@ -3970,17 +3984,9 @@ const SessionWorkspace = memo(function SessionWorkspace({
         }
         return;
       }
+      if (event.repeat || event.defaultPrevented) return;
       event.preventDefault();
-      void controller
-        .resolveApproval(approvalId, approvalShortcutDecision(event) ?? 'rejected')
-        .catch((error: unknown) => {
-          pushToast({
-            tone: 'error',
-            text: t('sv.approvalShortcutFailed', {
-              detail: error instanceof Error ? error.message : String(error),
-            }),
-          });
-        });
+      clickApprovalDecision(shortcutRoot, approvalId, approvalShortcutDecision(event) ?? 'rejected');
     };
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
@@ -4859,24 +4865,52 @@ boundExecution,
     [actionContext, actions, harnessNativeCompact, sessionId, state.session, t, locale, currentBoundModel, openModelSwitchPanel, seedCompactionProgress, openForkPopover],
   );
 
+  const readBatch = useCallback((ids: readonly string[]) => {
+    if (controller === null) return undefined;
+    const pending = controller.getState().blocks.filter((block): block is ApprovalBlock =>
+      block.kind === 'approval' && block.resolution === undefined);
+    const items = ids.flatMap((id) => pending.find((block) => block.request.approval_id === id) ?? []);
+    return items.length === ids.length ? items : undefined;
+  }, [controller]);
   const handleBatchResolve = useCallback(
-    (decision: 'approved' | 'rejected', ids: readonly string[]) => {
-      setBatchConfirm({ decision, ids });
+    (decision: 'approved' | 'rejected', ids: readonly string[], recovered?: readonly ApprovalRequest[]) => {
+      const items = readBatch(ids);
+      if (items === undefined || decision === 'approved' && items.some((item) => reviewedBatchRequest(item, recovered) === undefined)) return;
+      setBatchConfirm({ decision, ids, owner: batchOwner, identities: items.map((item) => approvalIdentity(item.request)), recovered });
     },
-    [],
+    [batchOwner, readBatch],
   );
   const confirmBatchRun = useCallback(() => {
     if (controller === null || batchConfirm === undefined) return;
-    const { decision, ids } = batchConfirm;
+    const { decision, ids, owner, identities, recovered } = batchConfirm;
     setBatchConfirm(undefined);
-    void resolveAllApprovals(controller, ids, decision).then(({ total, failed }) => {
-      if (failed === 0) {
-        pushToast({ tone: 'success', text: tp('sv.batchResolved', total) });
-      } else {
-        pushToast({ tone: 'error', text: t('sv.batchFailed', { failed, total }) });
+    const stillCurrent = () => {
+      const items = readBatch(ids);
+      if (currentBatchOwner.current !== owner || items === undefined || items.some((item, index) =>
+        approvalIdentity(item.request) !== identities[index])) return undefined;
+      const reviewed = items.map((item) => decision === 'approved' ? reviewedBatchRequest(item, recovered) : item.request);
+      return reviewed.every((request) => request !== undefined) ? reviewed : undefined;
+    };
+    void (async () => {
+      const reviewed = stillCurrent();
+      if (reviewed === undefined) throw new Error();
+      if (decision === 'approved' && reviewed.some(isNativeBash)) {
+        const live = await client.listPendingApprovals(sessionId);
+        const latest = stillCurrent();
+        if (latest === undefined || latest.some((request, index) => {
+          if (isNativeBash(request) && !matchesReviewedApproval(reviewed[index]!, request)) return true;
+          const matching = matchingPendingApproval(request, live);
+          return matching === undefined || !matchesReviewedApproval(request, matching);
+        })) throw new Error();
       }
+      const { total, failed } = await resolveAllApprovals(controller, ids, decision);
+      if (currentBatchOwner.current !== owner) return;
+      if (failed === 0) pushToast({ tone: 'success', text: tp('sv.batchResolved', total) });
+      else pushToast({ tone: 'error', text: t('sv.batchFailed', { failed, total }) });
+    })().catch(() => {
+      if (currentBatchOwner.current === owner) pushToast({ tone: 'error', text: t('ia.approvalChanged') });
     });
-  }, [batchConfirm, controller, t, tp]);
+  }, [batchConfirm, client, controller, readBatch, sessionId, t, tp]);
 
   // ---- message-closure row actions (edit-resend / regenerate / fork) ----
 
@@ -6171,7 +6205,7 @@ boundExecution,
       />
 
       <ConfirmDialog
-        open={batchConfirm !== undefined}
+        open={batchConfirm !== undefined && batchConfirm.owner === batchOwner}
         overlayId="confirm-batch-approvals"
         title={
           batchConfirm?.decision === 'rejected'

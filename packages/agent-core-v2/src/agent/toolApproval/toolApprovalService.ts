@@ -7,6 +7,8 @@ import { Service } from '#/_base/di/service';
 import { LifecycleScope } from '#/app/scopes';
 import { ScopeActivation, registerScopedService } from '#/_base/di/scope';
 import { abortable, isUserCancellation } from '#/_base/utils/abort';
+import { describeDangerousBash } from '#/agent/permission/dangerousBash/analyzeDangerousBash';
+import { IBashParserService } from '#/app/bashParser/bashParser';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
 import { IAgentRuntimeService, inspectAgentWorkspaceRoots } from '#/agent/runtimeBinding/agentRuntime';
 import { IAgentContextMemoryService } from '#/agent/contextMemory/contextMemory';
@@ -32,7 +34,7 @@ import type {
 } from '#/agent/toolExecutor/toolHooks';
 import { Event2 } from '#/app/event/event2';
 import { ITelemetryService } from '#/app/telemetry/telemetry';
-import { ISessionApprovalService } from '#/session/approval/approval';
+import { ISessionApprovalService, type ApprovalRequest } from '#/session/approval/approval';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import type { ToolInputDisplay } from '#/tool/toolInputDisplay';
@@ -144,11 +146,29 @@ export class AgentToolApprovalService extends Service implements IAgentToolAppro
       action,
       display,
     };
+    const shell = context.execution.shellContext;
+    const commandContext = name === 'Bash' && shell !== undefined && display.kind === 'command' && display.command.length > 0
+      ? { runtime: shell.runtimeId, cwd: shell.cwd, length: display.command.length }
+      : undefined;
+    const grantKey = sessionApprovalKey(context, []);
+    const sessionGrant = result.resolveApproval === undefined && display.kind !== 'external_permission'
+      && display.kind !== 'plan_enter' && display.kind !== 'plan_review'
+      && context.permissionAuthority !== 'external-inherit' && grantKey !== undefined && grantKey !== ''
+      ? name === 'Bash'
+        ? commandContext !== undefined && context.permissionAuthority !== 'owner' ? 'exact_command' : undefined
+        : 'tool'
+      : undefined;
+    const risk = result.risk ?? (origin === 'user-configured-ask' && commandContext !== undefined && display.kind === 'command'
+      ? this.instantiation.invokeFunction((accessor) => describeDangerousBash(display.command, accessor.get(IBashParserService)))
+      : undefined);
     const approvalRequest = {
       ...requestFields,
-      approvalRule: origin === 'fallback-ask' && result.resolveApproval === undefined
+      risk,
+      commandContext,
+      sessionGrant,
+      approvalRule: origin === 'fallback-ask' && result.resolveApproval === undefined && risk?.kind !== 'dangerous_bash'
         && context.permissionAuthority !== 'owner' && display.kind !== 'external_permission' ? context.execution.approvalRule : undefined,
-    };
+    } satisfies ApprovalRequest;
     const approvalContext = {
       ...requestFields,
       toolInput: context.args,

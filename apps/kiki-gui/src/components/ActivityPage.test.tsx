@@ -24,7 +24,7 @@ const { client } = vi.hoisted(() => ({
     listPersonas: vi.fn(),
   },
 }));
-vi.mock('../state/connection', () => ({ useConnection: () => ({ client }), useOptionalConnection: () => ({ client }) }));
+vi.mock('../state/connection', () => ({ useConnection: () => ({ client, spaceKey: 'main' }), useOptionalConnection: () => ({ client, spaceKey: 'main' }) }));
 
 const mounts: { container: HTMLDivElement; root: Root }[] = [];
 const actEnvironment = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean };
@@ -267,16 +267,20 @@ describe('ActivityPage', () => {
   });
 
   it('auto-expands only the longest-waiting blocked session and resolves inline approvals and questions without N+1 fetches', async () => {
+    const command = ['OUT=fixture-output', ...Array<string>(30).fill('echo Synthetic approval fixture 🧪'), 'rm -rf "$OUT"', 'ls -la "$OUT"'].join(String.fromCodePoint(10));
     const approval: ApprovalRequest = {
       approval_id: 'app-1',
       session_id: 'stuck-oldest',
       tool_call_id: 'call-1',
+      agent_id: 'worker',
       tool_name: 'Bash',
       action: 'Run test suite',
-      tool_input_display: { command: 'pnpm --filter @kiki/gui test' },
-      approval_rule: 'Bash(pnpm *)',
+      tool_input_display: { kind: 'command', command },
+      risk: { kind: 'dangerous_bash', category: 'rm -rf', fragment: 'rm -rf "$OUT"' },
+      command_context: { cwd: '/fixture', runtime: 'local', length: command.length },
+      session_grant: 'exact_command',
       created_at: '2026-01-01T00:01:00.000Z',
-      expires_at: '2026-01-01T01:00:00.000Z',
+      expires_at: '2099-01-01T01:00:00.000Z',
     };
     const question: QuestionRequest = {
       question_id: 'q-2',
@@ -324,7 +328,10 @@ describe('ActivityPage', () => {
     expect(client.listPendingQuestions).not.toHaveBeenCalled();
 
     expect(page.querySelector('[data-activity-persona="p-ops"]')?.textContent).toBe('Ops Steward');
-    expect(page.querySelector('[data-activity-approval-snippet]')?.textContent).toContain('pnpm --filter @kiki/gui test');
+    expect(page.querySelector('[data-activity-approval-snippet]')).toBeNull();
+    expect(page.querySelector('[data-approval-command]')?.textContent).toBe(command);
+    expect(page.querySelector('[data-approval-request-details]')?.textContent).toContain('Determined at runtime');
+    expect(page.querySelector('[data-activity-allow-session]')?.textContent).toContain('exact command');
 
     await act(async () => {
       page.querySelector<HTMLButtonElement>('[data-activity-approve="app-1"]')!.click();
@@ -354,6 +361,28 @@ describe('ActivityPage', () => {
     expect(client.resolveQuestion).toHaveBeenCalledWith('stuck-newer', 'q-2', {
       answers: { 'target-env': { kind: 'single', option_id: 'staging' } },
       method: 'click',
+    });
+  });
+
+  it('keeps Reject available for the cached pending Bash request when reading fails', async () => {
+    const request: ApprovalRequest = {
+      approval_id: 'partial', session_id: 'waiting', agent_id: 'worker', tool_call_id: 'tc-partial', tool_name: 'Bash',
+      action: 'Run fixture', tool_input_display: { kind: 'command', command: 'echo' },
+      command_context: { cwd: '/fixture', runtime: 'local', length: 1200 },
+      created_at: '2026-01-01T00:00:00.000Z', expires_at: '2099-01-02T00:00:00.000Z',
+    };
+    client.listPendingApprovals.mockResolvedValueOnce([request]).mockRejectedValue(new Error('read failed'));
+    client.resolveApproval.mockResolvedValue({ resolved: true });
+    const page = await render([session({ id: 'waiting', pending_interaction: 'approval' })]);
+    const buttons = () => page.querySelector('[data-activity-approval="partial"]');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    const retry = [...buttons()!.querySelectorAll('button')].find((button) => button.textContent === 'Retry reading')!;
+    await act(async () => { retry.click(); await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(client.listPendingApprovals).toHaveBeenCalledTimes(2);
+    expect(buttons()?.querySelector<HTMLButtonElement>('[data-activity-approve]')?.disabled).toBe(true);
+    await act(async () => { buttons()!.querySelector<HTMLButtonElement>('[data-activity-reject]')!.click(); });
+    expect(client.resolveApproval).toHaveBeenCalledExactlyOnceWith('waiting', 'partial', {
+      decision: 'rejected', scope: undefined, selected_option_id: undefined,
     });
   });
 

@@ -483,7 +483,7 @@ function cachedInboxInteractionTarget(
     return undefined;
   }
   const cached = queryClient.getQueryData<ActivityInlineDetail>(
-    activityInlineQueryKey(item.sessionId, item.reason, item.lastSeq),
+    activityInlineQueryKey(item.sessionId, item.reason, item.lastSeq, item.spaceKey),
   );
   if (cached?.kind === 'approval') {
     const first = cached.approvals[0];

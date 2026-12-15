@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { ApprovalDecision } from '@kiki/protocol';
 import type { UnifiedInboxItem } from '@kiki/session-core/sessions';
 
 import type { ActivityThreadTarget } from '../../components/activity/ActivityInlineDecisionStrip';
+import { ApprovalRequestDetails } from '../../components/ApprovalRequestDetails';
+import { approvalIdentity, canApproveRequest, isNativeBash, matchesReviewedApproval, matchingPendingApproval } from '../../lib/approvalSubmission';
 import { Icon } from '../../components/icons';
 import { RelativeTime } from '../../components/RelativeTime';
 import { useI18n } from '../../i18n';
@@ -41,21 +43,43 @@ export function NeedsYouCard({ item, client, onOpenThread, onResolved }: NeedsYo
     },
   });
 
-  if (dismissed) return null;
-
   const firstApproval = detailQuery.data?.kind === 'approval' ? detailQuery.data.approvals[0] : undefined;
-  const canDecideInline = firstApproval !== undefined && isInlineDecidable(firstApproval);
+  const native = firstApproval !== undefined && isNativeBash(firstApproval);
+  const canDecideInline = firstApproval !== undefined && (native || isInlineDecidable(firstApproval));
+  const ready = firstApproval !== undefined && firstApproval.session_id === item.sessionId
+    && (!native || !detailQuery.isFetching && !detailQuery.isError) && canApproveRequest(firstApproval, 'rest');
+  const owner = useRef<object | undefined>(undefined);
+  const identity = firstApproval === undefined ? undefined : approvalIdentity(firstApproval);
+  useLayoutEffect(() => {
+    owner.current = {};
+    setSubmitting(false);
+    setRejectSheetOpen(false);
+    return () => { owner.current = undefined; };
+  }, [identity, item.spaceKey, item.sessionId, client]);
+
+  if (dismissed) return null;
   const firstQuestion = detailQuery.data?.kind === 'question' ? detailQuery.data.questions[0] : undefined;
   const approvalSummary = firstApproval !== undefined ? summarizeApproval(firstApproval) : undefined;
 
   const submitApproval = async (decision: ApprovalDecision, reason?: string) => {
-    if (submitting || firstApproval === undefined) return;
+    if (submitting || firstApproval === undefined || firstApproval.session_id !== item.sessionId) return;
+    if (decision === 'approved' && (!ready || !canApproveRequest(firstApproval, 'rest'))) return;
+    const submittedFor = owner.current;
     setSubmitting(true);
     try {
+      if (decision === 'approved' && native) {
+        const found = matchingPendingApproval(firstApproval, await client.listPendingApprovals(item.sessionId));
+        if (owner.current !== submittedFor) return;
+        if (found === undefined || !matchesReviewedApproval(firstApproval, found)) {
+          void detailQuery.refetch();
+          return;
+        }
+      }
       await client.resolveApproval(item.sessionId, firstApproval.approval_id, {
         decision,
         ...(reason !== undefined && reason.trim() !== '' ? { feedback: reason.trim() } : {}),
       });
+      if (owner.current !== submittedFor) return;
       setDismissed(true);
       setRejectSheetOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['sessions'] });
@@ -66,10 +90,10 @@ export function NeedsYouCard({ item, client, onOpenThread, onResolved }: NeedsYo
           space: item.spaceName,
         }),
       });
-    } catch (error) {
-      pushToast({ tone: 'error', text: error instanceof Error ? error.message : String(error) });
+    } catch {
+      if (owner.current === submittedFor) pushToast({ tone: 'error', text: t('ia.sendFailed') });
     } finally {
-      setSubmitting(false);
+      if (owner.current === submittedFor) setSubmitting(false);
     }
   };
 
@@ -91,19 +115,21 @@ export function NeedsYouCard({ item, client, onOpenThread, onResolved }: NeedsYo
           <RelativeTime at={item.at} className="shrink-0 tabular-nums" />
         </div>
 
-        {approvalSummary !== undefined ? (
+        {approvalSummary !== undefined && !native ? (
           <ApprovalHeadline summary={approvalSummary} />
         ) : (
           <h3 className="line-clamp-2 text-[15px] font-bold leading-[1.4] text-ink">{headline}</h3>
         )}
 
-        <div className="mt-3 flex items-center gap-2">
+        {firstApproval !== undefined ? <ApprovalRequestDetails key={identity} request={firstApproval} ready={ready}
+          loading={native && detailQuery.isFetching} retry={() => { void detailQuery.refetch(); }} /> : null}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
           {firstApproval !== undefined && canDecideInline ? (
             <>
               <button
                 type="button"
                 data-mobile-approve-btn={firstApproval.approval_id}
-                disabled={submitting}
+                disabled={submitting || !ready}
                 onClick={() => { void submitApproval('approved'); }}
                 className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-accent px-4 text-[13.5px] font-normal text-primary-foreground transition-colors hover:bg-accent-deep disabled:opacity-55"
               >

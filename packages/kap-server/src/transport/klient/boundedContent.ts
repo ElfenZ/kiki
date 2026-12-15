@@ -417,7 +417,9 @@ function projectValue(value: unknown, path: Path, cuts: Cut[], textBytes: number
       receiptProjection.retained = true;
       return [key, child];
     }
-    if (OPAQUE_FIELDS.has(key) && !(externalText && key === 'payload') && textBytes <= CONTENT_PREVIEW_BYTES && child !== null && typeof child === 'object') {
+    const approvalRequest = path.length === 0 && key === 'request'
+      && (value as Record<string, unknown>)['interactionKind'] === 'approval';
+    if (OPAQUE_FIELDS.has(key) && !approvalRequest && !(externalText && key === 'payload') && textBytes <= CONTENT_PREVIEW_BYTES && child !== null && typeof child === 'object') {
       const total = Array.isArray(child) ? child.length : Object.keys(child).length;
       if (total > 8) {
         cuts.push({ path: childPath, kind: Array.isArray(child) ? 'array' : 'object', offset: 0, total });

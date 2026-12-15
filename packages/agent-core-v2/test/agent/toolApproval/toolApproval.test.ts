@@ -12,6 +12,8 @@ import { createServices } from '#/_base/di/test';
 import type { TestInstantiationService } from '#/_base/di/test';
 import { UserCancellationError } from '#/_base/utils/abort';
 import type { ResolvedToolExecutionHookContext } from '#/agent/toolExecutor/toolHooks';
+import { IBashParserService } from '#/app/bashParser/bashParser';
+import { BashParserService } from '#/app/bashParser/bashParserService';
 import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
 import { IAgentContextMemoryService } from '#/agent/contextMemory/contextMemory';
 import { IConfigService } from '#/app/config/config';
@@ -119,6 +121,7 @@ describe('AgentToolApprovalService', () => {
     recorded = [];
     ix = createServices(disposables, {
       additionalServices: (reg) => {
+        reg.define(IBashParserService, BashParserService);
         reg.defineInstance(
           IAgentScopeContext,
           makeAgentScopeContext({ agentId: 'main', agentScope: 'main' }),
@@ -611,19 +614,18 @@ describe('AgentToolApprovalService', () => {
       );
     });
 
-    it('uses the execution description and display when provided', async () => {
+    it('preserves a long command, its execution context and the risk without a persistent rule', async () => {
       const request = useBroker(async () => ({ decision: 'approved' }));
       const svc = make();
-      const display: ToolInputDisplay = { kind: 'command', command: 'rm -rf build' };
+      const fragment = 'rm -rf "$OUT"';
+      const command = ['OUT=fixture-output', ...Array<string>(45).fill('printf "%s\n" "Synthetic approval fixture 🧪"'), fragment, 'ls "$OUT"'].join('\n');
+      const display: ToolInputDisplay = { kind: 'command', command };
+      const risk = { kind: 'dangerous_bash', category: 'rm -rf', fragment } as const;
 
       await svc.requestToolApproval(
-        makeContext(
-          'Bash',
-          { command: 'rm -rf build' },
-          { description: 'clean build output', display },
-        ),
-        ask(),
-        'fallback-ask',
+        makeContext('Bash', { command }, { description: 'clean build output', display }),
+        { kind: 'ask', risk },
+        'dangerous-bash',
       );
 
       expect(request).toHaveBeenCalledWith({
@@ -635,7 +637,24 @@ describe('AgentToolApprovalService', () => {
         toolName: 'Bash',
         action: 'clean build output',
         display,
-        approvalRule: 'Bash',
+        risk,
+        commandContext: { cwd: '/workspace', runtime: 'local', length: command.length },
+        sessionGrant: 'exact_command',
+        approvalRule: undefined,
+      });
+    });
+
+    it('shows dangerous Bash details on an explicit ask without changing the decision origin', async () => {
+      const broker = useBroker(async () => ({ decision: 'rejected' }));
+      const command = 'rm -rf "$OUT"';
+      const context = makeContext('Bash', { command }, { display: { kind: 'command', command } });
+      await make().requestToolApproval(context, ask(), 'user-configured-ask');
+      expect(broker.mock.calls[0]![0]).toMatchObject({
+        risk: { kind: 'dangerous_bash', category: 'rm -rf', fragment: command },
+        approvalRule: undefined,
+      });
+      expect(records.find((record) => record.event === 'permission_approval_result')?.properties).toMatchObject({
+        policy_name: 'user-configured-ask', result: 'rejected',
       });
     });
 

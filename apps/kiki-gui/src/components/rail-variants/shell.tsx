@@ -2,6 +2,7 @@
  * Shared rail state marks, focus ring, and in-place approval actions.
  */
 
+import { isNativeBash } from '../../lib/approvalSubmission';
 import { useCallback, useState } from 'react';
 
 import { useI18n } from '../../i18n';
@@ -53,7 +54,8 @@ export function useDecide(onResolve: ((approvalId: string, decision: 'approved' 
   const { t } = useI18n();
   const [sending, setSending] = useState<ReadonlySet<string>>(() => new Set());
   const decide = useCallback((item: PendingItem, decision: 'approved' | 'rejected') => {
-    if (onResolve === undefined || item.kind !== 'approval') return;
+    if (onResolve === undefined || item.kind !== 'approval' || item.resolution !== undefined) return;
+    if (decision === 'approved' && (isNativeBash(item.request) || item.requestContentPending === true)) return;
     const id = pendingId(item);
     setSending((current) => new Set(current).add(id));
     void onResolve(id, decision)

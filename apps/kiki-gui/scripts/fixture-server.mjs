@@ -6176,7 +6176,8 @@ class FixtureServer {
         return this.envelope(res, { resolved: false }, 40902, 'approval.already_resolved');
       }
       session.pendingApprovals = session.pendingApprovals.filter((a) => a.approval_id !== approval.approval_id);
-      session.record.pending_interaction = 'none';
+      session.record.pending_interaction = session.pendingApprovals.length > 0 ? 'approval'
+        : session.pendingQuestions.length > 0 ? 'question' : 'none';
       session.resolvedInteractions.set(
         approval.approval_id,
         body.decision === 'approved' ? 'approved' : body.decision === 'cancelled' ? 'cancelled' : 'rejected',

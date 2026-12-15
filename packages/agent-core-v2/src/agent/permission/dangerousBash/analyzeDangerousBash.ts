@@ -1,4 +1,4 @@
-import type { BashParseResult, BashSyntaxNode } from '#/app/bashParser/bashParser';
+import type { BashParseResult, BashSyntaxNode, IBashParserService } from '#/app/bashParser/bashParser';
 import { literalText } from './literalText';
 
 export const DANGEROUS_BASH_PARSE_OPTIONS = { timeoutMs: 500, maxNodes: 10_000 } as const;
@@ -92,7 +92,7 @@ const DD_SAFE_DEVICE_TARGETS: ReadonlySet<string> = new Set([
 ]);
 
 export type DangerousBashVerdict =
-  | { readonly kind: 'dangerous'; readonly command: string }
+  | { readonly kind: 'dangerous'; readonly command: string; readonly fragment?: string; readonly targets?: string[] }
   | { readonly kind: 'unanalyzable' };
 
 export function analyzeDangerousBash(
@@ -100,6 +100,12 @@ export function analyzeDangerousBash(
   parse: (source: string) => BashParseResult,
 ): DangerousBashVerdict | undefined {
   return analyzeSource(source, 0, parse);
+}
+
+export function describeDangerousBash(command: string, parser: IBashParserService) {
+  const verdict = analyzeDangerousBash(command, (source) => parser.parse(source, DANGEROUS_BASH_PARSE_OPTIONS));
+  if (verdict?.kind !== 'dangerous') return undefined;
+  return { kind: 'dangerous_bash' as const, category: verdict.command, fragment: verdict.fragment, targets: verdict.targets };
 }
 
 function analyzeSource(
@@ -144,7 +150,14 @@ function analyzeCommand(
       args.push(value);
     }
   }
-  return analyzeInvocation(normalizeCommandName(rawName), args, dropped, depth, parse);
+  const name = normalizeCommandName(rawName);
+  const verdict = analyzeInvocation(name, args, dropped, depth, parse);
+  if (verdict?.kind !== 'dangerous' || verdict.fragment !== undefined) return verdict;
+  return {
+    ...verdict,
+    fragment: command.text,
+    targets: name === 'rm' && !dropped ? literalRmTargets(args) : undefined,
+  };
 }
 
 function analyzeInvocation(
@@ -248,6 +261,22 @@ function analyzeInvocation(
     return dropped ? { kind: 'unanalyzable' } : undefined;
   }
   return undefined;
+}
+
+function literalRmTargets(args: readonly string[]): string[] | undefined {
+  const targets: string[] = [];
+  let operandsOnly = false;
+  for (const arg of args) {
+    if (!operandsOnly && arg === '--') {
+      operandsOnly = true;
+    } else if (!operandsOnly && arg.startsWith('-')) {
+      if (!/^-(?:[rRf]+|-recursive|-force)$/.test(arg)) return undefined;
+    } else {
+      if (!arg.startsWith('/') || arg.startsWith('//') || /[{}\\]/.test(arg)) return undefined;
+      targets.push(arg);
+    }
+  }
+  return targets.length > 0 ? targets : undefined;
 }
 
 function normalizeCommandName(raw: string): string {

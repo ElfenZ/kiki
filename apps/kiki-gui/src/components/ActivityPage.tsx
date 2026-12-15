@@ -147,10 +147,10 @@ function itemHref(item: InboxItem, target?: ActivityThreadTarget): string {
   return `${base}${agentSegment}${query}`;
 }
 
-function cachedInteractionTarget(queryClient: QueryClient, item: InboxItem): ActivityThreadTarget | undefined {
+function cachedInteractionTarget(queryClient: QueryClient, item: InboxItem, spaceKey?: string): ActivityThreadTarget | undefined {
   if (item.roomId !== undefined || (item.reason !== 'approval' && item.reason !== 'question')) return undefined;
   const cached = queryClient.getQueryData<ActivityInlineDetail>(
-    activityInlineQueryKey(item.sessionId, item.reason, item.lastSeq),
+    activityInlineQueryKey(item.sessionId, item.reason, item.lastSeq, spaceKey ?? MAIN_SPACE_ID),
   );
   if (cached?.kind === 'approval') {
     const first = cached.approvals[0];
@@ -275,7 +275,7 @@ function InboxRow({
           type="button"
           data-activity-open={item.sessionId}
           onFocus={onFocusRow}
-          onClick={() => { onOpen(itemHref(item, cachedInteractionTarget(queryClient, item)), spaceMeta?.spaceKey); }}
+          onClick={() => { onOpen(itemHref(item, cachedInteractionTarget(queryClient, item, spaceMeta?.spaceKey)), spaceMeta?.spaceKey); }}
           className="flex min-w-0 items-start gap-2 rounded-md px-1 py-0.5 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected-ink"
         >
           <ReasonMark item={item} />
@@ -545,7 +545,7 @@ function ActivityDetailPane({
                 <button
                   type="button"
                   data-activity-detail-open={item.sessionId}
-                  onClick={() => { onOpen(itemHref(item, cachedInteractionTarget(queryClient, item)), spaceMeta?.spaceKey); }}
+                  onClick={() => { onOpen(itemHref(item, cachedInteractionTarget(queryClient, item, spaceMeta?.spaceKey)), spaceMeta?.spaceKey); }}
                   className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-hairline px-3 text-[12.5px] font-normal text-ink transition-colors hover:border-hairline-strong hover:bg-ink/[0.03] focus-visible:outline-2 focus-visible:outline-selected-ink"
                 >
                   <span>{t('activity.reviewInThread')}</span>
@@ -1135,7 +1135,7 @@ export function ActivityPage({
 
       if (event.key === 'Enter') {
         event.preventDefault();
-        open(itemHref(currentItem, cachedInteractionTarget(queryClient, currentItem)));
+        open(itemHref(currentItem, cachedInteractionTarget(queryClient, currentItem, spaceKey)));
         return;
       }
       if (event.key === ' ' && (splitActive || canInlineFor(currentItem))) {

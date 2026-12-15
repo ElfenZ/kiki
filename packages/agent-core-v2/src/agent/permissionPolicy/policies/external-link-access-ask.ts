@@ -11,6 +11,6 @@ export class ExternalLinkAccessAskPermissionPolicyService implements PermissionP
   evaluate(context: ResolvedToolExecutionHookContext): PermissionPolicyResult | undefined {
     const access = fileAccesses(context).find((item) => item.implicitExternal === true);
     if (access === undefined || this.mode.mode === 'yolo') return undefined;
-    return { kind: 'ask' };
+    return { kind: 'ask', risk: { kind: 'external_link', targets: [access.path] } };
   }
 }

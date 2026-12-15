@@ -11,19 +11,22 @@
  * item while the tray is mounted (InteractionPlacementContext).
  */
 
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import type { PermissionMode, QuestionAnswer } from '@kiki/protocol';
+import type { ApprovalRequest, PermissionMode, QuestionAnswer } from '@kiki/protocol';
 import type { ApprovalBlock, QuestionBlock } from '@kiki/session-core/session';
 import { plainInline } from '@kiki/session-core/util';
 
 import { useI18n } from '../i18n';
 import { matchesShortcutAction } from '../lib/shortcuts';
-import { pushToast } from '../lib/toasts';
+import { approvalIdentity, canApproveRequest, recoverApprovalRequest } from '../lib/approvalSubmission';
+import { clickApprovalDecision, previewApprovalWorkspace } from '../lib/approvalShortcuts';
+import { useOptionalConnection } from '../state/connection';
 import { anyOverlayOpen } from '../lib/uiBusy';
 import { Icon } from './icons';
 import { ApprovalCard, ApprovalSubject, QuestionCard, type PlanReviewResponse } from './Interactions';
 import { LifeMark } from './LifeMark';
+import { useTranscriptTarget } from './transcriptDetail';
 
 type PendingItem = ApprovalBlock | QuestionBlock;
 
@@ -71,7 +74,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
    * the one place that already lists what they act on — and go through the
    * caller's confirmation.
    */
-  readonly onRequestBatchResolve?: (decision: 'approved' | 'rejected', ids: readonly string[]) => void;
+  readonly onRequestBatchResolve?: (decision: 'approved' | 'rejected', ids: readonly string[], recovered?: readonly ApprovalRequest[]) => void;
   /**
    * `card`: rendered as the composer card's own body while it takes the
    * input over — no outer sheet, a "1 / N ›" stepper instead of the collapsed
@@ -85,7 +88,26 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   readonly onChangePermissionMode?: (mode: PermissionMode) => void;
 }>(function NeedsYouTray({ items, agentNames, onResolveApproval, onAnswerQuestion, onDismissQuestion, onRequestBatchResolve, placement = 'dock', footer, permissionMode, onChangePermissionMode }, ref) {
   const { t, tp } = useI18n();
+  const connection = useOptionalConnection();
   const rootRef = useRef<HTMLElement>(null);
+  const target = useTranscriptTarget();
+  const proofScope = useMemo(() => ({}), [connection?.client, connection?.spaceKey, connection?.scopeId,
+    connection?.wsStatus, target?.agentId, target?.sessionId]);
+  const [proofs, setProofs] = useState<{ scope: object; requests: ReadonlyMap<string, ApprovalRequest> }>();
+  const recovered = proofs?.scope === proofScope ? proofs.requests : undefined;
+  useEffect(() => {
+    setProofs((current) => {
+      if (current === undefined || current.scope !== proofScope) return undefined;
+      const ids = new Set(items.flatMap((item) => item.kind === 'approval' ? [approvalIdentity(item.request)] : []));
+      const requests = new Map([...current.requests].filter(([id]) => ids.has(id)));
+      return requests.size === current.requests.size ? current : { scope: proofScope, requests };
+    });
+  }, [items, proofScope]);
+  const rememberRequest = useCallback((request: ApprovalRequest) => {
+    setProofs((current) => ({ scope: proofScope, requests: new Map([
+      ...(current?.scope === proofScope ? current.requests : []), [approvalIdentity(request), request],
+    ]) }));
+  }, [proofScope]);
   const [headSlot, setHeadSlot] = useState<HTMLElement | null>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLElement | null>(null);
   const [noteSlot, setNoteSlot] = useState<HTMLElement | null>(null);
@@ -148,11 +170,11 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   // they have not read. The same pause keeps a double-pressed `y` from also
   // approving the approval that slides in behind the first.
   const armedRef = useRef<{ readonly id: string; readonly armsAt: number } | null>(null);
-  const inFlightApprovalRef = useRef<string | null>(null);
+  const armingKey = JSON.stringify([connection?.spaceKey, connection?.scopeId, ordered[0]?.request.session_id, ordered[0]?.originAgentId, currentApprovalId]);
   useEffect(() => {
     if (currentApprovalId === undefined) return;
-    if (armedRef.current?.id !== currentApprovalId) {
-      armedRef.current = { id: currentApprovalId, armsAt: Date.now() + APPROVAL_ARMING_MS };
+    if (armedRef.current?.id !== armingKey) {
+      armedRef.current = { id: armingKey, armsAt: Date.now() + APPROVAL_ARMING_MS };
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat) return;
@@ -160,30 +182,30 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
         : matchesShortcutAction(event, 'reject') ? 'rejected'
           : null;
       if (decision === null) return;
-      const target = event.target as HTMLElement | null;
+      const target = event.target instanceof Element ? event.target : null;
       if (target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA'
-        || target.tagName === 'SELECT' || target.isContentEditable || target.closest('.xterm') !== null)) return;
+        || target.tagName === 'SELECT' || target instanceof HTMLElement && target.isContentEditable
+        || target.closest('.xterm') !== null)) return;
       if (anyOverlayOpen()) return;
       if (Date.now() < (armedRef.current?.armsAt ?? 0)) return;
-      if (inFlightApprovalRef.current === currentApprovalId) return;
+      const root = rootRef.current;
+      if (root === null || root.getClientRects().length === 0 || root.closest('[hidden], [inert]') !== null) return;
+      const activeWorkspace = root.closest('[data-agent-workspace-target]');
+      const eventWorkspace = target?.closest('[data-agent-workspace-target]') ?? null;
+      const preview = root.closest<HTMLElement>('[data-preview-workspace]');
+      const eventPreview = target?.closest<HTMLElement>('[data-preview-workspace]') ?? null;
+      if (eventPreview !== preview) return;
+      if (preview !== null) {
+        if (previewApprovalWorkspace(preview, target) !== activeWorkspace || activeWorkspace === null) return;
+      } else if (eventWorkspace !== null ? eventWorkspace !== activeWorkspace
+        : root.ownerDocument.querySelector('[data-preview-workspace][data-preview-fullscreen]:not([hidden])') !== null) return;
+      if (event.defaultPrevented) return;
       event.preventDefault();
-      inFlightApprovalRef.current = currentApprovalId;
-      void Promise.resolve(onResolveApproval(currentApprovalId, decision))
-        .catch((error: unknown) => {
-          pushToast({
-            tone: 'error',
-            text: t('sv.approvalShortcutFailed', { detail: error instanceof Error ? error.message : String(error) }),
-          });
-        })
-        .finally(() => {
-          if (inFlightApprovalRef.current === currentApprovalId) {
-            inFlightApprovalRef.current = null;
-          }
-        });
+      clickApprovalDecision(root, currentApprovalId, decision);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
-  }, [currentApprovalId, onResolveApproval, t]);
+  }, [armingKey, currentApprovalId]);
 
   const current = ordered[0];
   if (current === undefined) return null;
@@ -192,9 +214,14 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
     item.originAgentId !== undefined && item.originAgentId !== 'main' && item.originUnknown !== true
       ? (agentNames?.get(item.originAgentId) ?? item.originAgentId)
       : undefined;
-  const approvalIds = items
-    .filter((item): item is ApprovalBlock => item.kind === 'approval')
-    .map((item) => item.request.approval_id);
+  const approvalBlocks = items.filter((item): item is ApprovalBlock => item.kind === 'approval');
+  const approvalIds = approvalBlocks.map((item) => item.request.approval_id);
+  const batchRecovered = approvalBlocks.flatMap((item) => {
+    if (canApproveRequest(item.request, 'transcript', item.requestContentPending)) return [];
+    return recoverApprovalRequest(item.request, recovered?.get(approvalIdentity(item.request))) ?? [];
+  });
+  const incomplete = approvalBlocks.filter((item) =>
+    !canApproveRequest(item.request, 'transcript', item.requestContentPending)).length - batchRecovered.length;
   const approvals = approvalIds.length;
   const questions = items.length - approvals;
   const currentId = itemId(current);
@@ -206,6 +233,8 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
     <ApprovalCard
       key={currentId}
       block={current}
+      recoveredRequest={recovered?.get(approvalIdentity(current.request))}
+      onRecovered={rememberRequest}
       originAgentName={originName(current)}
       showShortcutHints
       stickyDecisions
@@ -231,13 +260,15 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
   );
   const batch = approvals >= 2 && onRequestBatchResolve !== undefined ? (
     <span data-approval-batch className="flex shrink-0 items-center gap-0.5">
-      <button type="button" data-approval-approve-all onClick={() => { onRequestBatchResolve('approved', approvalIds); }} className={headAction}>
+      <button type="button" data-approval-approve-all disabled={incomplete > 0}
+        onClick={() => { onRequestBatchResolve('approved', approvalIds, batchRecovered); }} className={`${headAction} disabled:opacity-50`}>
         {t('sv.approveAll')}
       </button>
       <button type="button" data-approval-reject-all onClick={() => { onRequestBatchResolve('rejected', approvalIds); }}
         className={`${headAction} hover:bg-danger/[0.08] hover:text-danger`}>
         {t('sv.rejectAll')}
       </button>
+      {incomplete > 0 ? <span role="status" className="text-[12px] text-ink-soft">{t('ia.batchIncomplete', { count: incomplete })}</span> : null}
     </span>
   ) : null;
 
@@ -336,27 +367,7 @@ export const NeedsYouTray = forwardRef<NeedsYouTrayHandle, {
             </span>
           </h2>
           {current.kind === 'question' ? <div ref={setHeadSlot} className="flex min-w-0 flex-1 items-center" /> : null}
-          {approvals >= 2 && onRequestBatchResolve !== undefined ? (
-            <span data-approval-batch className="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                data-approval-approve-all
-                onClick={() => { onRequestBatchResolve('approved', approvalIds); }}
-                className={headAction}
-              >
-                {t('sv.approveAll')}
-              </button>
-              <button
-                type="button"
-                data-approval-reject-all
-                onClick={() => { onRequestBatchResolve('rejected', approvalIds); }}
-                className={`${headAction} hover:bg-danger/[0.08] hover:text-danger`}
-              >
-                {t('sv.rejectAll')}
-              </button>
-              <span aria-hidden className="mx-1 hidden h-3.5 w-px bg-hairline sm:block" />
-            </span>
-          ) : null}
+          {batch}
           <button
             type="button"
             data-tray-show-in-timeline

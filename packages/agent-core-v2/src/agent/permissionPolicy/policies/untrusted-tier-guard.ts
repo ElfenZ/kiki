@@ -1,8 +1,5 @@
 import { ref, type LiveRef } from '#/_base/di/instantiation';
-import {
-  analyzeDangerousBash,
-  DANGEROUS_BASH_PARSE_OPTIONS,
-} from '#/agent/permission/dangerousBash/analyzeDangerousBash';
+import { describeDangerousBash } from '#/agent/permission/dangerousBash/analyzeDangerousBash';
 import type {
   PermissionPolicy,
   PermissionPolicyResult,
@@ -82,30 +79,29 @@ export class UntrustedTierGuardPermissionPolicyService implements PermissionPoli
 
     const accesses = fileAccesses(context);
     if (accesses.some((access) => isSensitiveFile(access.path))) {
-      return { kind: 'ask', reason: { untrusted_tier: 'sensitive_file' } };
+      return { kind: 'ask', reason: { untrusted_tier: 'sensitive_file' }, risk: { kind: 'sensitive_file', targets: accesses.filter((access) => isSensitiveFile(access.path)).map((access) => access.path) } };
     }
 
     if (context.toolCall.name === 'Bash') {
       const command = bashCommandText(context.args);
       if (command !== undefined) {
-        const verdict = analyzeDangerousBash(command, (source) =>
-          this.bashParser.parse(source, DANGEROUS_BASH_PARSE_OPTIONS),
-        );
-        if (verdict?.kind === 'dangerous') {
+        const risk = describeDangerousBash(command, this.bashParser);
+        if (risk !== undefined) {
           return {
             kind: 'ask',
-            reason: { untrusted_tier: 'dangerous_bash', dangerous_command: verdict.command },
+            reason: { untrusted_tier: 'dangerous_bash', dangerous_command: risk.category },
+            risk,
           };
         }
       }
     }
 
     if (gitTargets.length > 0) {
-      return { kind: 'ask', reason: { untrusted_tier: 'git_control_path' } };
+      return { kind: 'ask', reason: { untrusted_tier: 'git_control_path' }, risk: { kind: 'git_control_path', targets: gitTargets.map((access) => access.path) } };
     }
 
     if (accesses.some((access) => access.implicitExternal === true)) {
-      return { kind: 'ask', reason: { untrusted_tier: 'external_link' } };
+      return { kind: 'ask', reason: { untrusted_tier: 'external_link' }, risk: { kind: 'external_link', targets: accesses.filter((access) => access.implicitExternal === true).map((access) => access.path) } };
     }
 
     const unknownSshHost = this.unknownSshTarget(context);

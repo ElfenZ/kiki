@@ -7,6 +7,8 @@ import {
   ISessionInteractionService,
   getLiveSessionById,
 } from '@kiki/agent-core-v2';
+import type { ApprovalRequest } from '@kiki/protocol';
+import { boundedEntity, readContentSegment } from '../src/transport/klient/boundedContent';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { type RunningServer, startServer } from '../src/start';
@@ -21,19 +23,7 @@ interface Envelope<T> {
   details?: { path: string; message: string }[];
 }
 
-interface ApprovalWire {
-  approval_id: string;
-  session_id: string;
-  agent_id?: string;
-  turn_id?: number;
-  tool_call_id: string;
-  tool_name: string;
-  action: string;
-  tool_input_display: unknown;
-  approval_rule?: string;
-  created_at: string;
-  expires_at: string;
-}
+type ApprovalWire = ApprovalRequest;
 
 interface ListWire {
   items: ApprovalWire[];
@@ -157,6 +147,33 @@ describe('server-v2 /api/sessions/{sid}/approvals', () => {
     ]);
   });
 
+  it('preserves a long native command in pending REST and provides an exact transcript continuation', async () => {
+    const sid = await createSession();
+    const agentId = 'fixture-child';
+    const fragment = 'rm -rf "$OUT"';
+    const command = ['OUT=fixture-output', ...Array<string>(48).fill('printf "%s\n" "Review fixture 🧪"'), fragment, 'ls -la "$OUT"'].join('\n');
+    const risk = { kind: 'dangerous_bash', category: 'rm -rf', fragment } as const;
+    const commandContext = { length: command.length, cwd: '/fixture', runtime: 'local' };
+    const request = getLiveSessionById(server!.core.accessor, sid)!.accessor.get(ISessionApprovalService).enqueue({
+      sessionId: sid, agentId, turnId: 1, toolCallId: 'long-bash-fixture', toolName: 'Bash', action: 'Running a fixture',
+      display: { kind: 'command', command }, risk, commandContext, sessionGrant: 'exact_command',
+    });
+    const response = await getJson<ListWire>(`/api/sessions/${sid}/approvals?status=pending`);
+    expect(response.body.data.items).toEqual([expect.objectContaining({
+      approval_id: request.id, agent_id: agentId, tool_input_display: request.display, risk,
+      command_context: commandContext, session_grant: 'exact_command',
+    })]);
+    const interaction = { interactionId: request.id, interactionKind: 'approval', origin: { agentId }, state: 'pending', request };
+    const bounded = boundedEntity(interaction, { kind: 'interaction', id: request.id });
+    const ref = bounded.contentRefs?.find((item) => item.path.join('.') === 'request.display.command');
+    expect(ref).toMatchObject({ kind: 'text', total: command.length });
+    expect(bounded.request.toolName).toBe('Bash');
+    expect(bounded.request.commandContext).toEqual(commandContext);
+    const prefix = (bounded.request.display as { command: string }).command;
+    expect(prefix.length).toBe(ref?.offset);
+    expect(prefix + readContentSegment(interaction, ref!).value).toBe(command);
+  });
+
   it('resolves a pending approval', async () => {
     const sid = await createSession();
     const aid = enqueueApproval(sid, 'tc-2');
@@ -257,7 +274,7 @@ describe('server-v2 /api/sessions/{sid}/approvals', () => {
     expect(first).not.toBe(second);
 
     const { body } = await getJson<ListWire>(`/api/sessions/${sid}/approvals?status=pending`);
-    expect(body.data.items.map((i) => i.approval_id).sort()).toEqual([first, second].sort());
+    expect(body.data.items.map((i) => i.approval_id).toSorted()).toEqual([first, second].toSorted());
     expect(body.data.items.every((i) => i.tool_call_id === 'Bash_0')).toBe(true);
 
     for (const aid of [first, second]) {
