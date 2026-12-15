@@ -332,9 +332,17 @@ describe('ApprovalCard plan_enter', () => {
   it('offers no "always allow" for a plan-mode switch', async () => {
     const container = await renderCard({ ...PLAN_ENTER_BLOCK, request: { ...PLAN_ENTER_BLOCK.request, approval_rule: 'EnterPlanMode' } },
       () => Promise.resolve());
-    expect(container.querySelector('[data-approval-always-allow]')).toBeNull();
+    expect((await openApprovalMenu(container, 'allow')).querySelector('[data-approval-always-allow]')).toBeNull();
   });
 });
+
+async function openApprovalMenu(container: HTMLElement, trigger: 'allow' | 'reject') {
+  await act(async () => { click(container.querySelector(`[data-approval-${trigger}-menu]`)!); });
+  const menuId = container.querySelector(`[data-approval-${trigger}-menu]`)!.getAttribute('aria-controls');
+  const menu = menuId === null ? null : document.querySelector(`[role="menu"][id="${menuId}"]`);
+  expect(menu?.getAttribute('role')).toBe('menu');
+  return menu!;
+}
 
 describe('ApprovalCard always allow', () => {
   const COMMAND_BLOCK: ApprovalBlock = {
@@ -363,8 +371,8 @@ describe('ApprovalCard always allow', () => {
       calls.push(args);
       return Promise.resolve();
     });
-    const button = container.querySelector<HTMLButtonElement>('[data-approval-always-allow]')!;
-    expect(button.textContent).toBe('Always allow');
+    const button = (await openApprovalMenu(container, 'allow')).querySelector<HTMLButtonElement>('[data-approval-always-allow]')!;
+    expect(button.textContent).toBe('Always allow Bash(git status)');
     await act(async () => { click(button); });
     expect(configApi.patchConfig).toHaveBeenCalledWith({ permission: { rules: [
       existing, { decision: 'allow', scope: 'user', pattern: 'Bash(git status)' },
@@ -382,17 +390,18 @@ describe('ApprovalCard always allow', () => {
     const onResolve = vi.fn(() => Promise.resolve());
     const container = await renderCard({ ...COMMAND_BLOCK, id: 'approval-cmd-2',
       request: { ...COMMAND_BLOCK.request, approval_id: 'approval-cmd-2' } }, onResolve);
-    await act(async () => { click(container.querySelector('[data-approval-always-allow]')!); });
+    const menu = await openApprovalMenu(container, 'allow');
+    await act(async () => { click(menu.querySelector('[data-approval-always-allow]')!); });
     expect(onResolve).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('The rule didn’t save');
-    expect(container.querySelector('[data-approval-always-allow]')?.hasAttribute('disabled')).toBe(false);
+    expect((await openApprovalMenu(container, 'allow')).querySelector('[data-approval-always-allow]')?.hasAttribute('disabled')).toBe(false);
   });
 
   it('hides the action when the request carries no rule', async () => {
     const { approval_rule: _rule, ...request } = COMMAND_BLOCK.request;
     void _rule;
     const container = await renderCard({ ...COMMAND_BLOCK, request }, () => Promise.resolve());
-    expect(container.querySelector('[data-approval-always-allow]')).toBeNull();
+    expect((await openApprovalMenu(container, 'allow')).querySelector('[data-approval-always-allow]')).toBeNull();
   });
 });
 
@@ -512,7 +521,8 @@ describe('ApprovalCard reject with a note', () => {
       return Promise.resolve();
     });
     expect(container.querySelector('[data-approval-note]')).toBeNull();
-    await act(async () => { click(container.querySelector('[data-approval-reject-note]')!); });
+    const menu = await openApprovalMenu(container, 'reject');
+    await act(async () => { click(menu.querySelector('[data-approval-reject-note]')!); });
     await act(async () => { typeInto(container.querySelector<HTMLInputElement>('[data-approval-note]')!, '  use pnpm instead  '); });
     await act(async () => { click(container.querySelector('[data-approval-reject-send]')!); });
     expect(calls).toEqual([['rejected', undefined, undefined, { feedback: 'use pnpm instead' }]]);
@@ -524,7 +534,8 @@ describe('ApprovalCard reject with a note', () => {
       calls.push(args);
       return Promise.resolve();
     });
-    await act(async () => { click(container.querySelector('[data-approval-reject-note]')!); });
+    const menu = await openApprovalMenu(container, 'reject');
+    await act(async () => { click(menu.querySelector('[data-approval-reject-note]')!); });
     await act(async () => { typeInto(container.querySelector<HTMLInputElement>('[data-approval-note]')!, '   '); });
     await act(async () => { click(container.querySelector('[data-approval-reject-send]')!); });
     expect(calls).toEqual([['rejected', undefined, undefined]]);

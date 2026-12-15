@@ -17,7 +17,7 @@
  *     back to labeled raw JSON instead of a misleading pseudo-title.
  */
 
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useNavigate } from 'react-router-dom';
 import { QueryClientContext } from '@tanstack/react-query';
@@ -30,6 +30,7 @@ import { plainInline } from '@kiki/session-core/util';
 import { useI18n } from '../i18n';
 import { PERMISSION_RULES_ROUTE, saveAllowRule } from '../lib/permissionRules';
 import { pushToast } from '../lib/toasts';
+import { registerOverlay } from '../lib/uiBusy';
 import { useOptionalConnection } from '../state/connection';
 import {
   APPROVAL_DETAIL_WELL,
@@ -224,6 +225,12 @@ function TrayDecisionFooter({ pinned, children }: { readonly pinned: boolean; re
   );
 }
 
+function ApprovalMenuPopover({ popupId, ...props }: ComponentProps<typeof AnchoredFloatingPopover> & { popupId: string }) {
+  // The menu is portaled outside the card; suspend global shortcuts until it unmounts.
+  useEffect(() => registerOverlay(`popover:${popupId}`), [popupId]);
+  return <AnchoredFloatingPopover {...props} popupId={popupId} />;
+}
+
 export function ApprovalCard({
   block,
   onResolve,
@@ -257,7 +264,6 @@ export function ApprovalCard({
   const connection = useOptionalConnection();
   const queryClient = useContext(QueryClientContext);
   const navigate = useNavigate();
-  const [forSession, setForSession] = useState(false);
   // "Always allow": the rule the server saved for this card, or a failed write.
   const [savedRule, setSavedRule] = useState<string | null>(null);
   const [ruleFailed, setRuleFailed] = useState(false);
@@ -390,11 +396,10 @@ export function ApprovalCard({
   };
 
   const actionsInSlot = external === undefined && actionsSlot !== undefined;
-  const submit = (decision: ApprovalDecision, selectedOptionId?: string, feedback?: string, scopeOverride?: 'session') => {
+  const submit = (decision: ApprovalDecision, selectedOptionId?: string, feedback?: string, scope?: 'session') => {
     // In-flight guard: drop double-clicks and clicks during submission.
     if (respondingRef.current || answered !== null) return;
     if (explainAuto) acknowledgeAuto();
-    const scope = scopeOverride ?? (forSession && !(actionsInSlot && decision === 'approved') ? 'session' : undefined);
     const intent = intentFor(decision, scope);
     const epoch = epochRef.current;
     respondingRef.current = true;
@@ -490,13 +495,11 @@ export function ApprovalCard({
       data-approval-approve
       disabled={submitting !== null}
       onClick={() => { submit('approved'); }}
-      className={actionsInSlot
-        ? `${PRIMARY_BUTTON_BASE} rounded-l-full focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none`
-        : PRIMARY_BUTTON}
+      className={`${PRIMARY_BUTTON_BASE} rounded-l-full focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none`}
     >
-      {actionsInSlot && submitting === 'allow-rule' && savedRule === null
+      {submitting === 'allow-rule' && savedRule === null
         ? t('ia.alwaysAllow.saving')
-        : submitting === 'allow-once' || submitting === 'allow-always' || (actionsInSlot && submitting === 'allow-rule')
+        : submitting === 'allow-once' || submitting === 'allow-always' || submitting === 'allow-rule'
           ? t('ia.approving')
           : t('ia.approve')}{' '}
       {showShortcutHints ? (
@@ -504,44 +507,18 @@ export function ApprovalCard({
       ) : null}
     </button>
   );
-  const alwaysAllow = approvalRule !== undefined ? (
-    <button
-      type="button"
-      data-approval-always-allow
-      disabled={submitting !== null}
-      onClick={allowAlways}
-      title={t('ia.alwaysAllow.title', { rule: approvalRule })}
-      className={`${SECONDARY_BUTTON} max-sm:order-1 ${noteOpen ? 'max-sm:hidden' : ''}`}
-    >
-      {submitting === 'allow-rule'
-        ? savedRule === null ? t('ia.alwaysAllow.saving') : t('ia.approving')
-        : t('ia.alwaysAllow')}
-    </button>
-  ) : null;
   const rejectButton = (
     <button
       type="button"
       disabled={submitting !== null}
       onClick={() => { submit('rejected'); }}
-      className={actionsInSlot ? REJECT_SPLIT_MAIN : SECONDARY_BUTTON}
+      className={REJECT_SPLIT_MAIN}
     >
       {submitting === 'reject-once' && !noteOpen ? t('ia.rejecting') : t('ia.reject')}{' '}
       {showShortcutHints ? (
         <kbd className="ml-1 rounded-[4px] bg-ink/[0.07] px-1 font-mono text-[11px] text-ink-soft pointer-coarse:hidden">n</kbd>
       ) : null}
     </button>
-  );
-  const remember = (
-    <label className={`ml-1 flex min-h-8 pointer-coarse:min-h-10 cursor-pointer items-center gap-1.5 text-[12px] text-ink-soft max-sm:order-2 max-sm:ml-0 max-sm:basis-full ${noteOpen ? 'max-sm:hidden' : ''}`}>
-      <input
-        type="checkbox"
-        checked={forSession}
-        disabled={submitting !== null}
-        onChange={(event) => { setForSession(event.target.checked); }}
-        className="h-3.5 w-3.5 pointer-coarse:h-4 pointer-coarse:w-4 accent-[var(--color-selected-ink)]"
-      />
-      {t('ia.remember', { tool: block.request.tool_name })}
-    </label>
   );
   const rejectSplit = (
     <div data-approval-split="reject" className="inline-flex shrink-0">
@@ -566,7 +543,7 @@ export function ApprovalCard({
         <Icon name="chevron" size={12} className={`transition-transform ${rejectMenuOpen ? '-rotate-90' : 'rotate-90'}`} />
       </button>
       {rejectMenuOpen && submitting === null ? (
-        <AnchoredFloatingPopover
+        <ApprovalMenuPopover
           anchorRef={rejectMoreRef}
           side="top"
           popupId={rejectMenuId}
@@ -593,7 +570,7 @@ export function ApprovalCard({
           >
             {t('ia.rejectWithNote')}
           </button>
-        </AnchoredFloatingPopover>
+        </ApprovalMenuPopover>
       ) : null}
     </div>
   );
@@ -621,7 +598,7 @@ export function ApprovalCard({
         <Icon name="chevron" size={12} className={`transition-transform ${allowMenuOpen ? '-rotate-90' : 'rotate-90'}`} />
       </button>
       {allowMenuOpen && submitting === null ? (
-        <AnchoredFloatingPopover
+        <ApprovalMenuPopover
           anchorRef={allowMenuRef}
           side="top"
           align="end"
@@ -665,41 +642,18 @@ export function ApprovalCard({
               {t('ia.alwaysAllow.rule', { rule: approvalRule })}
             </button>
           ) : null}
-        </AnchoredFloatingPopover>
+        </ApprovalMenuPopover>
       ) : null}
     </div>
   );
   const decisionRow = (
     <div
-      data-approval-decisions={actionsInSlot || undefined}
-      className={actionsInSlot
-        ? 'flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5'
-        : `${stickyDecisions ? '' : 'mt-2 '}flex flex-wrap items-center gap-x-2 ${noteOpen ? 'gap-y-1.5' : 'gap-y-2'}`}
+      data-approval-decisions
+      className={`${!actionsInSlot && !stickyDecisions ? 'mt-2 ' : ''}flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1.5`}
       aria-busy={submitting !== null}
     >
-      {actionsInSlot ? (
-        <>
-          {rejectSplit}
-          {approveSplit}
-        </>
-      ) : (
-        <>
-          {approveButton}
-          {alwaysAllow}
-          {rejectButton}
-          <button
-            type="button"
-            data-approval-reject-note
-            aria-expanded={noteOpen}
-            disabled={submitting !== null}
-            onClick={() => { setNoteOpen((open) => !open); }}
-            className={SECONDARY_BUTTON}
-          >
-            {t('ia.rejectWithNote')}
-          </button>
-          {remember}
-        </>
-      )}
+      {rejectSplit}
+      {approveSplit}
     </div>
   );
   const noteRow = noteOpen ? (
@@ -717,7 +671,7 @@ export function ApprovalCard({
         placeholder={t('ia.rejectNote.placeholder')}
         onChange={(event) => { setNote(event.target.value); }}
         onKeyDown={(event) => {
-          if (actionsInSlot && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             event.stopPropagation();
             setNoteOpen(false);

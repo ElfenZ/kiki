@@ -6322,6 +6322,38 @@ describe('virtualized transcript scrolling', () => {
     expect(row.querySelector('button[aria-pressed="true"]')).toBe(option);
   });
 
+  it('uses both split menus for a pending approval in a child transcript', async () => {
+    const onResolveApproval = vi.fn(async () => {});
+    const { root, container } = makeRoot();
+    const agentId = 'agent-worker';
+    const approval = { ...virtualApprovalBlock(), originAgentId: agentId };
+    await renderSettled(root, transcriptEl(transcriptState([approval]), { agentId, onResolveApproval }));
+    const card = container.querySelector('[data-approval-id="approval-a1"]')!;
+    const decisions = card.querySelector('[data-approval-decisions]')!;
+    expect(card.querySelector('input[type="checkbox"]')).toBeNull();
+    expect([...decisions.querySelectorAll('[data-approval-split]')].map((split) => split.getAttribute('data-approval-split')))
+      .toEqual(['reject', 'approve']);
+    const rejectMore = decisions.querySelector<HTMLButtonElement>('[data-approval-reject-menu]')!;
+    await act(async () => { click(rejectMore); });
+    const rejectMenu = document.querySelector(`[role="menu"][id="${rejectMore.getAttribute('aria-controls')}"]`)!;
+    await act(async () => { click(rejectMenu.querySelector('[data-approval-reject-note]')!); });
+    const note = card.querySelector('[data-approval-note]')!;
+    expect(document.activeElement).toBe(note);
+    await act(async () => { note.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(card.querySelector('[data-approval-note]')).toBeNull();
+    expect(document.activeElement).toBe(rejectMore);
+    const allowMore = decisions.querySelector<HTMLButtonElement>('[data-approval-allow-menu]')!;
+    await act(async () => { click(allowMore); });
+    const allowMenu = document.querySelector(`[role="menu"][id="${allowMore.getAttribute('aria-controls')}"]`)!;
+    expect(allowMenu.querySelector('[data-approval-allow-session]')).not.toBeNull();
+    await act(async () => {
+      allowMenu.querySelector('[data-approval-allow-session]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onResolveApproval).not.toHaveBeenCalled();
+    await act(async () => { click(decisions.querySelector('[data-approval-approve]')!); });
+    expect(onResolveApproval).toHaveBeenCalledExactlyOnceWith('approval-a1', 'approved', undefined, undefined);
+  });
+
   it('keeps submitting approvals and questions mounted without reopening submission', async () => {
     const approvalPending = pendingVoid();
     const questionPending = pendingVoid();
@@ -6340,19 +6372,20 @@ describe('virtualized transcript scrolling', () => {
     const scroll = container.querySelector<HTMLElement>('[data-transcript-scroll]')!;
     const approvalRow = container.querySelector<HTMLElement>('[data-block-id="approval-a1"]')!;
     const questionRow = container.querySelector<HTMLElement>('[data-block-id="question-q1"]')!;
-    const approvalSubmit = [...approvalRow.querySelectorAll<HTMLButtonElement>('button')]
-      .find((button) => button.textContent?.includes('Approve') === true)!;
-    const remember = approvalRow.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const approvalSubmit = approvalRow.querySelector<HTMLButtonElement>('[data-approval-approve]')!;
+    const allowMenu = approvalRow.querySelector<HTMLButtonElement>('[data-approval-allow-menu]')!;
     const questionOption = questionRow.querySelector<HTMLButtonElement>('button[aria-pressed]')!;
     await act(async () => {
-      remember.click();
+      click(allowMenu);
       click(questionOption);
     });
+    const sessionAllow = document.querySelector(`[role="menu"][id="${allowMenu.getAttribute('aria-controls')}"]`)!
+      .querySelector<HTMLButtonElement>('[data-approval-allow-session]')!;
     const questionSubmit = [...questionRow.querySelectorAll<HTMLButtonElement>('button')]
       .find((button) => button.textContent?.includes('Submit') === true)!;
 
     await act(async () => {
-      click(approvalSubmit);
+      click(sessionAllow);
       click(questionSubmit);
     });
     expect(onResolveApproval).toHaveBeenCalledTimes(1);
@@ -6365,7 +6398,7 @@ describe('virtualized transcript scrolling', () => {
     await settleVirtualizer();
     expect(container.querySelector('[data-block-id="approval-a1"]')).toBe(approvalRow);
     expect(container.querySelector('[data-block-id="question-q1"]')).toBe(questionRow);
-    expect(remember.checked).toBe(true);
+    expect(allowMenu.disabled).toBe(true);
     await setTranscriptScroll(scroll, scroll.scrollHeight - scroll.clientHeight);
     await settleVirtualizer();
     approvalSubmit.click();
