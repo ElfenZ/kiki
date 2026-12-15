@@ -14,7 +14,7 @@
  */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Menu } from '@base-ui/react/menu';
+import { Tabs } from '@base-ui/react/tabs';
 import { formatTokens } from '@kiki/session-core/util';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
@@ -67,9 +67,9 @@ import { DisclosureChevron, Icon } from './icons';
 import { useConnection } from '../state/connection';
 import { ChipSelect } from './ChipSelect';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ProviderDialogActions, ProviderTabs, useProviderDialog, useProviderWriteLock, type ProviderTab } from './ProviderDialog';
+import { ProviderActionTooltip, ProviderDialogActions, PROVIDER_QUIET_BUTTON, ProviderTabs, useProviderDialog, useProviderWriteLock, type ProviderTab } from './ProviderDialog';
 import { FeedbackLine, Hint, Toggle, type Feedback } from './controls';
-import { useDirtyReporter } from './dirtyGuard';
+import { useDirtyGuard, useDirtyReporter } from './dirtyGuard';
 import { RequestIdentityLayerEditor } from './RequestIdentityLayerEditor';
 import { useCustomIdentityChoices } from './settings/identityCatalog';
 import { ConnectionMethodPicker } from './ConnectionMethodPicker';
@@ -88,7 +88,7 @@ import {
 import { SearchableSelect } from './SearchableSelect';
 import { ProviderModelPanes, type SelectedProviderModel } from './ProviderModelPanes';
 import { formatThinkingEffortWord } from '../lib/thinkingEffort';
-import { POPOVER_SURFACE_CLASS } from './popoverSurfaceClass';
+import { ModelBillingField } from './settings/ModelBillingField';
 import { ModelSpecComparison } from './ModelSpecComparison';
 import { providerCapabilityLabel, providerModelMessages } from './providerModelMessages';
 import { applyModelSpec, emptyModelSpecField, matchModelSpec, resetAutomaticModelSpec, SPEC_FIELDS, type FieldOrigins, type SpecField } from './providerModelSpecs';
@@ -589,8 +589,11 @@ function CapacityInput({ label, value, onChange, focusTarget, className }: {
   const count = value === 0 ? undefined : value;
   return (
     <label className={`min-w-0 space-y-1 ${className ?? ''}`}>
-      <span className={FORM_LABEL}>{label}</span>
-      <input className={`${INPUT} min-w-0 tabular-nums`} inputMode="numeric" value={count === undefined ? ''
+      <span className="flex flex-wrap items-baseline justify-between gap-x-1.5">
+        <span className={FORM_LABEL}>{label}</span>
+        {count !== undefined && count >= 1_000 ? <span aria-hidden className="ml-auto whitespace-nowrap text-xs tabular-nums text-ink-soft">≈ {formatTokens(count).toUpperCase()}</span> : null}
+      </span>
+      <input aria-label={label} className={`${INPUT} h-9 min-w-0 tabular-nums`} inputMode="numeric" value={count === undefined ? ''
         : editing ? String(count) : count.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')}
         data-provider-focus={focusTarget} onFocus={() => setEditing(true)} onBlur={() => setEditing(false)}
         onChange={(event) => {
@@ -598,14 +601,17 @@ function CapacityInput({ label, value, onChange, focusTarget, className }: {
           if (text === '') onChange(undefined);
           else if (/^\d+$/.test(text) && Number.isSafeInteger(Number(text))) onChange(Number(text) || undefined);
         }} />
-      {count !== undefined && count >= 1_000 ? <span aria-hidden className="block text-xs tabular-nums text-ink-soft">≈ {formatTokens(count).toUpperCase()}</span> : null}
     </label>
   );
 }
 
+type ModelIdIssue = 'duplicate' | 'reservedId';
+
+const MODEL_DETAIL_TAB = 'min-h-8 rounded px-3 text-xs text-ink-soft hover:text-ink aria-selected:bg-selected aria-selected:text-selected-ink aria-selected:font-medium focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:min-h-11';
+
 function ModelDraftDetail({
-  model, index, isDefault, selectedChoice, protocol, specs, origins, usedIds,
-  onProtocolChange, onChange, onChangeId, onApply, onRemove, onSetDefault, modelToggle, onAdvanced,
+  model, index, isDefault, selectedChoice, protocol, specs, origins, modelIdIssue,
+  onProtocolChange, onChange, onChangeId, onApply, onClose, onSetDefault, modelToggle, savedSettings, focusDetails,
 }: {
   model: ProviderModelDraft;
   index: number;
@@ -614,115 +620,127 @@ function ModelDraftDetail({
   protocol: ModelProtocolChoice;
   specs: readonly ModelSpec[];
   origins: FieldOrigins;
-  usedIds: ReadonlySet<string>;
+  modelIdIssue: (id: string) => ModelIdIssue | undefined;
   onProtocolChange: (next: ModelProtocolChoice) => void;
   onChange: (patch: Partial<ProviderModelDraft>) => void;
   onChangeId: (id: string, saved?: 'keep' | 'replace') => void;
   onApply: (spec: ModelSpec, fields?: ReadonlySet<SpecField>) => void;
-  onRemove: () => void;
+  onClose: () => void;
   onSetDefault: () => void;
   modelToggle?: React.ReactNode;
-  onAdvanced?: () => void;
+  savedSettings?: React.ReactNode;
+  focusDetails?: ProviderFocus;
 }) {
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
   const customProfiles = useCustomIdentityChoices();
   const fieldId = useId();
-  const detailRef = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useState('basic');
+  const [visitedAdvanced, setVisitedAdvanced] = useState(false);
+  useLayoutEffect(() => {
+    if (focusDetails === undefined || focusDetails.field === 'modelHeading') return;
+    const advanced = ['images', 'conversion', 'identity'].includes(focusDetails.field);
+    if (advanced) setVisitedAdvanced(true);
+    setTab(advanced ? 'advanced' : 'basic');
+  }, [focusDetails]);
   const [editedId, setEditedId] = useState(model.remoteId);
   useEffect(() => { setEditedId(model.remoteId); }, [model.remoteId]);
   const n = index + 1;
   const rowLabel = model.id || model.remoteId;
-  const conflict = editedId.trim() !== model.remoteId && usedIds.has(editedId.trim());
-  const canChangeId = editedId.trim() !== '' && editedId.trim() !== model.remoteId && !conflict;
+  const nextId = editedId.trim();
+  const changedId = nextId !== '' && nextId !== model.remoteId;
+  const idIssue = changedId ? modelIdIssue(nextId) : undefined;
+  const canChangeId = changedId && idIssue === undefined;
   // A stored override must not be presented as the provider's default format.
   const resolved = selectedChoice?.protocol === undefined ? selectedChoice?.effectiveProtocol : undefined;
   const needsSavedChoice = model.id !== '' && (SPEC_FIELDS.some((field) =>
     origins[field] === undefined && !emptyModelSpecField(model, field, origins))
     || (origins.defaultEffort === undefined && model.defaultEffort !== undefined));
   const showSavedChoice = canChangeId && needsSavedChoice;
-  const commitId = () => { if (canChangeId && !needsSavedChoice) onChangeId(editedId.trim()); };
+  const commitId = () => { if (canChangeId && !needsSavedChoice) onChangeId(nextId); };
 
   return (
-    <div ref={detailRef} className="@container/model-detail space-y-3" data-provider-model-detail>
+    <div className="@container/model-detail space-y-1.5 text-xs" data-provider-model-detail>
       <header className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 basis-40">
-          <h3 tabIndex={-1} data-provider-model-heading data-provider-focus="modelHeading" className="break-words text-sm font-semibold">{model.displayName || model.remoteId}</h3>
+          <h3 tabIndex={-1} data-provider-model-heading data-provider-focus="modelHeading" className="break-words text-[13px] font-semibold">{model.displayName || model.remoteId}</h3>
           <p className="break-all font-mono text-xs text-ink-soft">{model.id || model.remoteId}</p>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <button type="button" data-provider-default-model aria-pressed={isDefault} aria-label={copy.setDefault}
-            className={`${SECONDARY_BUTTON} inline-flex items-center gap-1.5`} disabled={!model.remoteId} onClick={onSetDefault}>
+            className={PROVIDER_QUIET_BUTTON} disabled={!model.remoteId} onClick={onSetDefault}>
             <Icon name={isDefault ? 'starFilled' : 'star'} size={14} className={isDefault ? 'text-accent-ink' : undefined} />
             {isDefault ? copy.defaultModel : copy.setDefault}
           </button>
           {modelToggle}
-          <Menu.Root modal={false}>
-            <Menu.Trigger className={SECONDARY_BUTTON} aria-label={t('transcript.moreActions')}><Icon name="more" size={16} /></Menu.Trigger>
-            <Menu.Portal container={detailRef}>
-              <Menu.Positioner align="end" sideOffset={4} className="z-20">
-                <Menu.Popup className={`${POPOVER_SURFACE_CLASS} min-w-36 p-1`}>
-                  {onAdvanced === undefined ? null : <Menu.Item className="cursor-pointer rounded px-3 py-2 text-xs data-[highlighted]:bg-selected"
-                    onClick={onAdvanced}>{t('st.connections.advancedModels')}</Menu.Item>}
-                  <Menu.Item className="cursor-pointer rounded px-3 py-2 text-xs text-danger data-[highlighted]:bg-selected" onClick={onRemove}>{copy.remove}</Menu.Item>
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
+          <ProviderActionTooltip label={copy.closeDetail}>
+            <button type="button" data-provider-model-collapse aria-label={copy.closeDetail} className={`${PROVIDER_QUIET_BUTTON} min-w-8 pointer-coarse:min-w-11`} onClick={onClose}>
+              <Icon name="chevronDown" size={14} className="rotate-180" />
+            </button>
+          </ProviderActionTooltip>
         </div>
       </header>
       <ModelSpecComparison key={model.remoteId} copy={copy} locale={locale} model={model} origins={origins} specs={specs} onApply={onApply} />
-      <fieldset className="min-w-0 space-y-2">
-        <legend className="text-[13px] font-medium">{copy.basic}</legend>
-        <div className="space-y-1">
-          <label htmlFor={`${fieldId}-remote`} className={FORM_LABEL}>{copy.manual}</label>
-          <div className="flex items-start gap-2">
-            <input id={`${fieldId}-remote`} data-provider-focus="modelId" className={`${INPUT} min-w-0`} value={editedId} spellCheck={false} autoComplete="off"
-              aria-invalid={conflict || undefined} aria-describedby={conflict ? `${fieldId}-duplicate` : showSavedChoice ? `${fieldId}-retarget` : undefined}
-              onChange={(event) => setEditedId(event.target.value)}
-              onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); commitId(); } }} />
-            {editedId !== model.remoteId && !showSavedChoice ? <button type="button" className={`${SECONDARY_BUTTON} shrink-0`} disabled={!canChangeId} onClick={commitId}>{copy.saveId}</button> : null}
-          </div>
-          {conflict ? <p className="text-xs text-danger" id={`${fieldId}-duplicate`}>{copy.duplicate}</p> : null}
-          {showSavedChoice ? (
-            <div className="space-y-1.5 rounded-md border border-hairline p-2">
-              <p className="text-xs text-ink-soft" id={`${fieldId}-retarget`}>{copy.changeIdWarning}</p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'keep')}>{copy.keepSaved}</button>
-                <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(editedId.trim(), 'replace')}>{copy.replaceSaved}</button>
+      <Tabs.Root value={tab} onValueChange={(value) => {
+        setTab(String(value));
+        if (value === 'advanced') setVisitedAdvanced(true);
+      }}>
+        <Tabs.List aria-label={copy.detail} className="inline-flex max-w-full gap-0.5 rounded-md bg-ink/[0.04] p-0.5">
+          <Tabs.Tab value="basic" data-provider-model-tab="basic" className={MODEL_DETAIL_TAB}>{copy.basic}</Tabs.Tab>
+          <Tabs.Tab value="advanced" data-provider-model-tab="advanced" className={MODEL_DETAIL_TAB}>{copy.advanced}</Tabs.Tab>
+        </Tabs.List>
+        <Tabs.Panel value="basic" keepMounted className="space-y-3 pt-2">
+          <fieldset className="grid min-w-0 items-start gap-2 @min-[38rem]/model-detail:grid-cols-2">
+            <div className="space-y-1">
+              <label htmlFor={`${fieldId}-remote`} className={FORM_LABEL}>{copy.manual}</label>
+              <div className="flex items-start gap-2">
+                <input id={`${fieldId}-remote`} data-provider-focus="modelId" className={`${INPUT} h-9 min-w-0`} value={editedId} spellCheck={false} autoComplete="off"
+                  aria-invalid={idIssue !== undefined || undefined} aria-describedby={idIssue !== undefined ? `${fieldId}-id-issue` : showSavedChoice ? `${fieldId}-retarget` : undefined}
+                  onChange={(event) => setEditedId(event.target.value)}
+                  onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); commitId(); } }} />
+                {editedId !== model.remoteId && !showSavedChoice ? <button type="button" className={`${SECONDARY_BUTTON} shrink-0`} disabled={!canChangeId} onClick={commitId}>{copy.saveId}</button> : null}
               </div>
+              {idIssue !== undefined ? <p className="text-xs text-danger" id={`${fieldId}-id-issue`}>{copy[idIssue]}</p> : null}
+              {showSavedChoice ? (
+                <div className="space-y-1.5 rounded-md border border-hairline p-2">
+                  <p className="text-xs text-ink-soft" id={`${fieldId}-retarget`}>{copy.changeIdWarning}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(nextId, 'keep')}>{copy.keepSaved}</button>
+                    <button type="button" className={SECONDARY_BUTTON} onClick={() => onChangeId(nextId, 'replace')}>{copy.replaceSaved}</button>
+                  </div>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-        <label className="block space-y-1">
-          <span className={FORM_LABEL}>{copy.displayName}</span>
-          <input className={INPUT} value={model.displayName} onChange={(event) => onChange({ displayName: event.target.value })} />
-        </label>
-      </fieldset>
-      <fieldset className="min-w-0 space-y-2">
-        <legend className="text-[13px] font-medium">{copy.limits}</legend>
-        <div className="grid grid-cols-2 gap-2 @min-[30rem]/model-detail:grid-cols-3">
-          <CapacityInput className="col-span-2 @min-[30rem]/model-detail:col-span-1" label={copy.context} value={model.maxContextSize} focusTarget="modelContext"
-            onChange={(maxContextSize) => onChange({ maxContextSize: maxContextSize ?? 0 })} />
-          <CapacityInput label={copy.input} value={model.maxInputSize} focusTarget="modelInput" onChange={(maxInputSize) => onChange({ maxInputSize })} />
-          <CapacityInput label={copy.output} value={model.maxOutputSize} onChange={(maxOutputSize) => onChange({ maxOutputSize })} />
-        </div>
-      </fieldset>
-      <div className="space-y-1" data-draft-model-capabilities={model.id}>
-        <p className={FORM_LABEL}>{t('st.chips.capabilities')}</p>
-        <ChipSelect values={model.capabilities} knownOptions={KNOWN_CAPABILITIES} labelOf={(value) => providerCapabilityLabel(value, locale)} onChange={(capabilities) => onChange({ capabilities })}
-          ariaLabel={t('st.providers.modelCapsAria', { n })} addPlaceholder={t('st.chips.addPlaceholder')}
-          removeLabel={(value) => t('st.chips.removeAria', { value })} />
-      </div>
-      <div className="space-y-1">
-        <p className={FORM_LABEL}>{t('st.chips.efforts')}</p>
-        <ChipSelect values={model.supportEfforts} knownOptions={KNOWN_EFFORTS} labelOf={(value) => formatThinkingEffortWord(value, t)} onChange={(supportEfforts) => onChange({ supportEfforts })}
-          ariaLabel={t('st.providers.modelEffortsAria', { n })} addPlaceholder={t('st.chips.addPlaceholder')}
-          removeLabel={(value) => t('st.chips.removeAria', { value })} />
-      </div>
-      <details data-provider-model-more className="border-t border-hairline pt-2">
-        <summary className="cursor-pointer py-1 text-[13px] font-medium pointer-coarse:min-h-11">{copy.moreSettings}</summary>
-        <div className="space-y-3 pt-2">
+            <label className="block space-y-1">
+              <span className={FORM_LABEL}>{copy.displayName}</span>
+              <input className={`${INPUT} h-9`} value={model.displayName} onChange={(event) => onChange({ displayName: event.target.value })} />
+            </label>
+          </fieldset>
+          <fieldset className="min-w-0 space-y-2">
+            <legend className="text-[13px] font-medium">{copy.limits}</legend>
+            <div className="grid grid-cols-2 gap-2 @min-[30rem]/model-detail:grid-cols-3">
+              <CapacityInput className="col-span-2 @min-[30rem]/model-detail:col-span-1" label={copy.context} value={model.maxContextSize} focusTarget="modelContext"
+                onChange={(maxContextSize) => onChange({ maxContextSize: maxContextSize ?? 0 })} />
+              <CapacityInput label={copy.input} value={model.maxInputSize} focusTarget="modelInput" onChange={(maxInputSize) => onChange({ maxInputSize })} />
+              <CapacityInput label={copy.output} value={model.maxOutputSize} onChange={(maxOutputSize) => onChange({ maxOutputSize })} />
+            </div>
+          </fieldset>
+          <div className="grid gap-3 @min-[38rem]/model-detail:grid-cols-2">
+          <div className="space-y-1" data-draft-model-capabilities={model.id}>
+            <p className={FORM_LABEL}>{t('st.chips.capabilities')}</p>
+            <ChipSelect values={model.capabilities} knownOptions={KNOWN_CAPABILITIES} labelOf={(value) => providerCapabilityLabel(value, locale)} onChange={(capabilities) => onChange({ capabilities })}
+              ariaLabel={t('st.providers.modelCapsAria', { n })} addPlaceholder={copy.customItem}
+              removeLabel={(value) => t('st.chips.removeAria', { value })} />
+          </div>
+          <div className="space-y-1">
+            <p className={FORM_LABEL}>{copy.efforts}</p>
+            <ChipSelect values={model.supportEfforts} knownOptions={KNOWN_EFFORTS} labelOf={(value) => formatThinkingEffortWord(value, t)} onChange={(supportEfforts) => onChange({ supportEfforts })}
+              ariaLabel={t('st.providers.modelEffortsAria', { n })} addPlaceholder={copy.customItem}
+              removeLabel={(value) => t('st.chips.removeAria', { value })} />
+          </div>
+          </div>
+        </Tabs.Panel>
+        <Tabs.Panel value="advanced" keepMounted className="space-y-3 pt-3">
           <ModelProtocolField inProviderDialog model={rowLabel || String(n)} value={protocol} resolved={resolved}
             source={resolved === undefined ? undefined : selectedChoice?.protocolSource}
             endpointSource={selectedChoice?.endpointSource} authSource={selectedChoice?.authSource}
@@ -736,8 +754,9 @@ function ModelDraftDetail({
               onChange={({ requestIdentityChoice, requestIdentityOverridesJson }) => onChange({ requestIdentityChoice, requestIdentityOverridesJson })}
               inheritLabel={t('st.providers.inheritSettings')} customProfiles={customProfiles} />
           </div>
-        </div>
-      </details>
+          {visitedAdvanced ? savedSettings ?? <Hint>{t('st.providers.saveBeforeModelSettings')}</Hint> : null}
+        </Tabs.Panel>
+      </Tabs.Root>
     </div>
   );
 }
@@ -844,7 +863,7 @@ export function ProviderFields({
   revealKey,
   initialModelId,
   renderModelToggle,
-  onAdvancedModel,
+  renderSavedModelSettings,
   onDefaultTouched,
 }: {
   draft: ProviderDraft;
@@ -884,7 +903,7 @@ export function ProviderFields({
   revealKey?: () => Promise<string | undefined>;
   initialModelId?: string;
   renderModelToggle?: (id: string) => React.ReactNode;
-  onAdvancedModel?: (id: string) => void;
+  renderSavedModelSettings?: (id: string) => React.ReactNode;
   onDefaultTouched?: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -918,6 +937,9 @@ export function ProviderFields({
   useEffect(() => { setKeyEditing(false); }, [baselineApiKey, hasStoredKey, apiKeyEnv, revealKey]);
   const [activeKey, setActiveKey] = useState<string>();
   const openedInitial = useRef<string | undefined>(undefined);
+  const [removedDrafts, setRemovedDrafts] = useState<ReadonlyMap<string, {
+    model: ProviderModelDraft; index: number; protocol: ModelProtocolChoice; wasDefault: boolean;
+  }>>(() => new Map());
   // The parent owns draft objects. Metadata follows those objects without
   // adding presentation-only fields to the draft or the save payload.
   const rowMetadata = useRef(new WeakMap<ProviderModelDraft, { key: string; origins: FieldOrigins }>());
@@ -925,7 +947,7 @@ export function ProviderFields({
   const configuredById = useMemo(() => new Map(catalogModels.filter((model) => model.modelId !== undefined)
     .map((model) => [model.modelId, model])), [catalogModels]);
   const entries = useMemo<SelectedProviderModel[]>(() => draft.models.map((model, index) => ({
-    key: rowMetadata.current.get(model)?.key ?? (model.id ? `saved:${model.id}` : `draft:${model.remoteId}:${index}`),
+    key: model.id ? `saved:${model.id}` : rowMetadata.current.get(model)?.key ?? `draft:${model.remoteId}:${index}`,
     model,
     index,
     enabled: configuredById.get(model.id)?.enabled !== false,
@@ -969,11 +991,13 @@ export function ProviderFields({
         case 'conversion': selector = '[data-provider-focus="images"] [data-image-conversion]'; break;
         case 'protocol': selector = `[id="${protocolId}"]`; break;
         case 'modelDefault': selector = '[data-provider-default-model]'; break;
+        case 'modelList': selector += ':not(:disabled)'; break;
       }
-      const target = panel.querySelector<HTMLElement>(selector) ?? (focus.field === 'identity'
-        ? panel.querySelector<HTMLElement>('[data-provider-focus="identity"] [data-request-identity-choice]') : null);
-      const more = target?.closest<HTMLDetailsElement>('details[data-provider-model-more]');
-      if (more !== undefined && more !== null) more.open = true;
+      const scope = focus.tab === 'models' && focus.field !== 'modelList'
+        ? panel.querySelector('[data-provider-model-detail-view="active"]') ?? panel : panel;
+      const target = scope.querySelector<HTMLElement>(selector) ?? (focus.field === 'identity'
+        ? scope.querySelector<HTMLElement>('[data-provider-focus="identity"] [data-request-identity-choice]') : null)
+        ?? (focus.field === 'modelList' ? scope.querySelector<HTMLElement>('[data-provider-model-search]') : null);
       target?.focus();
     });
     return () => cancelAnimationFrame(frame);
@@ -1025,9 +1049,17 @@ export function ProviderFields({
     for (const field of SPEC_FIELDS) if (field in patch) origins[field] = 'manual';
     replaceModel(entry, { ...entry.model, ...patch }, origins);
   };
+  // The create route derives the local ID from this provider and the remote ID.
+  // Retargeting a saved model keeps its local ID, including while removal is pending.
+  const storedLocalIds = useMemo(() => new Set(baseline.models.map((row) => row.id)), [baseline.models]);
+  const blocksModelCreation = (remoteId: string) => storedLocalIds.has(`${draft.id}/${remoteId}`);
+  const modelIdIssue = (model: ProviderModelDraft, remoteId: string): ModelIdIssue | undefined => {
+    if (usedIds.has(remoteId)) return 'duplicate';
+    return model.id === '' && blocksModelCreation(remoteId) ? 'reservedId' : undefined;
+  };
   const changeModelId = (entry: SelectedProviderModel, remoteId: string, saved?: 'keep' | 'replace') => {
-    if (usedIds.has(remoteId)) return;
     const { model } = entry;
+    if (modelIdIssue(model, remoteId) !== undefined) return;
     const [next, origins] = resetAutomaticModelSpec(
       { ...model, remoteId }, rowMetadata.current.get(model)?.origins ?? {},
       model.id ? 0 : blankModel(remoteId).maxContextSize, saved === 'replace',
@@ -1035,30 +1067,43 @@ export function ProviderFields({
     const [suggested, sources] = saved === 'keep' ? [next, origins] : suggest(next, origins);
     replaceModel(entry, suggested, sources);
   };
-  const addModels = (remoteIds: readonly string[]) => {
-    const added = remoteIds.filter((remoteId) => !usedIds.has(remoteId)).map((remoteId) => {
-      const [model, origins] = suggest(blankModel(remoteId), { maxContextSize: 'default' });
-      rowMetadata.current.set(model, { key: `new:${nextLocalKey.current++}`, origins });
-      return model;
-    });
-    if (added.length === 0) return;
-    const models = [...draft.models, ...added];
+  const removed = useMemo(() => baseline.models.filter((model) => model.id !== '' && !savedIds.has(model.id))
+    .map((model) => removedDrafts.get(model.id)?.model ?? model), [baseline.models, savedIds, removedDrafts]);
+  const addModel = (remoteId: string, open: boolean) => {
+    if (usedIds.has(remoteId) || blocksModelCreation(remoteId)) return;
+    const [model, origins] = suggest(blankModel(remoteId), { maxContextSize: 'default' });
+    const key = `new:${nextLocalKey.current++}`;
+    rowMetadata.current.set(model, { key, origins });
+    const models = [...draft.models, model];
     onChange({ ...draft, models });
     onModelProtocolsChange(alignProtocolChoices(modelProtocols, models.length));
-    if (added.length === 1) {
-      const key = rowMetadata.current.get(added[0]!)?.key;
-      if (key !== undefined) openModel(key);
-    }
+    if (open) openModel(key);
   };
-  const removeModel = ({ index, model }: SelectedProviderModel) => {
+  const removeModel = ({ key, index, model }: SelectedProviderModel) => {
+    const wasDefault = (model.id || model.remoteId) === draft.defaultModel;
+    if (model.id !== '') {
+      const protocol = modelProtocols[index] ?? 'inherit';
+      setRemovedDrafts((current) => new Map(current).set(model.id, { model, index, protocol, wasDefault }));
+    }
     const models = draft.models.filter((_, i) => i !== index);
-    onChange({
-      ...draft,
-      models,
-      defaultModel: (model.id || model.remoteId) === draft.defaultModel ? '' : draft.defaultModel,
-    });
+    onChange({ ...draft, models, defaultModel: wasDefault ? '' : draft.defaultModel });
     onModelProtocolsChange(alignProtocolChoices(modelProtocols.filter((_, i) => i !== index), models.length));
-    setActiveKey(undefined);
+    if (key === activeKey) setActiveKey(undefined);
+  };
+  const restoreModel = (id: string) => {
+    const model = removed.find((row) => row.id === id);
+    if (model === undefined || usedIds.has(model.remoteId)) return;
+    const previous = removedDrafts.get(id);
+    const index = previous?.index ?? draft.models.length;
+    const models = draft.models.toSpliced(index, 0, model);
+    const protocols = alignProtocolChoices(modelProtocols, draft.models.length).toSpliced(index, 0, previous?.protocol ?? 'inherit');
+    onChange({ ...draft, models, defaultModel: draft.defaultModel === '' && previous?.wasDefault ? id : draft.defaultModel });
+    onModelProtocolsChange(protocols);
+    setRemovedDrafts((current) => {
+      const next = new Map(current);
+      next.delete(id);
+      return next;
+    });
   };
 
   const probe = async () => {
@@ -1137,7 +1182,11 @@ export function ProviderFields({
   // every stored editor on the page gets its own, so labels stay unique.
 
   const dirty = tabDirtiness(draft, baseline, modelsDirty);
-  const removalPending = baseline.models.some((row) => row.id !== '' && !savedIds.has(row.id));
+  const modelSettingsDrafts = [...entries, ...removed.map((model) => ({
+    model, key: `saved:${model.id}`, index: removedDrafts.get(model.id)?.index ?? 0, enabled: false,
+  }))].filter(({ model }) => model.id !== '' && modelSettingsDraftIds(model.id).some((id) => dialog?.dirtyIds.has(id)));
+  dirty.models ||= modelSettingsDrafts.length > 0;
+  const retainedDetails = modelSettingsDrafts.filter(({ key }) => key !== activeKey);
   dirty.advanced ||= ['generation:provider', 'provider-decision-capabilities', 'provider-extras']
     .some((section) => dialog?.dirtyIds.has(`${section}:${draft.id}`));
 
@@ -1224,7 +1273,8 @@ export function ProviderFields({
   );
   const modelPane = (
     <ProviderModelPanes copy={copy} available={available} selected={entries} active={active} defaultModel={draft.defaultModel}
-      removalPending={removalPending} fetched={localSuggestions !== undefined || serviceModels.size > 0}
+      removed={removed} retainedDetails={retainedDetails} blocksCreation={blocksModelCreation}
+      availableFocusRequest={focus?.tab === 'models' && focus.field === 'modelList' ? focus : undefined} fetched={localSuggestions !== undefined || serviceModels.size > 0}
       fetching={probing} onFetch={() => void probe()}
       feedback={<>
         <FeedbackLine feedback={probeFeedback} />
@@ -1232,15 +1282,16 @@ export function ProviderFields({
           {t('st.fetchModels.checkKey')}
         </button> : null}
       </>}
-      onOpen={openModel} onBack={() => setActiveKey(undefined)} onAdd={addModels} onRemove={removeModel}
-      renderDetail={(entry, remove) => {
+      onOpen={openModel} onBack={() => setActiveKey(undefined)} onAdd={addModel} onRemove={removeModel} onRestore={restoreModel}
+      renderDetail={(entry, close) => {
         const { model, index, key } = entry;
         const origins = rowMetadata.current.get(model)?.origins ?? {};
         return (
           <div key={key} className="space-y-3">
             <ModelDraftDetail modelToggle={model.id ? renderModelToggle?.(model.id) : undefined}
-              onAdvanced={model.id && onAdvancedModel !== undefined ? () => onAdvancedModel(model.id) : undefined}
-              model={model} index={index} usedIds={usedIds} specs={specs} origins={origins}
+              savedSettings={model.id ? renderSavedModelSettings?.(model.id) : undefined}
+              focusDetails={key === activeKey && focus?.tab === 'models' ? focus : undefined}
+              model={model} index={index} modelIdIssue={(id) => modelIdIssue(model, id)} specs={specs} origins={origins}
               isDefault={(model.id || model.remoteId) === draft.defaultModel}
               selectedChoice={configuredById.get(model.id)} protocol={modelProtocols[index] ?? 'inherit'}
               onProtocolChange={(next) => onModelProtocolsChange(alignProtocolChoices(modelProtocols, draft.models.length)
@@ -1250,9 +1301,10 @@ export function ProviderFields({
                 const [next, sources] = applyModelSpec(model, origins, spec, fields);
                 replaceModel(entry, next, sources);
               }}
-              onRemove={remove} onSetDefault={() => {
+              onClose={close} onSetDefault={() => {
                 const value = model.id || model.remoteId;
                 onDefaultTouched?.();
+                if (removedDrafts.size > 0) setRemovedDrafts((current) => new Map([...current].map(([id, row]) => [id, { ...row, wasDefault: false }])));
                 onChange({ ...draft, defaultModel: draft.defaultModel === value ? '' : value });
               }} />
           </div>
@@ -1260,7 +1312,7 @@ export function ProviderFields({
       }} />
   );
   return (
-    <div ref={fields}>
+    <div ref={fields} data-provider-fields>
       <ProviderTabs active={navigation.tab} onChange={(tab) => { setFocus(undefined); navigation.setTab(tab); }}
         dirty={dirty} error={navigation.errorTab} panels={{ models: modelPane, connection: connectionFields, advanced: advancedFields }} />
     </div>
@@ -1310,6 +1362,14 @@ export type ProviderWrites = {
   acknowledge: (baseRevision: string, updated: GetProviderResponse) => void;
 };
 
+function modelSettingsDraftIds(id: string) {
+  return [`generation:model:${id}`, `model-billing:${id}`] as const;
+}
+
+type ModelWrites = Pick<ProviderWrites, 'busy' | 'tryAcquire' | 'revisionFrom'> & {
+  acknowledge: (baseRevision: string, updated: GetModelResponse) => void;
+};
+
 export function ProviderEditor({
   provider,
   models,
@@ -1319,7 +1379,6 @@ export function ProviderEditor({
   accountMethod,
   initialModelId,
   focusKey = false,
-  onAdvancedModel,
 }: {
   provider: ProviderCatalogItem;
   models: readonly ModelCatalogItem[];
@@ -1329,13 +1388,13 @@ export function ProviderEditor({
   accountMethod?: OAuthMethodStatus;
   initialModelId?: string;
   focusKey?: boolean;
-  onAdvancedModel?: (id: string) => void;
 }) {
   const { t, locale, time } = useI18n();
   const navigation = useProviderFieldNavigation(focusKey ? 'connection' : 'models');
   const { client } = useConnection();
   const queryClient = useQueryClient();
   const dialog = useProviderDialog();
+  const dirtyGuard = useDirtyGuard();
   const writeLock = useProviderWriteLock();
   const [snapshot, setSnapshot] = useState<{ provider: GetProviderResponse; models: GetModelResponse[] }>();
   const [draft, setDraft] = useState<ProviderDraft | null>(null);
@@ -1348,6 +1407,7 @@ export function ProviderEditor({
   const [readAttempt, setReadAttempt] = useState(0);
   const [readFailed, setReadFailed] = useState(false);
   const [confirming, setConfirming] = useState<'remove' | 'models' | null>(null);
+  const acknowledgedModelWrites = useRef(new Map<string, { baseRevision: string; revision: string }[]>());
   const acknowledgedWrites = useRef<{ baseRevision: string; revision: string }[]>([]);
   const [revisions, setRevisions] = useState<{
     provider: string;
@@ -1445,6 +1505,32 @@ export function ProviderEditor({
     revisionFrom,
     acknowledge: acknowledgeProviderWrite,
   };
+
+  const acknowledgeModelWrite = (baseRevision: string, updated: GetModelResponse) => {
+    // Revisions describe content: changing X to Y and back repeats X.
+    // Keep the order of receipts, including repeated base revisions.
+    const receipts = acknowledgedModelWrites.current.get(updated.id) ?? [];
+    receipts.push({ baseRevision, revision: updated.revision });
+    acknowledgedModelWrites.current.set(updated.id, receipts);
+    setSnapshot((current) => current === undefined ? current : {
+      ...current, models: current.models.map((model) => model.id === updated.id ? updated : model),
+    });
+    setRevisions((current) => current?.models.get(updated.id) !== baseRevision ? current : {
+      ...current, models: new Map(current.models).set(updated.id, updated.revision),
+    });
+  };
+  const modelWritesFor = (id: string): ModelWrites => ({
+    busy: writeLock.busy,
+    tryAcquire: writeLock.tryAcquire,
+    revisionFrom: (baseRevision) => {
+      let revision = baseRevision;
+      for (const receipt of acknowledgedModelWrites.current.get(id) ?? []) {
+        if (receipt.baseRevision === revision) revision = receipt.revision;
+      }
+      return revision;
+    },
+    acknowledge: acknowledgeModelWrite,
+  });
 
   const lock = () => {
     const release = writeLock.tryAcquire();
@@ -1576,6 +1662,7 @@ export function ProviderEditor({
           ...protocolCreateField(modelProtocols[index] ?? 'inherit'),
         });
         revisionMap.set(created.id, created.revision);
+        setSnapshot((current) => current === undefined ? current : { ...current, models: [...current.models, created] });
         savedProtocols.set(created.id, modelProtocols[index] ?? 'inherit');
         const savedRow = { ...row, id: created.id };
         normalized = {
@@ -1608,15 +1695,13 @@ export function ProviderEditor({
           enabled,
           base_revision: baseRevision,
         });
+        acknowledgeModelWrite(baseRevision, updated);
         revisionMap.set(row.id, updated.revision);
         if (enabled !== undefined) {
           setAvailability((current) => {
             const remaining = new Map(current);
             remaining.delete(row.id);
             return remaining;
-          });
-          setSnapshot((current) => current === undefined ? current : {
-            ...current, models: current.models.map((model) => model.id === row.id ? updated : model),
           });
         }
         savedProtocols.set(row.id, modelProtocols[index] ?? 'inherit');
@@ -1635,6 +1720,11 @@ export function ProviderEditor({
         if (baseRevision === undefined) throw new Error(`Missing revision for model ${row.id}`);
         await client.deleteModel(row.id, { baseRevision });
         revisionMap.delete(row.id);
+        acknowledgedModelWrites.current.delete(row.id);
+        for (const id of modelSettingsDraftIds(row.id)) dirtyGuard?.reportDirty(id, false);
+        setSnapshot((current) => current === undefined ? current : {
+          ...current, models: current.models.filter((model) => model.id !== row.id),
+        });
         savedProtocols.delete(row.id);
         savedBaseline = { ...savedBaseline, models: savedBaseline.models.filter((model) => model.id !== row.id) };
         setBaseline(savedBaseline);
@@ -1699,6 +1789,7 @@ export function ProviderEditor({
       unlock();
     }
   };
+  const savedModelsById = new Map(snapshot?.models.map((model) => [model.id, model]));
   const savedIds = new Set(draft.models.map((model) => model.id));
   const removedModels = baseline.models.filter((row) => !savedIds.has(row.id));
 
@@ -1794,10 +1885,19 @@ export function ProviderEditor({
             revealKey={savedProvider.has_api_key || savedProvider.api_key_env !== undefined ? revealKey : undefined}
             initialModelId={initialModelId}
             baseline={baseline} navigation={navigation} modelsDirty={protocolDirty || availability.size > 0}
-            onAdvancedModel={onAdvancedModel}
             connectionExtra={connectionStatus}
+            renderSavedModelSettings={(id) => {
+              const model = savedModelsById.get(id);
+              if (model === undefined) return null;
+              const writes = modelWritesFor(id);
+              return <>
+                <SavedGenerationParametersEditor scope="model" id={id} onSaved={onSaved}
+                  keys={['temperature', 'top_p']} savedModel={model} modelWrites={writes} />
+                <ProviderModelBillingEditor model={model} writes={writes} onSaved={onSaved} />
+              </>;
+            }}
             renderModelToggle={(id) => {
-              const model = snapshot?.models.find((candidate) => candidate.id === id);
+              const model = savedModelsById.get(id);
               if (model === undefined) return null;
               const enabled = model.enabled !== false;
               return (
@@ -1897,8 +1997,55 @@ function parameterValue(value: GenerationParametersWire[ParameterKey], zh: boole
   return String(value);
 }
 
+function ProviderModelBillingEditor({ model, writes, onSaved }: {
+  model: GetModelResponse;
+  writes: ModelWrites;
+  onSaved: () => Promise<void>;
+}) {
+  const { t, locale } = useI18n();
+  const { client } = useConnection();
+  const [edit, setEdit] = useState<{ value: string; revision: string }>();
+  const [saving, setSaving] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const saved = model.pricing_model ?? '';
+  const dirty = edit !== undefined && edit.value.trim() !== saved;
+  useDirtyReporter(`model-billing:${model.id}`, dirty);
+
+  const save = async () => {
+    if (edit === undefined || !dirty) return;
+    const release = writes.tryAcquire();
+    if (release === undefined) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const baseRevision = writes.revisionFrom(edit.revision);
+      const updated = await client.updateModel(model.id, { base_revision: baseRevision, pricing_model: edit.value.trim() || null });
+      writes.acknowledge(baseRevision, updated);
+      setEdit(undefined);
+      await onSaved();
+      setFeedback({ tone: 'success', text: t('st.providers.savedEcho', { id: model.id }) });
+    } catch (error) {
+      setFeedback({ tone: 'error', text: errorText(locale, error) });
+    } finally {
+      setSaving(false);
+      release();
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-hairline bg-panel/50 p-3">
+      <ModelBillingField id={model.id} value={edit?.value ?? saved} disabled={saving}
+        onChange={(value) => { setEdit({ value, revision: edit?.revision ?? model.revision }); setFeedback(null); }} />
+      <button type="button" className={PRIMARY_BUTTON} disabled={!dirty || writes.busy} onClick={() => void save()}>
+        {saving ? t('common.saving') : t('st.providers.saveBillingModel')}
+      </button>
+      <FeedbackLine feedback={feedback} />
+    </div>
+  );
+}
+
 export function SavedGenerationParametersEditor({
-  scope, id, onSaved, keys, providerWrites,
+  scope, id, onSaved, keys, providerWrites, savedModel, modelWrites,
 }: {
   scope: 'model' | 'provider';
   id: string;
@@ -1907,6 +2054,8 @@ export function SavedGenerationParametersEditor({
   // a second editor — and a second save entrance — from this one.
   keys?: readonly ParameterKey[];
   providerWrites?: ProviderWrites;
+  savedModel?: GetModelResponse;
+  modelWrites?: ModelWrites;
 }) {
   const ownedKeys = keys ?? PARAMETER_KEYS;
   const { client } = useConnection();
@@ -1916,8 +2065,9 @@ export function SavedGenerationParametersEditor({
   const query = useQuery<GetModelResponse | GetProviderResponse>({
     queryKey: scope === 'provider' ? ['provider-entity', id] : ['generation-entity', scope, id],
     queryFn: () => scope === 'model' ? client.getModel(id) : client.getProviderEntity(id),
+    enabled: savedModel === undefined,
   });
-  const entity = query.data;
+  const entity = savedModel ?? query.data;
   const configured = entity === undefined ? undefined : scope === 'model'
     ? (entity as { parameters?: GenerationParametersWire }).parameters
     : (entity as { defaults?: GenerationParametersWire }).defaults;
@@ -1956,8 +2106,9 @@ export function SavedGenerationParametersEditor({
       if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) patch[key] = draft[key] ?? null;
     }
     if (Object.keys(patch).length === 0 || saving) return;
-    const release = providerWrites?.tryAcquire();
-    if (providerWrites !== undefined && release === undefined) return;
+    const writes = modelWrites ?? providerWrites;
+    const release = writes?.tryAcquire();
+    if (writes !== undefined && release === undefined) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -1965,7 +2116,10 @@ export function SavedGenerationParametersEditor({
         if (ownedKeys.includes('thinking_effort') && draft.thinking_effort === 'off' && alwaysThinking) {
           throw new Error(zh ? '该模型声明强制思考，不能选择关闭。' : 'This model requires thinking; Off is unavailable.');
         }
-        await client.updateModel(id, { base_revision: revision, parameters: patch as GenerationParametersPatch });
+        const baseRevision = modelWrites?.revisionFrom(revision) ?? revision;
+        const updated = await client.updateModel(id, { base_revision: baseRevision, parameters: patch as GenerationParametersPatch });
+        modelWrites?.acknowledge(baseRevision, updated);
+        if (modelWrites !== undefined) setRevision(updated.revision);
       } else {
         const baseRevision = providerWrites?.revisionFrom(revision) ?? revision;
         const updatedProvider = await client.updateProvider(id, { base_revision: baseRevision, defaults: patch as GenerationParametersPatch });
@@ -1975,7 +2129,7 @@ export function SavedGenerationParametersEditor({
       }
       setBaseline(draft);
       await Promise.all([
-        query.refetch(),
+        savedModel === undefined ? query.refetch() : undefined,
         queryClient.invalidateQueries({ queryKey: ['models'] }),
         queryClient.invalidateQueries({ queryKey: ['providers'] }),
         queryClient.invalidateQueries({ queryKey: ['model-entity'] }),
@@ -1990,7 +2144,7 @@ export function SavedGenerationParametersEditor({
     }
   };
 
-  if (query.isError) return <FeedbackLine feedback={{ tone: 'error', text: errorText(locale, query.error) }} />;
+  if (savedModel === undefined && query.isError) return <FeedbackLine feedback={{ tone: 'error', text: errorText(locale, query.error) }} />;
   if (entity === undefined || revision === '') return <Hint>{zh ? '正在读取参数…' : 'Loading parameters…'}</Hint>;
   return (
     <div className="space-y-3 rounded-lg border border-hairline bg-panel/50 p-3" data-generation-editor={`${scope}:${id}`}>
@@ -2057,7 +2211,7 @@ export function SavedGenerationParametersEditor({
         );
       })}
       <div className="flex items-center gap-2">
-        <button type="button" className={PRIMARY_BUTTON} disabled={!dirty || saving || providerWrites?.busy === true} onClick={() => void save()}>{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存参数' : 'Save parameters')}</button>
+        <button type="button" className={PRIMARY_BUTTON} disabled={!dirty || saving || (modelWrites ?? providerWrites)?.busy === true} onClick={() => void save()}>{saving ? (zh ? '保存中…' : 'Saving…') : (zh ? '保存参数' : 'Save parameters')}</button>
         {dirty ? <button type="button" className={SECONDARY_BUTTON} disabled={saving} onClick={() => { setDraft(baseline); setFeedback(null); }}>{zh ? '放弃修改' : 'Discard changes'}</button> : null}
       </div>
       <FeedbackLine feedback={feedback} />
@@ -2289,6 +2443,7 @@ export function NewProviderWizard({
     </>
   );
 
+  const readyToCreate = selectingModels && navigation.tab !== 'connection';
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -2314,8 +2469,8 @@ export function NewProviderWizard({
       </fieldset>
       <ProviderDialogActions>
         <div className="mr-auto min-w-0 break-words"><FeedbackLine feedback={feedback} /></div>
-        <button type="button" className={PRIMARY_BUTTON} disabled={saving} onClick={() => { if (selectingModels) void save(); else next(); }}>
-          {saving ? t('st.providers.creating') : selectingModels ? t('st.providers.create') : t('st.providers.nextModels')}
+        <button type="button" className={PRIMARY_BUTTON} disabled={saving} onClick={() => { if (readyToCreate) void save(); else next(); }}>
+          {saving ? t('st.providers.creating') : readyToCreate ? t('st.providers.create') : t('st.providers.nextModels')}
         </button>
       </ProviderDialogActions>
       <ConfirmDialog open={discardTemplate} title={t('st.dirty.leaveTitle')} body={t('st.dirty.leaveBody')}

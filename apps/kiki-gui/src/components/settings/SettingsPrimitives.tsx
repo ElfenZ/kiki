@@ -143,7 +143,7 @@ export function SettingsDetailLayout({ list, detail, narrowPane = 'list', column
  * same step as the memory and task-board editors. Row settings use
  * `SettingField` (T3/400) instead.
  */
-export const FORM_LABEL = 'block text-[13px] leading-5 font-normal text-ink-soft';
+export const FORM_LABEL = 'settings-form-label block text-[13px] leading-5 font-normal text-ink-soft';
 
 /** A SearchableSelect trigger that sits in a form grid next to `INPUT` fields. */
 export const FORM_SELECT_TRIGGER =

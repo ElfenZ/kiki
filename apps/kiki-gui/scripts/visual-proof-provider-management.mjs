@@ -7,14 +7,17 @@ import { createServer } from 'vite';
 import { FIXTURE_TOKEN, startFixtureServer } from './fixture-server.mjs';
 import { applyFixtureTheme } from './lib/theme-preference.mjs';
 import {
-  ASTRA_ID, ASTRA_LIMITS, modelSpecs, NEW_PROVIDER_URL, newProviderModels, PROVIDER_ID, PROVIDER_ORDER,
+  ALTERNATE_MODEL, ASTRA_ID, ASTRA_LIMITS, modelSpecs, NEW_PROVIDER_URL, newProviderModels, PROVIDER_ID, PROVIDER_ORDER,
   SAVED_MODEL, SOL_ID, SOL_LIMITS,
 } from '../fixtures/provider-management.scenario.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = join(root, '.tmp', 'visual-proof', 'provider-management');
 const locale = 'zh';
-const viewports = [[1440, 900], [390, 844]];
+const viewportFilter = process.argv.find((arg) => arg.startsWith('--viewport='))?.slice('--viewport='.length);
+const viewports = [[1440, 900], [1280, 720], [390, 844]].filter(([width, height]) =>
+  viewportFilter === undefined || viewportFilter === `${width}x${height}`);
+assert.ok(viewports.length > 0, `Unknown viewport: ${viewportFilter}`);
 const settingsPath = '/settings/ai?tab=providers';
 const listSelector = '[data-connection-list]';
 const exact = (name) => ({ name, exact: true });
@@ -39,6 +42,7 @@ function mutation(request, path) {
 async function isolate(context, web, fixture) {
   const unexpected = [];
   const origins = [web, fixture];
+  const allow = { defaultModel: false };
   await context.route('**/*', async (route) => {
     const request = route.request();
     const { origin, pathname } = new URL(request.url());
@@ -67,6 +71,13 @@ async function isolate(context, web, fixture) {
       return;
     }
     const write = mutation(request, pathname);
+    if (allow.defaultModel && origin === fixture && (
+      write === 'modelResolver.setDefaultModel' || /^POST \/api\/models\/[^/]+:set_default$/.test(write ?? '') ||
+      /^(?:PATCH|POST) \/api\/config$/.test(write ?? '')
+    )) {
+      await route.continue();
+      return;
+    }
     if (write) {
       unexpected.push(`blocked configuration write: ${write}`);
       await route.abort();
@@ -82,7 +93,7 @@ async function isolate(context, web, fixture) {
       socket.close();
     }
   });
-  return unexpected;
+  return { unexpected, allow };
 }
 
 async function noOverflow(dialog) {
@@ -93,7 +104,23 @@ async function noOverflow(dialog) {
   assert.ok(overflow <= 1, `dialog overflows viewport by ${overflow}px`);
 }
 
-async function walk(page, url, { theme, width }, shot) {
+const hitTest = (el) => {
+  const { x, y, width, height } = el.getBoundingClientRect();
+  return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+};
+
+async function fullRows(list) {
+  return list.evaluate((el) => {
+    const { top, bottom } = el.getBoundingClientRect();
+    return { height: el.clientHeight, count: [...el.children].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.top >= top - 1 && rect.bottom <= bottom + 1;
+    }).length };
+  });
+}
+
+async function walk(page, url, { theme, width, touch }, shot, verify, allow) {
+  const act = (target) => target[touch ? 'tap' : 'click']();
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await page.locator(`html[data-theme="${theme}"]`).waitFor({ timeout: 30_000 });
   const list = page.locator(listSelector);
@@ -102,16 +129,37 @@ async function walk(page, url, { theme, width }, shot) {
   await row.waitFor({ timeout: 30_000 });
   await page.locator('[data-model-specs-status]').getByText(/上次更新/).waitFor();
   assert.deepEqual(await list.locator('[data-connection-row]').evaluateAll((rows) => rows.map((el) => el.getAttribute('data-connection-row'))), PROVIDER_ORDER);
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), touch);
   await shot('01-settings');
+  await verify('default-picker', async () => {
+    const picker = page.locator('[data-default-model-bar] button#st-default-model[data-model-picker]');
+    await picker.filter({ hasText: SAVED_MODEL.display_name }).waitFor();
+    await picker.locator('svg').waitFor();
+    allow.defaultModel = true;
+    try {
+      for (const model of [ALTERNATE_MODEL, { id: `${PROVIDER_ID}/${SAVED_MODEL.remote_id}`, ...SAVED_MODEL }]) {
+        await act(picker);
+        const popup = page.locator('[data-select-panel]');
+        await popup.getByRole('combobox').fill(model.remote_id);
+        if (model === ALTERNATE_MODEL) await shot('01b-default-picker-search');
+        await act(popup.locator(`[data-option-value="${model.id}"]`));
+        await picker.filter({ hasText: model.display_name }).waitFor();
+        await page.waitForFunction(() => !document.getElementById('st-default-model').disabled);
+      }
+    } finally {
+      allow.defaultModel = false;
+      if (await picker.getAttribute('aria-expanded') === 'true') await page.keyboard.press('Escape');
+    }
+  });
 
   const search = page.locator('[data-list-search]');
-  await search.fill('Atlas 2');
+  await search.fill(PROVIDER_ID);
   await list.locator('[data-connection-row="edge-a"]').waitFor({ state: 'hidden' });
   await row.waitFor();
   await search.fill('');
   await list.locator('[data-connection-row="edge-a"]').waitFor();
 
-  await walkDialogs(page, width, shot, list, manage);
+  await walkDialogs(page, width, touch, shot, list, manage, act, verify);
 }
 
 const providerDialog = (page, mode) => page.locator(`[data-${mode}-connection-panel]`).getByRole('dialog');
@@ -121,12 +169,12 @@ const selected = (dialog, name) => dialog.locator(`[data-provider-tab="${name}"]
 const focused = (scope, selector) => scope.locator(`${selector}:focus`).waitFor();
 const baseUrl = '[data-provider-focus="baseUrl"]';
 
-async function discard(page, dialog, entry, shot, name) {
-  await dialog.locator('footer').getByRole('button', exact('取消')).click();
+async function discard(page, dialog, entry, shot, name, act) {
+  await act(dialog.locator('footer').getByRole('button', exact('取消')));
   const confirm = page.getByRole('alertdialog').getByRole('button', exact('丢弃并离开'));
   await confirm.waitFor();
   await shot(name);
-  await confirm.click();
+  await act(confirm);
   await dialog.waitFor({ state: 'hidden' });
   const handle = await entry.elementHandle();
   try {
@@ -136,107 +184,259 @@ async function discard(page, dialog, entry, shot, name) {
   }
 }
 
-async function walkDialogs(page, width, shot, list, manage) {
+async function walkDialogs(page, width, touch, shot, list, manage, act, verify) {
   const edit = providerDialog(page, 'edit');
   const models = panel(edit, 'models');
-  const detail = models.locator('[data-provider-model-detail]');
-  const modelSearch = models.getByRole('textbox', exact('搜索或输入模型 ID'));
+  const detailView = models.locator('[data-provider-model-detail-view="active"]');
+  const detail = detailView.locator('[data-provider-model-detail]');
+  const workbench = models.locator('[data-provider-model-workbench]');
+  const modelSearch = models.getByRole('textbox', exact('搜索模型或输入 ID'));
   const results = models.locator('[data-provider-model-results]');
+  const catalog = results.getByRole('list');
+  const candidate = (name) => results.getByRole('checkbox', { name });
   const candidates = results.getByRole('checkbox');
   const modelRow = (name) => models.locator('[data-provider-model-row]').filter({ hasText: name });
   const saved = modelRow(SAVED_MODEL.display_name);
-  const limits = async () => Object.fromEntries(await Promise.all([
-    ['context', '上下文窗口'], ['input', '最大输入'], ['output', '最大输出'],
-  ].map(async ([key, label]) => [key, Number((await detail.getByRole('textbox', exact(label)).inputValue()).replaceAll(',', ''))])));
-  const back = models.getByRole('button', exact('返回已添加模型'));
+  const addedList = models.getByRole('region', { name: /^已添加模型/ }).getByRole('list');
   const narrow = width === 390;
+  const showSide = async (name) => {
+    if (narrow) await act(models.getByRole('group', exact('模型列表')).getByRole('button', { name }));
+  };
+  const detailTab = (name) => detail.locator(`[data-provider-model-tab="${name}"]`);
+  const capacity = ['上下文窗口', '最大输入', '最大输出'].map((name) => detail.getByRole('textbox', exact(name)));
+  const limits = async () => Object.fromEntries(await Promise.all(['context', 'input', 'output'].map(async (key, i) =>
+    [key, Number((await capacity[i].inputValue()).replaceAll(',', ''))])));
+  const savedCheckbox = () => candidate(/6\.2 Astra/);
+  const open = async (row) => {
+    await showSide(/^已添加/);
+    await act(row);
+    await detail.waitFor();
+  };
+  const rowsAtTop = async (target) => {
+    await target.evaluate((el) => { el.scrollTop = 0; });
+    return fullRows(target);
+  };
 
-  await manage.click();
+  await act(manage);
   await selected(edit, 'models');
-  assert.deepEqual(await edit.getByRole('tab').allTextContents(), ['模型', '接口与密钥', '高级']);
+  assert.deepEqual(await edit.locator('[data-provider-tab]').allTextContents(), ['模型', '接口与密钥', '高级']);
   await modelSearch.waitFor();
-  await saved.waitFor();
-  assert.equal(await modelSearch.evaluate((el) => {
-    const rect = el.getBoundingClientRect();
-    return el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
-  }), true, 'model search must be usable on the first screen without scrolling');
-  if (!narrow) {
-    const preview = models.locator('[data-provider-model-detail-view="preview"]');
-    const heading = preview.getByRole('heading', exact(SAVED_MODEL.display_name));
-    await heading.waitFor();
-    const [left, right, listing] = await Promise.all([saved.boundingBox(), heading.boundingBox(), results.getByRole('list').boundingBox()]);
-    assert.ok(left && right && left.x + left.width <= right.x, 'first saved model and its preview must be side by side before clicking a row');
-    assert.ok(listing && listing.height <= 125, 'desktop candidate results must stay within the compact first-screen area');
-    assert.ok(await heading.evaluate((el) => {
-      const rect = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-    }), 'saved model detail heading must be visible on the first screen');
-  } else {
-    await detail.waitFor({ state: 'hidden' });
-  }
-  await noOverflow(edit);
+  await detail.waitFor({ state: 'hidden' });
+  await verify('first-screen', async () => {
+    assert.ok(await modelSearch.evaluate(hitTest), 'model search must be usable without scrolling');
+    if (!narrow) {
+      await saved.waitFor();
+      assert.equal(await saved.locator(`[title="${SAVED_MODEL.remote_id}"]`).count(), 0, 'a typographic hyphen must not produce a redundant ID line');
+      const [left, right] = await Promise.all([results.boundingBox(), addedList.boundingBox()]);
+      assert.ok(left.x + left.width < right.x && Math.abs(left.y - right.y) < 65, 'provider and added lists must be side by side');
+      const headings = models.getByRole('heading', { name: /^(供应商模型|已添加模型)/ });
+      const [leftLine, rightLine] = await headings.evaluateAll((nodes) => nodes.map((heading) => {
+        const text = document.createRange();
+        text.selectNode(heading.firstChild);
+        return text.getBoundingClientRect().top;
+      }));
+      assert.ok(Math.abs(leftLine - rightLine) <= 1, 'the two list headings must share a baseline');
+    } else {
+      assert.equal(await saved.isVisible(), false);
+    }
+    await noOverflow(edit);
+  });
   await shot('02-manage-models-first-screen');
 
-  await candidates.first().waitFor();
+  await verify('provider-toolbar-layout', async () => {
+    const column = models.locator('[data-provider-model-add]');
+    const title = column.getByRole('heading', exact('供应商模型'));
+    const count = column.getByText('已选 1 / 128', { exact: true });
+    const fetch = column.getByRole('button', exact('获取模型'));
+    const [pane, heading, tally, refresh, empty] = await Promise.all([column, title, count, fetch, modelSearch].map((item) => item.boundingBox()));
+    assert.ok(Math.abs(heading.x + heading.width - tally.x) <= 8 && Math.abs(heading.y - tally.y) <= 3, 'selection count must follow the heading');
+    assert.ok(Math.abs(refresh.x + refresh.width - pane.x - pane.width) <= 1 && (!touch || refresh.height >= 44), 'fetch is right-aligned and retains its touch target');
+    assert.ok(empty.x === pane.x && empty.width === pane.width && empty.y >= refresh.y + refresh.height, 'search must fill the next row');
+    await modelSearch.fill('GPT-6.3 Astra');
+    assert.deepEqual(await modelSearch.boundingBox(), empty, 'search must keep its dimensions while typing');
+    await results.getByText(ASTRA_ID, { exact: true }).waitFor();
+    const add = await column.getByRole('button', exact(`添加 ${ASTRA_ID}`)).boundingBox();
+    assert.ok(add.x > empty.x && add.x + add.width <= empty.x + empty.width && add.y >= empty.y && add.y + add.height <= empty.y + empty.height, 'add must be inside the search');
+    await noOverflow(edit);
+    await shot('02b-model-search-typed');
+  });
+  await modelSearch.fill('6.2');
+  assert.ok(await savedCheckbox().isChecked(), 'saved model must be checked in the candidate list');
+  await modelSearch.fill('');
   assert.equal(await candidates.count(), 60);
   const more = results.getByRole('button', exact('显示更多'));
-  await more.click();
+  await act(more);
   assert.equal(await candidates.count(), 120);
-  await more.click();
-  assert.equal(await candidates.count(), 127);
+  await act(more);
+  assert.equal(await candidates.count(), 128);
   await more.waitFor({ state: 'hidden' });
-  await results.getByRole('checkbox', { name: /Fixture Model 125\b/ }).scrollIntoViewIfNeeded();
+  await candidate(/Fixture Model 125\b/).scrollIntoViewIfNeeded();
   await shot('03-catalog-page-3');
 
   await modelSearch.fill('6.3');
-  await results.getByRole('checkbox', { name: /6\.3 Astra/ }).check();
-  await results.getByRole('checkbox', { name: /6\.3 Sol/ }).check();
-  await results.getByRole('button', exact('添加所选 (2)')).click();
-  await results.getByRole('button', { name: /^获取结果/, expanded: false }).waitFor();
-  await candidates.first().waitFor({ state: 'hidden' });
-  await saved.click();
-  assert.equal((await limits()).context, SAVED_MODEL.max_context_size);
-  if (narrow) {
-    await saved.waitFor({ state: 'hidden' });
-    await models.locator('[data-provider-model-add]').waitFor({ state: 'hidden' });
-    await back.click();
-    await modelSearch.waitFor();
-    await focused(models, '[data-provider-model-row]');
+  for (const name of [/6\.3 Astra/, /6\.3 Sol/]) {
+    await act(candidate(name));
+    assert.ok(await candidate(name).isChecked());
   }
-  await modelRow('GPT-6.3 Sol').click();
+  await act(candidate(/6\.3 Sol/));
+  assert.equal(await candidate(/6\.3 Sol/).isChecked(), false);
+  await showSide(/^已添加/);
+  assert.equal(await modelRow('GPT-6.3 Sol').count(), 0);
+  await showSide(/^可选/);
+  await act(candidate(/6\.3 Sol/));
+  await showSide(/^已添加/);
+  await modelRow('GPT-6.3 Sol').waitFor();
+  await modelRow('GPT-6.3 Astra').waitFor();
+
+  const removeSaved = models.getByRole('button', exact(`移除 ${SAVED_MODEL.display_name}`));
+  await verify('remove-target', async () => {
+    assert.ok(await removeSaved.evaluate((el) => el.offsetWidth >= 44 && el.offsetHeight >= 44) || !touch, 'touch remove target must be at least 44 × 44px');
+  });
+  await act(removeSaved);
+  const removal = models.locator('[data-provider-model-removed]');
+  await removal.getByText('已移除', { exact: true }).waitFor();
+  assert.equal(await saved.count(), 0);
+  await showSide(/^可选/);
+  await modelSearch.fill('6.2');
+  assert.equal(await savedCheckbox().isChecked(), false);
+  await modelSearch.fill('');
+  const candidatesBefore = await rowsAtTop(catalog);
+  await showSide(/^已添加/);
+  await shot('03b-removed-with-undo');
+  await act(removal.getByRole('button', exact('撤销')));
+  await saved.waitFor();
+  await removal.waitFor({ state: 'hidden' });
+  await focused(models, '[data-provider-model-row]');
+  const addedBefore = await rowsAtTop(addedList);
+  await showSide(/^可选/);
+  await modelSearch.fill('6.2');
+  assert.ok(await savedCheckbox().isChecked());
+  await modelSearch.fill('');
+
+  await open(saved);
+  if (width === 1280 && page.viewportSize()?.height === 720) {
+    await verify('model-id-first-screen', async () => {
+      const modelId = detail.locator('[data-provider-focus="modelId"]');
+      const evidence = await modelId.evaluate((el) => {
+        const { left, top, right, bottom, width, height } = el.getBoundingClientRect();
+        const clip = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+        const ancestors = [];
+        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+          const { overflowX, overflowY } = getComputedStyle(parent);
+          if (overflowX === 'visible' && overflowY === 'visible') continue;
+          const rect = parent.getBoundingClientRect();
+          const x = rect.left + parent.clientLeft;
+          const y = rect.top + parent.clientTop;
+          if (overflowX !== 'visible') {
+            clip.left = Math.max(clip.left, x);
+            clip.right = Math.min(clip.right, x + parent.clientWidth);
+          }
+          if (overflowY !== 'visible') {
+            clip.top = Math.max(clip.top, y);
+            clip.bottom = Math.min(clip.bottom, y + parent.clientHeight);
+          }
+          ancestors.push({ tag: parent.tagName, overflowX, overflowY, clip: { ...clip } });
+        }
+        const hit = ([x, y]) => {
+          const target = document.elementFromPoint(x, y);
+          return { x, y, target: target?.tagName ?? null, input: el.contains(target) };
+        };
+        const midX = (left + right) / 2;
+        const midY = (top + bottom) / 2;
+        return {
+          bounds: { left, top, right, bottom }, clip, ancestors,
+          radius: getComputedStyle(el).borderRadius,
+          legacyCorners: [left + 1, right - 1].flatMap((x) => [top + 1, bottom - 1].map((y) => hit([x, y]))),
+          edgeAndCenterHits: [[midX, top + 1], [midX, bottom - 1], [left + 1, midY], [right - 1, midY], [midX, midY]].map(hit),
+          fullyContained: width > 2 && height > 2 && left >= clip.left && top >= clip.top && right <= clip.right && bottom <= clip.bottom,
+        };
+      });
+      console.log(`[model-id-first-screen] ${JSON.stringify(evidence)}`);
+      assert.ok(evidence.fullyContained, 'first-row Model ID input must not be clipped before scrolling the detail');
+      assert.ok(evidence.edgeAndCenterHits.every(({ input }) => input), 'first-row Model ID input edges and center must not be covered');
+      await shot('03d-model-id-first-screen');
+    });
+  }
+  assert.equal((await limits()).context, SAVED_MODEL.max_context_size);
+  const savedSummary = detail.locator('[data-model-spec-comparison] summary');
+  await savedSummary.getByText('已对照字段一致', { exact: true }).waitFor();
+  await savedSummary.getByText('参考未提供：最大输入、最大输出', { exact: true }).waitFor();
+  await savedSummary.getByText(/GPT.*gpt-6\.2-astra.*OpenAI.*models\.dev/).waitFor();
+  await noOverflow(edit);
+  await shot('03e-partial-reference-summary');
+  await act(detailTab('advanced'));
+  await detail.locator('[data-generation-editor]').waitFor();
+  const billingSave = detail.getByRole('button', exact('保存计费模型'));
+  await billingSave.scrollIntoViewIfNeeded();
+  await verify('saved-advanced-bottom', async () => {
+    assert.ok(await billingSave.evaluate(hitTest), 'saved model billing control must not be covered by the footer');
+    await noOverflow(edit);
+  });
+  await shot('03c-saved-model-advanced-bottom');
+  await open(modelRow('GPT-6.3 Sol'));
   assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), SOL_ID);
   assert.deepEqual(await limits(), SOL_LIMITS, SOL_ID);
-  if (narrow) await back.click();
-  await modelRow('6.3 Astra').click();
+  await open(modelRow('GPT-6.3 Astra'));
   assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), ASTRA_ID);
   assert.deepEqual(await limits(), ASTRA_LIMITS, ASTRA_ID);
   const specSummary = detail.locator('[data-model-spec-comparison] summary');
-  await specSummary.getByText(/已匹配.*GPT-6\.3 Astra.*官方.*参数已与参考规格一致/).waitFor();
-  await specSummary.getByText('搜索其他规格', { exact: true }).waitFor();
+  await specSummary.getByText('已对照字段一致', { exact: true }).waitFor();
+  await specSummary.getByText(`GPT-6.3 Astra (${ASTRA_ID}) · OpenAI · 官方`, { exact: true }).waitFor();
+  await specSummary.getByText('更换规格', { exact: true }).waitFor();
   assert.equal(await specSummary.getByText('查看并套用', { exact: true }).count(), 0);
   for (const label of ['思考', '工具调用', '图片输入']) {
     await detail.locator('[data-draft-model-capabilities]').getByText(label, { exact: true }).waitFor();
   }
   for (const label of ['中', '高']) await detail.getByText(label, { exact: true }).waitFor();
-  await detail.getByRole('button', exact('设为默认')).click();
+  await act(detail.getByRole('button', exact('设为默认')));
   await detail.locator('[data-provider-default-model][aria-pressed="true"]').waitFor();
-  if (!narrow) {
-    const [left, right] = await Promise.all([saved.boundingBox(), detail.boundingBox()]);
-    assert.ok(left && right && left.x + left.width <= right.x + 1, 'desktop list and detail must be side by side');
-  } else {
-    await models.locator('[data-provider-model-add]').waitFor({ state: 'hidden' });
-    await saved.waitFor({ state: 'hidden' });
-    const [context, input, output] = await Promise.all(['上下文窗口', '最大输入', '最大输出'].map((name) =>
-      detail.getByRole('textbox', exact(name)).boundingBox()));
-    assert.ok(context && input && output && context.y < input.y && Math.abs(input.y - output.y) <= 1
-      && context.width > input.width + output.width, 'narrow context must span its own row, above input and output');
-  }
   await detail.locator('[data-provider-model-heading]').scrollIntoViewIfNeeded();
-  await noOverflow(edit);
   await shot('04-astra-detail-starred');
-  const capacity = detail.getByRole('group', exact('容量'));
-  await capacity.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await verify('full-width-detail', async () => {
+    const [upper, lower] = await Promise.all([workbench.boundingBox(), detailView.boundingBox()]);
+    assert.ok(lower.height > 0 && lower.y >= upper.y + upper.height - 1 && Math.abs(lower.x - upper.x) <= 1
+      && Math.abs(lower.width - upper.width) <= 1, `detail must span a full row below lists: ${JSON.stringify({ upper, lower })}`);
+    assert.ok(await modelRow('GPT-6.3 Astra').evaluate(hitTest), 'selected row must remain visible');
+  });
+  await verify('three-added-rows', async () => {
+    const after = await rowsAtTop(addedList);
+    console.log(`[rows] added ${JSON.stringify({ before: addedBefore, after })}`);
+    assert.ok(addedBefore.count >= 3 && after.count >= 3, `added list: ${after.count} full rows in ${after.height}px`);
+  });
+  await showSide(/^可选/);
+  await verify('three-candidate-rows', async () => {
+    const after = await rowsAtTop(catalog);
+    console.log(`[rows] candidates ${JSON.stringify({ before: candidatesBefore, after })}`);
+    assert.ok(candidatesBefore.count >= 3 && after.count >= 3, `candidate list: ${after.count} full rows in ${after.height}px`);
+  });
+  await verify('input-font-size', async () => {
+    const font = await detail.locator('[data-provider-focus="modelId"]').evaluate((el) => {
+      const sizes = [el, ...el.labels, ...el.closest('[data-provider-model-detail]').querySelectorAll('input[placeholder]')];
+      return sizes.map((node) => getComputedStyle(node).fontSize);
+    });
+    font.push(await modelSearch.evaluate((el) => getComputedStyle(el).fontSize),
+      await modelSearch.evaluate((el) => getComputedStyle(el, '::placeholder').fontSize));
+    assert.deepEqual(font, font.map(() => '12px'), 'model inputs, placeholders and labels must be 12px');
+  });
+  await showSide(/^已添加/);
+  await detail.getByRole('group', exact('容量')).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await verify('capacity-layout', async () => {
+    const [context, input, output] = await Promise.all(capacity.map((box) => box.boundingBox()));
+    if (narrow) assert.ok(context.y < input.y && Math.abs(input.y - output.y) <= 1
+      && context.width > input.width + output.width, 'narrow context must span its own row');
+    else assert.ok(Math.abs(context.y - input.y) <= 1 && Math.abs(input.y - output.y) <= 1, 'wide capacities must be in one row');
+    assert.ok((await Promise.all(capacity.map((box) => box.evaluate(hitTest)))).every(Boolean), 'all capacity inputs must be visible together');
+  });
   await shot('04b-astra-capacity-and-labels');
+  await act(detailTab('advanced'));
+  await detail.locator('[data-provider-focus="images"]').waitFor();
+  await detail.getByText('保存供应商后可设置默认请求参数和计费模型。', { exact: true }).scrollIntoViewIfNeeded();
+  await shot('04c-draft-model-advanced-bottom');
+  await act(detailTab('basic'));
+  await capacity[0].waitFor();
+  await act(detail.getByRole('button', exact('收起')));
+  await detail.waitFor({ state: 'hidden' });
+  await focused(models, '[data-provider-model-row]');
 
   await tab(edit, 'models').press('ArrowRight');
   await selected(edit, 'connection');
@@ -247,7 +447,7 @@ async function walkDialogs(page, width, shot, list, manage) {
   await detail.waitFor({ state: 'hidden' });
   await shot('05-connection-keyboard-tab');
 
-  await tab(edit, 'advanced').click();
+  await act(tab(edit, 'advanced'));
   await selected(edit, 'advanced');
   const advanced = panel(edit, 'advanced');
   const remove = advanced.locator(`[data-provider-remove="${PROVIDER_ID}"]`);
@@ -259,58 +459,87 @@ async function walkDialogs(page, width, shot, list, manage) {
   await shot('06-advanced-sections');
   await remove.scrollIntoViewIfNeeded();
   await shot('07-advanced-remove-at-bottom');
+  await verify('provider-advanced-bottom', async () => {
+    assert.ok(await remove.evaluate(hitTest), 'final advanced control must be visible after scrolling');
+    await act(remove);
+    const confirmation = page.getByRole('alertdialog');
+    await confirmation.waitFor();
+    await act(confirmation.getByRole('button', exact('取消')));
+    await confirmation.waitFor({ state: 'hidden' });
+  });
 
-  await tab(edit, 'connection').click();
+  await act(tab(edit, 'connection'));
   await connection.locator(baseUrl).fill('not-an-absolute-url');
-  await tab(edit, 'models').click();
-  await edit.locator('[data-provider-save]').click();
+  await act(tab(edit, 'models'));
+  await act(edit.locator('[data-provider-save]'));
   await selected(edit, 'connection');
   await focused(connection, baseUrl);
   await tab(edit, 'connection').locator('[data-provider-tab-error]').waitFor();
   await shot('08-validation-focus-address');
 
-  await discard(page, edit, manage, shot, '09-discard-edit');
+  await discard(page, edit, manage, shot, '09-discard-edit', act);
   await shot('10-edit-focus-restored');
-  await manage.click();
+  await act(manage);
   await selected(edit, 'models');
+  await showSide(/^已添加/);
   await saved.waitFor();
   assert.equal(await models.locator('[data-provider-model-row]').count(), 1, 'discarded models must not reappear');
-  await edit.locator('footer').getByRole('button', exact('取消')).click();
+  await act(edit.locator('footer').getByRole('button', exact('取消')));
   await edit.waitFor({ state: 'hidden' });
-
-  await walkAdd(page, shot, list);
+  // On touch the closed dialog's browser-history entry is consumed asynchronously.
+  // Start the separate add workflow from the settled settings route.
+  if (touch) await page.waitForFunction(() => history.state?.usr?.kikiLayerToken === undefined);
+  await walkAdd(page, shot, list, narrow, act, verify);
 }
 
-async function walkAdd(page, shot, list) {
+async function walkAdd(page, shot, list, narrow, act, verify) {
   const add = providerDialog(page, 'add');
   const addEntry = page.locator('[data-add-connection]');
-  await addEntry.click();
-  await add.locator('[data-first-run-lane="key"]').click();
-  await add.locator('[data-first-run-key-elsewhere]').click();
-  await add.locator('[data-connection-source-choice="manual"]').click();
-  await add.locator('[data-provider-template="openai"]').click();
+  await act(addEntry);
+  await add.waitFor({ state: 'visible' });
+  await act(add.locator('[data-first-run-lane="key"]'));
+  await act(add.locator('[data-first-run-key-elsewhere]'));
+  await act(add.locator('[data-connection-source-choice="manual"]'));
+  await act(add.locator('[data-provider-template="openai"]'));
   await selected(add, 'connection');
   const connection = panel(add, 'connection');
   const id = '[data-provider-focus="id"]';
   const next = add.getByRole('button', exact('下一步：选择模型'));
   await connection.locator(id).fill('');
-  await next.click();
+  await act(next);
   await focused(connection, id);
   await connection.getByText('请输入供应商 ID。', { exact: true }).waitFor();
   await connection.locator(baseUrl).fill(NEW_PROVIDER_URL);
   await connection.locator(id).fill('proof-new');
   await shot('11-new-connection-first');
-  await next.click();
+  await act(next);
   await selected(add, 'models');
   const models = panel(add, 'models');
   await focused(models, '[data-connection-test]');
-  await models.locator('[data-connection-test]').click();
-  await models.getByRole('checkbox', { name: /Proof New Chat/ }).check();
-  await models.getByRole('button', exact('添加所选 (1)')).click();
+  await act(models.locator('[data-connection-test]'));
+  await act(models.getByRole('checkbox', { name: /Proof New Chat/ }));
+  if (narrow) {
+    const side = models.getByRole('group', exact('模型列表'));
+    await act(side.getByRole('button', { name: /^已添加/ }));
+    await act(tab(add, 'connection'));
+    await act(next);
+    await selected(add, 'models');
+    await verify('new-wizard-visible-focus', async () => {
+      const isReady = await models.evaluate((el) => {
+        const node = document.activeElement;
+        if (!node?.matches('[data-connection-test], input[type="text"]') || !el.contains(node)) return false;
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      });
+      assert.ok(isReady, 'next must focus a visible fetch button or search field, even after visiting Added');
+    });
+    await act(side.getByRole('button', { name: /^已添加/ }));
+  }
+  await act(models.locator('[data-provider-model-row]').filter({ hasText: 'Proof New Chat' }));
   await models.getByRole('heading', exact('Proof New Chat')).waitFor();
   await noOverflow(add);
   await shot('12-new-model-selected-offline');
-  await discard(page, add, addEntry, shot, '13-discard-new');
+  await discard(page, add, addEntry, shot, '13-discard-new', act);
   assert.equal(await list.locator('[data-connection-row="proof-new"]').count(), 0);
 }
 
@@ -334,12 +563,12 @@ async function main() {
     browser = await chromium.launch({ headless: true, args: ['--no-proxy-server', '--disable-background-networking'] });
     for (const theme of ['light', 'dark']) {
       await applyFixtureTheme(endpoint, theme, FIXTURE_TOKEN);
-      for (const [width, height] of viewports) {
-        const tag = `${locale}-${theme}-${width}`;
+      for (const [width, height] of viewports) for (const touch of [false, true]) {
+        const tag = `${locale}-${theme}-${width}x${height}-${touch ? 'touch' : 'mouse'}`;
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme,
-          reducedMotion: 'reduce', serviceWorkers: 'block', ...(width <= 639 && { isMobile: true, hasTouch: true }) });
+          reducedMotion: 'reduce', serviceWorkers: 'block', isMobile: width === 390, hasTouch: touch });
         try {
-          const unexpected = await isolate(context, web, endpoint);
+          const { unexpected, allow } = await isolate(context, web, endpoint);
           await context.addInitScript(({ locale, theme }) => {
             localStorage.setItem('kiki.locale', locale);
             localStorage.setItem('kiki.settings', JSON.stringify({ theme }));
@@ -351,7 +580,19 @@ async function main() {
           page.setDefaultTimeout(12_000);
           const shot = (name) => page.screenshot({ path: join(sandbox, `${name}-${tag}.png`), animations: 'disabled' });
           try {
-            await walk(page, url.href, { theme, width }, shot);
+            const failures = [];
+            const verify = async (name, check) => {
+              try {
+                await check();
+              } catch (error) {
+                const message = `${name}: ${error.message}`;
+                failures.push(message);
+                await shot(`FAIL-${name}`);
+                console.error(`[provider-management] ${tag} ${message}`);
+              }
+            };
+            await walk(page, url.href, { theme, width, touch }, shot, verify, allow);
+            assert.deepEqual(failures, []);
             assert.deepEqual(errors, []);
             assert.deepEqual(unexpected, []);
             console.log(`[provider-management] OK ${tag}`);

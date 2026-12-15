@@ -32,16 +32,30 @@ export function ModelSpecComparison({ copy, locale, model, origins, specs, onApp
   const suggested = spec === undefined ? {} : modelSpecValues(spec);
   const changed = SPEC_FIELDS.filter((field) => suggested[field] !== undefined && !sameModelSpecValue(model[field], suggested[field]));
   const fillable = changed.filter((field) => emptyModelSpecField(model, field, origins)).length;
-  const status = fillable > 0 ? copy.fillCount(fillable) : changed.length > 0 ? copy.noFillable : copy.noChanges;
+  const differences = changed.length - fillable;
+  const provider = spec?.provider.toLowerCase() === 'openai' ? 'OpenAI' : spec?.provider;
+  const statuses = [fillable > 0 ? copy.fillCount(fillable) : '', differences > 0 ? copy.differenceCount(differences) : ''].filter(Boolean);
+  const missingCapacity = [
+    suggested.maxContextSize === undefined ? copy.context : '',
+    suggested.maxInputSize === undefined ? copy.input : '',
+    suggested.maxOutputSize === undefined ? copy.output : '',
+  ].filter(Boolean);
+  const reference = spec === undefined ? '' : [spec.name && spec.name !== spec.id ? `${spec.name} (${spec.id})` : spec.id,
+    provider, sourceLabel(copy, spec.source)].filter(Boolean).join(' · ');
+  const status = spec === undefined ? copy.noSpec : statuses.length > 0 ? statuses.join(' · ')
+    : SPEC_FIELDS.some((field) => suggested[field] !== undefined) ? copy.noChanges : copy.noComparableFields;
   const action = spec === undefined ? copy.searchSpec
     : fillable > 0 ? copy.inspectSpec : changed.length > 0 ? copy.viewDifferences : copy.searchOtherSpecs;
 
   return (
-    <details className="rounded-md border border-hairline px-2 py-1.5" data-model-spec-comparison>
-      <summary className="flex min-h-8 cursor-pointer flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-xs pointer-coarse:min-h-11">
-        <span className="min-w-0 break-words text-ink-soft">{spec === undefined ? copy.noSpec
-          : `${copy.matched} ${spec.provider} · ${spec.name} (${sourceLabel(copy, spec.source)}) · ${status}`}</span>
-        <span className="font-medium text-accent-ink">{action}</span>
+    <details data-model-spec-comparison>
+      <summary className="flex min-h-8 cursor-pointer flex-wrap items-center gap-x-3 rounded-md text-xs focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:min-h-11">
+        <span className="min-w-0 text-ink-soft [overflow-wrap:anywhere]">
+          <span>{status}</span>
+          {spec !== undefined && missingCapacity.length > 0 ? <> · <span>{copy.missingCapacity(missingCapacity.join(copy.capacitySeparator))}</span></> : null}
+          {reference ? <> · <span>{reference}</span></> : null}
+        </span>
+        <span className="shrink-0 font-medium text-accent-ink">{action}</span>
       </summary>
       <div className="space-y-2 px-1 pt-2 pb-1">
         <label className="block space-y-1 text-xs text-ink-soft">

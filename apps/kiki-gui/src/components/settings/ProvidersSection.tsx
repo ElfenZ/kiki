@@ -14,7 +14,6 @@ import { AccountSignIn, OAUTH_METHODS_QUERY_KEY } from '../AccountSignIn';
 import { accountState, accountStateKey } from '../accountSignInState';
 import { Hint } from '../controls';
 import { ProviderDialog, ProviderDialogActions } from '../ProviderDialog';
-import { useGuardedNavigate } from '../dirtyGuard';
 import { ModelConnectCard } from '../firstRun/ModelConnectCard';
 import { DisclosureChevron, Icon } from '../icons';
 import { NewProviderWizard, PROVIDER_HEALTH_QUERY_KEY, ProviderEditor } from '../ProviderFields';
@@ -74,7 +73,6 @@ export function ProvidersSection() {
   const { t, locale, time } = useI18n();
   const { hash, search, pathname, key: locationKey } = useLocation();
   const navigate = useNavigate();
-  const navigateGuarded = useGuardedNavigate();
   const specs = useModelSpecs(true);
   const params = new URLSearchParams(search);
   const requestedModel = params.get(MODEL_QUERY_PARAM);
@@ -588,10 +586,7 @@ export function ProvidersSection() {
           {!modelsQuery.isSuccess ? <Hint>{t('st.ai.status.loading')}</Hint> : (
             <ProviderEditor provider={editing} models={editingModels} initialModelId={editorTarget?.initialModelId}
               focusKey={editorForLocation?.focusKey} managed={accountProviders.has(editing.id)} accountMethod={methodFor(editing.id)}
-              onSaved={refreshProviderData} onCommitted={closeEditor}
-              onAdvancedModel={(id) => {
-                void navigateGuarded(changeModelParam(ADVANCED_MODEL_QUERY_PARAM, id), undefined, () => {});
-              }} />
+              onSaved={refreshProviderData} onCommitted={closeEditor} />
           )}
         </ProviderDialog>
       ) : addOpen ? (

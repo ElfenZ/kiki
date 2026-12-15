@@ -13,7 +13,7 @@ import { FeedbackLine, SavedTick, type Feedback } from '../controls';
 import { ModelPicker } from '../ModelPicker';
 import { isLocalBaseUrl } from '../providerPresets';
 import { selectGlobalDefaultModel } from './defaultModelSelection';
-import { LOADING_DELAY_MS, TEXT_BUTTON } from './SettingsPrimitives';
+import { LOADING_DELAY_MS } from './SettingsPrimitives';
 import { OriginBadge } from './spaces/OriginBadge';
 import { useSavedTick } from './useSavedTick';
 
@@ -39,7 +39,7 @@ export function connectionNeedsAttention(
 
 /**
  * The status card above every tab of Models: states which model new
- * conversations use (with Change opening the shared ModelPicker) and how many
+ * conversations use (with the shared ModelPicker) and how many
  * connections exist / need attention.
  */
 export function DefaultModelBar({ tab: _tab }: { tab?: AiSettingsTab } = {}) {
@@ -129,7 +129,7 @@ export function DefaultModelBar({ tab: _tab }: { tab?: AiSettingsTab } = {}) {
       : defaultModel !== ''
         ? defaultModel
         : t('common.defaultUnknown');
-  const defaultSentence = t('st.ai.status.default', { model: modelLabel });
+  const pickerLabel = t('st.ai.status.default');
   const comma = locale.startsWith('zh') ? '，' : ', ';
   const countLine = providersLoaded && chatConnections.length > 0
     ? `${tp('st.ai.status.count', chatConnections.length)}${attentionCount > 0 ? `${comma}${tp('st.ai.status.attention', attentionCount)}` : ''}`
@@ -149,10 +149,8 @@ export function DefaultModelBar({ tab: _tab }: { tab?: AiSettingsTab } = {}) {
       ) : (
         <div className="space-y-1">
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-            <p className="min-w-0 text-[13.5px] font-normal text-ink" data-default-model-name>
-              {defaultSentence}
-            </p>
-            <div className="flex shrink-0 items-center gap-2">
+            <label htmlFor="st-default-model" className="min-w-0 text-[13.5px] font-normal text-ink">{pickerLabel}</label>
+            <div className="flex min-w-0 max-w-full items-center gap-2" data-default-model-name>
               <SavedTick show={tick} />
               <Link
                 to="/settings/ai?tab=defaults#st-card-model-aliases"
@@ -170,13 +168,13 @@ export function DefaultModelBar({ tab: _tab }: { tab?: AiSettingsTab } = {}) {
                 missing={false}
                 disabled={busy || (models.length === 0 && aliases.length === 0)}
                 onChange={(value) => { void pick(value); }}
-                ariaLabel={`${t('st.decision.change')} · ${defaultSentence}`}
+                ariaLabel={`${pickerLabel}: ${modelLabel}`}
                 searchPlaceholder={t('st.models.searchPlaceholder')}
                 emptyText={t('st.models.noDefault')}
                 align="end"
-                hideChevron
-                triggerLabel={t('st.decision.change')}
-                buttonClassName={`inline-flex min-h-7 items-center px-1 pointer-coarse:min-h-11 ${TEXT_BUTTON}`}
+                triggerLabel={modelLabel}
+                labelClassName="whitespace-normal [overflow-wrap:anywhere]"
+                buttonClassName="flex min-h-8 w-full min-w-0 items-center justify-between gap-2 rounded-md bg-ink/[0.04] px-3 py-1 text-left text-[13px] text-ink outline-none transition-colors hover:bg-ink/[0.07] focus-visible:ring-2 focus-visible:ring-selected-ink/40 disabled:cursor-not-allowed disabled:text-ink-faint pointer-coarse:min-h-11"
               />
             </div>
           </div>

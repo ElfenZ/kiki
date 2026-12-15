@@ -279,7 +279,7 @@ describe('ProviderModelList row editor', () => {
     const container = await renderCard();
     expect(container.textContent).not.toContain('Loading model catalog');
     expect(container.querySelector('[data-default-model-name]')?.textContent).toContain('Kimi K2');
-    expect(container.querySelector('#st-default-model')?.textContent).toContain('Change');
+    expect(container.querySelector('#st-default-model')?.textContent).toContain('Kimi K2');
     expect(container.querySelector('#st-default-model')?.hasAttribute('disabled')).toBe(false);
     expect(container.querySelector('[data-group-attention]')).toBeNull();
     expect(performance.now() - started).toBeLessThan(1000);

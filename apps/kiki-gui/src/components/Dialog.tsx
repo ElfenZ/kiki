@@ -62,8 +62,10 @@ const FOCUSABLE_SELECTOR =
  * - `xl`  1080px — sectioned detail views with side rails (task detail).
  * - `2xl` 1280px — full workspace surfaces (task board).
  */
-export const DIALOG_PANEL_BASE =
-  'anim-enter w-full rounded-2xl border border-hairline bg-panel p-6 shadow-[0_16px_48px_-16px_rgb(var(--kiki-shadow-ink)/0.35)] outline-none';
+export const DIALOG_PANEL_FRAME =
+  'anim-enter w-full rounded-2xl border border-hairline bg-panel shadow-[0_16px_48px_-16px_rgb(var(--kiki-shadow-ink)/0.35)] outline-none';
+
+export const DIALOG_PANEL_BASE = `${DIALOG_PANEL_FRAME} p-6`;
 
 export const DIALOG_PANEL_SIZES = {
   sm: 'max-w-[520px]',

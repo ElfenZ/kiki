@@ -241,7 +241,7 @@ describe('Models status card, attention, and tabs', () => {
 
     const statusCard = container.querySelector('[data-ai-status-card]')!;
     expect(statusCard).not.toBeNull();
-    expect(statusCard.textContent).toContain('New conversations use GPT-4o');
+    expect(statusCard.querySelector('#st-default-model')?.textContent).toContain('GPT-4o');
     expect(statusCard.textContent).toContain('2 connections, 1 needs attention');
 
     const tabs = [...container.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent?.trim());
@@ -290,7 +290,7 @@ describe('Models status card, attention, and tabs', () => {
     await act(async () => { action('Next: choose models').click(); });
     const model = [...dialog.querySelectorAll('label')].find((label) => label.textContent === 'example-model')!;
     await act(async () => { model.querySelector('input')!.click(); });
-    await act(async () => { action('Add selected (1)').click(); });
+    expect(dialog.querySelector('[data-provider-model-row]')?.textContent).toContain('example-model');
     expect(createProvider).not.toHaveBeenCalled();
     await act(async () => { action('Create provider').click(); });
     expect(createProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -450,17 +450,22 @@ describe('ProvidersSection unified connections list and folds', () => {
     expect(updateModel).not.toHaveBeenCalled();
   });
 
-  it('opens the existing model advanced route from the model’s More menu', async () => {
+  it('opens advanced model settings inside the provider dialog without navigating', async () => {
     await render(<ProvidersSection />, ['/settings/ai?tab=providers&model=gpt-4o']);
     const dialog = () => document.querySelector<HTMLElement>('[data-edit-connection-panel] [role="dialog"]');
-    const more = () => dialog()?.querySelector<HTMLButtonElement>('[data-provider-model-detail] [aria-label="More actions"]') ?? null;
-    await vi.waitFor(() => expect(more()).not.toBeNull());
-    await act(async () => { more()!.click(); });
-    const advanced = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      .find((item) => item.textContent === 'Advanced model settings');
-    await act(async () => { advanced!.click(); });
+    const advanced = () => dialog()?.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]');
+    await vi.waitFor(() => expect(advanced()).toBeDefined());
+    await act(async () => { advanced()!.click(); });
+    expect(advanced()?.getAttribute('aria-selected')).toBe('true');
+    expect(dialog()?.querySelector('[data-generation-editor="model:gpt-4o"]')).not.toBeNull();
+    expect(dialog()?.querySelector('[data-model-pricing-model="gpt-4o"]')).not.toBeNull();
+    expect(document.querySelector('[data-model-detail="gpt-4o"]')).toBeNull();
+  });
+
+  it('still opens the global editor through the model-advanced deep link', async () => {
+    await render(<ProvidersSection />, ['/settings/ai?tab=providers&model-advanced=gpt-4o']);
     await vi.waitFor(() => expect(document.querySelector('[data-model-detail="gpt-4o"]')).not.toBeNull());
-    expect(dialog()).toBeNull();
+    expect(document.querySelector('[data-edit-connection-panel]')).toBeNull();
   });
 
   it('renders unified connections list followed by Command-line agents without a buried decision fold', async () => {
