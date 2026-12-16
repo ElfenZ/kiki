@@ -1619,6 +1619,19 @@ export class TranscriptWireAdapter {
       this.storeStep(stepId, step);
       return [this.ensureTurn(turnId), { op: 'step.upsert', turnId, step }];
     }
+    if (record.type === 'llm.request' && record['kind'] === 'loop') {
+      const turnStep = stringOf(record['turnStep']);
+      const separator = turnStep?.indexOf('.') ?? -1;
+      if (turnStep === undefined || separator < 0) return [];
+      const turnId = turnIdOf(turnStep.slice(0, separator), undefined);
+      if (turnId === undefined) return [];
+      const previous = this.pendingRetryStep(turnId);
+      if (previous?.retry?.phase !== 'backoff' || turnStep.slice(separator + 1) !== String(previous.ordinal)) return [];
+      const step: StepHeader = { ...previous, retry: { ...previous.retry, phase: 'request' } };
+      this.#pendingRetrySteps.delete(turnId);
+      this.storeStep(step.stepId, step);
+      return [{ op: 'step.upsert', turnId, step }];
+    }
     if (record.type === 'turn.step.retrying') {
       const turnId = turnIdOf(record['turnId'], this.#currentTurnId);
       const stepOrdinal = numberOf(record['step']);

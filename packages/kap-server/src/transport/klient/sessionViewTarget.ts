@@ -1,4 +1,4 @@
-import { resyncRequiredReasonSchema, sessionCursorSchema, sessionHistoryRewrittenEventSchema, type SessionCursor, type SessionSnapshotResponse } from '@kiki/protocol';
+import { resyncRequiredReasonSchema, sessionCursorSchema, sessionHistoryRewrittenEventSchema, type AgentStatusUpdatedEvent, type SessionCursor, type SessionSnapshotResponse } from '@kiki/protocol';
 import type { SessionViewSignal } from '@kiki/klient';
 import type { TranscriptEvent } from '@kiki/transcript';
 
@@ -180,14 +180,14 @@ export class SessionViewTarget implements BroadcastTarget {
         return undefined;
       }
       if (envelope.type !== 'agent.status.updated' || envelope.payload === null || typeof envelope.payload !== 'object') return undefined;
-      const event = envelope.payload as { agentId?: unknown; model?: unknown; thinkingEffort?: unknown; phase?: { kind?: unknown; turnId?: unknown; reason?: unknown } };
+      const event = envelope.payload as Omit<AgentStatusUpdatedEvent, 'phase'> & { agentId?: unknown; phase?: { kind?: unknown; turnId?: unknown; reason?: unknown } };
       if (typeof event.agentId !== 'string' || event.agentId === '' || event.agentId === 'main') return undefined;
       const kind = typeof event.phase?.kind === 'string' ? event.phase.kind : undefined;
       let activityChanged = false;
       if (kind !== undefined) {
         const terminal = kind === 'ended' || kind === 'interrupted';
         const status = terminal || kind === 'idle' || kind === 'awaiting_approval' ? kind : 'active';
-        const key = JSON.stringify([status, event.phase?.turnId, terminal ? event.phase?.reason : undefined]);
+        const key = JSON.stringify([status, event.phase?.turnId, terminal ? event.phase?.reason : undefined, event.turn_retry]);
         activityChanged = this.rosterActivity.get(event.agentId) !== key;
         if (activityChanged) this.rosterActivity.set(event.agentId, key);
       }

@@ -20,6 +20,7 @@ import {
   ISessionManager,
   IWorkspaceInstanceManager,
   LifecycleScope,
+  LlmRequest,
   SessionInteractionService,
   StateRegistry,
   type AgentMeta,
@@ -118,7 +119,7 @@ describe('descriptor birth', () => {
 });
 
 describe('bindSessionTranscript', () => {
-  it('shows the retry on the running step and clears it on completion', async () => {
+  it('advances a same-step retry on a live llm.request and clears it on completion', async () => {
     const agents = new FakeAgents();
     const main = agents.add('main');
     const store = new TranscriptStore('step-retry');
@@ -130,7 +131,12 @@ describe('bindSessionTranscript', () => {
     };
     main.bus.emit(new TurnPrompt({ turnId: 1, promptId: 'p1', input: [{ type: 'text', text: 'start' }], origin: { kind: 'user' } }));
     main.bus.emit(new TurnStepRetrying({ turnId: 1, step: 1, ...retry }));
-    expect(transcript.getTurn('t1')?.steps[0]).toMatchObject({ state: 'running', retry });
+    expect(transcript.getTurn('t1')?.steps[0]).toMatchObject({ state: 'running', retry: { ...retry, phase: 'backoff' } });
+    main.bus.emit(new LlmRequest({
+      kind: 'loop', turnStep: '1.1', provider: 'test', model: 'test',
+      systemPromptHash: 'prompt', toolsHash: 'tools', toolSelect: false, messageCount: 1,
+    }));
+    expect(transcript.getTurn('t1')?.steps).toMatchObject([{ state: 'running', retry: { ...retry, phase: 'request' } }]);
     main.bus.emit(new TurnStepCompleted({ turnId: 1, step: 1 }));
     const step = transcript.getTurn('t1')?.steps[0];
     expect(step?.state).toBe('completed');

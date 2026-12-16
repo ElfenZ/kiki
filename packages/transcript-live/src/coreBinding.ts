@@ -281,6 +281,11 @@ export function bindSessionTranscript(
 
   const processEvent = (agentId: string, event: TranscriptWireRecord): void => {
     if (event.type === 'context.spliced') return;
+    if (event.type === 'llm.request') {
+      const { type, time, kind, turnStep } = event;
+      applyFacts(agentId, wireAdapterFor(agentId).add({ type, time, kind, turnStep }));
+      return;
+    }
     if (event.type === 'prompt.steer_accepted' || event.type === 'prompt.enqueued') {
       const facts = wireAdapterFor(agentId).add(event);
       applyFacts(agentId, facts);

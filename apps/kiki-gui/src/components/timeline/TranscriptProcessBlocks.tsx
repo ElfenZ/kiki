@@ -65,6 +65,7 @@ import {
 import { SubagentResultSummary, useInvocationDetails } from './SubagentInvocationView';
 import {
   CompactionRecoveryContext,
+  formatTurnRetry,
   InvocationContext,
   latestLineOf,
   NoticePlacementCtx,
@@ -345,6 +346,7 @@ function SubagentCompactCard({
   status,
   error,
   summary,
+  retryLine,
   elapsed,
   depth,
   toolCalls,
@@ -361,6 +363,7 @@ function SubagentCompactCard({
   status: AgentTreeNode['status'] | SubagentBlock['status'];
   error: string | undefined;
   summary: string | undefined;
+  retryLine?: ReactNode;
   elapsed: number | undefined;
   depth: number;
   toolCalls: SubagentToolCalls;
@@ -382,8 +385,9 @@ function SubagentCompactCard({
       {line === undefined || line === '' ? null : <> · {line}</>}
     </>
   );
-  const combinedBody = (errorOpen && hasErrorBody) || invocationBody !== undefined ? (
+  const combinedBody = retryLine !== undefined || (errorOpen && hasErrorBody) || invocationBody !== undefined ? (
     <>
+      {retryLine}
       {errorOpen && hasErrorBody ? (
         <div className={`${ACTIVITY_BODY_INDENT} mt-1 flex max-w-full items-start gap-1 rounded-md bg-ink/[0.04] px-3 py-1.5 text-ink-soft`}>
           <p
@@ -533,7 +537,8 @@ export const SubagentCard = memo(function SubagentCard({
   onToggleForm?: (agentId: string, form: SubagentCardForm) => void;
   superseded?: boolean;
 }) {
-  const { t, tp, locale } = useI18n();
+  const i18n = useI18n();
+  const { t, tp, locale } = i18n;
   const batchLimit = getSubagentScaleConfig().inlineBatchPreviewLimit;
   const [childrenVisibleLimit, setChildrenVisibleLimit] = useState(batchLimit);
   const node = forest?.byId[block.subagentId];
@@ -543,6 +548,12 @@ export const SubagentCard = memo(function SubagentCard({
   const status = displayStatus ?? (isLatestRun ? effectiveSubagentStatus(block, forest) : block.status);
   const elapsed = useSubagentElapsed(block, node, status, isLatestRun);
   const runIsLive = status === 'running' || status === 'background' || status === 'suspended';
+  const retry = isLatestRun && runIsLive && !superseded ? node?.turnRetry : undefined;
+  const retryLine = retry === undefined ? undefined : (
+    <p data-subagent-retry className={`${depth > 0 ? ACTIVITY_BODY_INDENT : 'pl-4'} text-[12px] leading-5 text-amber-ink [overflow-wrap:anywhere]`}>
+      {formatTurnRetry(retry, i18n)}
+    </p>
+  );
   const model = isLatestRun ? (node?.model ?? block.model) : block.model;
   const rawExecutorId = block.executorId ?? (isLatestRun ? node?.executorId : undefined);
   const externalExecutor = rawExecutorId !== undefined && !isNativeExecutor(rawExecutorId);
@@ -632,6 +643,7 @@ export const SubagentCard = memo(function SubagentCard({
         status={status}
         error={runError}
         summary={runSummary}
+        retryLine={retryLine}
         elapsed={elapsed}
         depth={depth}
         toolCalls={toolCalls}
@@ -699,6 +711,7 @@ export const SubagentCard = memo(function SubagentCard({
             >
               {body}
             </button>
+            {retryLine}
             {hasFullError && node?.turnOutcome === undefined ? (
               <div className={`mt-0.5 ${depth > 0 ? 'pl-[26px]' : 'pl-4'}`}>
                 <button

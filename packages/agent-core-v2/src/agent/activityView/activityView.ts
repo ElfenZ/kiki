@@ -37,6 +37,7 @@ export interface ActivityTurnState {
   readonly ending: boolean;
   readonly endingReason?: 'aborted' | 'max_steps' | 'error';
   readonly retry?: ActivityRetryState;
+  readonly modelRetry?: Omit<ActivityRetryState, 'nextAttempt'> & { readonly phase: 'backoff' | 'request' };
   readonly pendingApprovals: readonly ApprovalRef[];
   readonly activeToolCalls: readonly ToolCallRef[];
   readonly since: number;

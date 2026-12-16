@@ -15,6 +15,7 @@ import {
   TurnStepInterrupted,
 } from '#/agent/loop/turnEvents';
 import { TurnEnded, turnKey } from '#/agent/loop/turnOps';
+import { LlmRequest } from '#/agent/llmRequester/llmRequestOps';
 import { TurnStepRetrying } from '#/agent/stepRetry/stepRetryService';
 import { ToolCallStarted, ToolProgress, ToolResultEvent } from '#/agent/toolExecutor/toolExecutorEvents';
 import {
@@ -128,9 +129,15 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
 
     this._register(this.eventBus.subscribe(TurnStarted, (e) => this.onTurnStarted(e.turnId, e.origin)));
     this._register(this.eventBus.subscribe(TurnStepStarted, (e) => this.onStepStarted(e.step)));
-    this._register(this.eventBus.subscribe(AssistantDelta, () => this.onDelta('assistant')));
-    this._register(this.eventBus.subscribe(ThinkingDelta, () => this.onDelta('thinking')));
-    this._register(this.eventBus.subscribe(ToolCallDelta, () => this.onDelta('tool_call')));
+    this._register(this.eventBus.subscribe(LlmRequest, (e) => {
+      const t = this.turn;
+      if (t?.modelRetry?.phase !== 'backoff' || e.kind !== 'loop' || e.turnStep !== `${t.turnId}.${t.step}`) return;
+      t.modelRetry = { ...t.modelRetry, phase: 'request' };
+      this.publish();
+    }));
+    this._register(this.eventBus.subscribe(AssistantDelta, (e) => this.onDelta('assistant', e)));
+    this._register(this.eventBus.subscribe(ThinkingDelta, (e) => this.onDelta('thinking', e)));
+    this._register(this.eventBus.subscribe(ToolCallDelta, (e) => this.onDelta('tool_call', e)));
     this._register(
       this.eventBus.subscribe(ToolCallStarted, (e) => this.onToolCallStarted(e.toolCallId, e.name)),
     );
@@ -159,6 +166,7 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
       this.eventBus.subscribe(TurnStepRetrying, (e) => {
         this.touchActivity();
         this.mutateTurn((t) => {
+          if (t.turnId !== e.turnId) return;
           t.phase = 'retrying';
           t.stream = undefined;
           t.retry = {
@@ -169,16 +177,20 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
             errorName: e.errorName,
             statusCode: e.statusCode,
           };
+          const { nextAttempt: _, ...retry } = t.retry;
+          t.modelRetry = { ...retry, phase: 'backoff' };
         });
       }),
     );
     this._register(
-      this.eventBus.subscribe(TurnStepCompleted, () => {
+      this.eventBus.subscribe(TurnStepCompleted, (e) => {
         this.touchActivity();
         this.mutateTurn((t) => {
+          if (t.turnId !== e.turnId) return;
           t.phase = 'running';
           t.stream = undefined;
           t.retry = undefined;
+          t.modelRetry = undefined;
         });
       }),
     );
@@ -427,6 +439,9 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
   private onStepStarted(step: number): void {
     this.touchActivity();
     this.mutateTurn((t) => {
+      if (step > t.step) {
+        t.modelRetry = t.modelRetry?.phase === 'backoff' ? { ...t.modelRetry, phase: 'request' } : undefined;
+      }
       t.step = step;
       t.phase = 'running';
       t.stream = undefined;
@@ -441,13 +456,22 @@ export class AgentActivityView extends Disposable implements IAgentActivityView 
       if (t.turnId !== turnId) return;
       t.ending = true;
       t.endingReason = reason;
+      t.modelRetry = undefined;
     });
   }
 
-  private onDelta(stream: 'assistant' | 'thinking' | 'tool_call'): void {
+  private onDelta(
+    stream: 'assistant' | 'thinking' | 'tool_call',
+    event: { readonly turnId: number; readonly step?: number },
+  ): void {
     this.touchActivity();
     const t = this.turn;
-    if (t === undefined || (t.phase === 'streaming' && t.stream === stream && t.retry === undefined)) return;
+    if (t === undefined) return;
+    const retry = t.modelRetry;
+    const retryStarted = retry?.phase === 'backoff' && t.turnId === event.turnId &&
+      (event.step === undefined || event.step === t.step);
+    if (t.phase === 'streaming' && t.stream === stream && t.retry === undefined && !retryStarted) return;
+    if (retryStarted) t.modelRetry = { ...retry, phase: 'request' };
     t.phase = 'streaming';
     t.stream = stream;
     t.retry = undefined;
@@ -517,6 +541,7 @@ class MutableTurn {
   ending = false;
   endingReason: EndingReason | undefined;
   retry: ActivityRetryState | undefined;
+  modelRetry: ActivityTurnState['modelRetry'];
   readonly pendingApprovals = new Map<string, ApprovalRef>();
   readonly activeToolCalls = new Map<string, ToolCallRef>();
   readonly since = Date.now();
@@ -536,6 +561,7 @@ class MutableTurn {
       ending: this.ending,
       endingReason: this.endingReason,
       retry: this.retry,
+      modelRetry: this.modelRetry,
       pendingApprovals: [...this.pendingApprovals.values()],
       activeToolCalls: [...this.activeToolCalls.values()],
       since: this.since,
@@ -563,7 +589,7 @@ function activityEqual(a: AgentActivityState, b: AgentActivityState): boolean {
     ) {
       return false;
     }
-    if (ta.retry?.nextAttempt !== tb.retry?.nextAttempt) return false;
+    if (ta.retry?.nextAttempt !== tb.retry?.nextAttempt || ta.modelRetry !== tb.modelRetry) return false;
   }
   if ((a.lastTurn === undefined) !== (b.lastTurn === undefined)) return false;
   if (a.lastTurn !== undefined && b.lastTurn !== undefined) {

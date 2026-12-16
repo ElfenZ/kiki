@@ -29,7 +29,7 @@ import { clearNavHistory, getCurrentVisit, recordNavigation } from '../lib/navHi
 import { getReadingSnapshot, saveReadingSnapshot, timelineSnapshotKey, type TimelineReadingSnapshot } from '../lib/navViewState';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { ApprovalDecision, QuestionAnswer } from '@kiki/protocol';
+import { snapshotSubagentSchema, type ApprovalDecision, type QuestionAnswer } from '@kiki/protocol';
 import { projectPresentedText, type AgentTranscriptSnapshot, type ContentRef } from '@kiki/transcript';
 
 import {
@@ -53,6 +53,7 @@ import {
   mergeResponseThinking,
   projectAgentTranscriptView,
   sessionAgentForestFromAgentSnapshots,
+  SessionAgentForestQuery,
   type AgentForest,
   type AgentTreeNode,
   type Block,
@@ -7824,7 +7825,7 @@ describe('subagent timeline dual form (G-4)', () => {
   function lifecycleSubagentBlock(
     subagentId: string,
     overrides: Partial<Extract<Block, { kind: 'subagent' }>> = {},
-  ): Block {
+  ): Extract<Block, { kind: 'subagent' }> {
     return subagentBlock({
       subagentId,
       parentAgentId: 'main',
@@ -8252,6 +8253,41 @@ describe('subagent timeline dual form (G-4)', () => {
       flushSync(() => { click(card()!.querySelector('[data-card-expand]')!); });
     });
     expect(card()?.getAttribute('data-card-form')).toBe('full');
+  });
+
+  it('renders per-agent roster retry progress in full and compact cards without child transcripts', async () => {
+    const { root, container } = makeRoot();
+    const blocks = ['agent-retry', 'agent-sibling'].map((subagentId) => lifecycleSubagentBlock(subagentId, {
+      status: 'running', endedAt: undefined, summary: undefined,
+    }));
+    const retry = { phase: 'backoff', failedAttempt: 1, maxAttempts: 5, delayMs: 4_000, statusCode: 503 } as const;
+    const forest = new SessionAgentForestQuery();
+    const snapshots = new Map<string, AgentTranscriptSnapshot>();
+    const render = (turnRetry?: { phase: 'backoff' | 'request' }, terminal = false) => {
+      const roster = blocks.map(({ subagentId }) => snapshotSubagentSchema.parse({
+        id: subagentId, agent_id: subagentId, session_id: 'session_test', kind: 'subagent',
+        description: subagentId, parent_agent_id: 'main', live: true,
+        status: subagentId === 'agent-retry' && terminal ? 'completed' : 'running',
+        activity_status: subagentId === 'agent-retry' && terminal ? 'completed' : 'running',
+        turn_retry: subagentId === 'agent-retry' && turnRetry !== undefined ? { ...retry, ...turnRetry } : undefined,
+      }));
+      const state = transcriptState(blocks, { snapshotSubagents: roster });
+      return renderSettled(root, transcriptEl(state, { forest: forest.read(snapshots, roster), onOpenAgent: () => {} }));
+    };
+    const retryLine = () => container.querySelector('[data-subagent-id="agent-retry"] [data-subagent-retry]');
+    await render(retry);
+    expect(retryLine()?.textContent).toBe('Provider error (503) — retry 1/5 in 4.0s');
+    expect(retryLine()?.closest('[data-card-form]')?.getAttribute('data-card-form')).toBe('compact');
+    await render({ phase: 'request' });
+    expect(retryLine()?.textContent).toBe('Provider error (503) — retry 1/5 in progress');
+    const expand = container.querySelector('[data-card-expand="agent-retry"]')!;
+    await act(async () => { flushSync(() => click(expand)); });
+    expect(retryLine()?.closest('[data-card-form]')?.getAttribute('data-card-form')).toBe('full');
+    expect(container.querySelector('[data-subagent-id="agent-sibling"] [data-subagent-retry]')).toBeNull();
+    await render();
+    expect(retryLine()).toBeNull();
+    await render(retry, true);
+    expect(retryLine()).toBeNull();
   });
 
   it('lets the user expand a terminal card and keeps it expanded', async () => {

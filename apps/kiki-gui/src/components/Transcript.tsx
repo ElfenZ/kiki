@@ -262,6 +262,7 @@ import { formatWorkingDuration } from './composerWorking';
 import { NestedFoldContext, NestedFoldStore } from './timeline/nestedFold';
 import {
   CompactionRecoveryContext,
+  formatTurnRetry,
   InvocationContext,
   latestLineOf,
   NoticePlacementCtx,
@@ -3237,22 +3238,13 @@ const TurnStatusLine = memo(function TurnStatusLine({
   startedAt: number | undefined;
   retry?: TurnRetryInfo;
 }) {
-  const { t, time } = useI18n();
+  const i18n = useI18n();
+  const { t } = i18n;
   const formatTurnElapsed = useCallback(
     (elapsedMs: number) => (elapsedMs >= TURN_CLOCK_AFTER_MS ? formatWorkingDuration(elapsedMs, t) : ''),
     [t],
   );
-  let retryText: string | undefined;
-  if (retry !== undefined) {
-    const values = {
-      cause: retry.statusCode !== undefined ? String(retry.statusCode) : (retry.errorName ?? '?'),
-      attempt: String(retry.failedAttempt),
-      max: String(retry.maxAttempts),
-    };
-    retryText = retry.phase === 'request'
-      ? t('transcript.turnRetryingRequest', values)
-      : t('transcript.turnRetrying', { ...values, delay: time.formatDuration(retry.delayMs) });
-  }
+  const retryText = retry === undefined ? undefined : formatTurnRetry(retry, i18n);
   return (
     <div
       role="status"

@@ -2967,6 +2967,7 @@ export class SessionEventBroadcaster {
         const wireEvent = {
           type: 'agent.status.updated',
           phase,
+          turn_retry: agentId === MAIN_AGENT_ID ? undefined : snapshot.turn?.modelRetry,
           agentId,
           sessionId,
         } as unknown as Event;
@@ -3885,6 +3886,7 @@ const VOLATILE_SIGNAL_TYPES = [
 const volatileSignalTypeSet: ReadonlySet<string> = new Set(VOLATILE_SIGNAL_TYPES);
 
 const TRANSCRIPT_ONLY_STATE_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'llm.request',
   'turn.prompt',
   'turn.steer',
   'context.clear',

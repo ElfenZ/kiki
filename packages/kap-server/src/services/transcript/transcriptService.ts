@@ -192,7 +192,6 @@ const VALID_OUTCOME_REF = /^agent-outcomes\/[a-f0-9-]+\.json$/;
 const PERSISTED_TASK_SUMMARY_MAX_BYTES = 4 << 20;
 const PERSISTED_TASK_OUTPUT_TAIL_BYTES = 4 * 1024;
 const WINDOW_OPAQUE_RECORDS = [
-  'llm.request',
   'profile.dynamic_snapshot',
   'llm.tools_snapshot',
   'hook.step.prepared',
@@ -206,6 +205,7 @@ const WINDOW_OPAQUE_RECORDS = [
   prefix: Buffer.from(`{"type":"${type}",`), record: { type },
 }));
 const WINDOW_OPAQUE_TYPE_SET = new Set(WINDOW_OPAQUE_RECORDS.map(entry => entry.record.type));
+const LLM_REQUEST_PREFIX = Buffer.from('{"type":"llm.request",');
 const PROFILE_BIND_PREFIX = Buffer.from('{"type":"profile.bind",');
 const MODEL_SWITCH_PREFIX = Buffer.from('{"type":"agent.model_switch",');
 const WINDOW_SLIM_MIN_BYTES = 2048;
@@ -385,7 +385,8 @@ function slimWindowRecord(line: Buffer): ContextRecord | undefined {
     !isProfileBind &&
     line.length >= MODEL_SWITCH_PREFIX.length &&
     line.subarray(0, MODEL_SWITCH_PREFIX.length).equals(MODEL_SWITCH_PREFIX);
-  if (!isProfileBind && !isModelSwitch) return undefined;
+  const isLlmRequest = line.subarray(0, LLM_REQUEST_PREFIX.length).equals(LLM_REQUEST_PREFIX);
+  if (!isProfileBind && !isModelSwitch && !isLlmRequest) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(line.toString('utf8'));
@@ -394,6 +395,9 @@ function slimWindowRecord(line: Buffer): ContextRecord | undefined {
   }
   if (parsed === null || typeof parsed !== 'object') return undefined;
   const record = parsed as Record<string, unknown>;
+  if (isLlmRequest && record['type'] === 'llm.request') {
+    return { type: 'llm.request', kind: record['kind'], turnStep: record['turnStep'], time: record['time'] };
+  }
   if (isProfileBind && record['type'] === 'profile.bind') {
     const factId = transcriptWireFactId(record as TranscriptWireRecord);
     const slim: Record<string, unknown> & { type: string } = { type: 'profile.bind' };

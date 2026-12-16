@@ -25,6 +25,7 @@ import { contentRefSchema } from '@kiki/transcript';
 
 import { approvalRequestSchema } from '../approval';
 import { restContextBreakdownSchema } from '../context-usage';
+import { activeModelRetrySchema } from '../events';
 import { messageSchema } from '../message';
 import { questionRequestSchema } from '../question';
 import { sessionSchema } from '../session';
@@ -73,6 +74,7 @@ export const snapshotSubagentSchema = /* @__PURE__ */ taskSchema.extend({
   /** Immutable agent birth, not task/run start; absent for legacy identities. */
   created_at: taskSchema.shape.created_at.optional(),
   live: z.boolean().optional(),
+  turn_retry: activeModelRetrySchema.optional(),
   activity_status: z.enum(['unknown', 'idle', 'running', 'suspended', 'completed', 'failed', 'cancelled', 'lost']).optional(),
   status_source: z.enum(['metadata', 'runtime']).optional(),
   name_source: z.enum(['user_label', 'collaboration_task', 'profile', 'task', 'unreported']).optional(),

@@ -608,6 +608,17 @@ export type AgentPhase =
       readonly at: number;
     };
 
+export const activeModelRetrySchema = /* @__PURE__ */ z.object({
+  phase: z.enum(['backoff', 'request']),
+  failedAttempt: z.number(),
+  maxAttempts: z.number(),
+  delayMs: z.number(),
+  errorName: z.string().optional(),
+  statusCode: z.number().optional(),
+});
+
+export type ActiveModelRetry = z.infer<typeof activeModelRetrySchema>;
+
 export interface AgentStatusUpdatedEvent {
   readonly type: 'agent.status.updated';
   readonly model?: string;
@@ -628,6 +639,7 @@ export interface AgentStatusUpdatedEvent {
   readonly permission?: PermissionMode;
   readonly usage?: UsageStatus;
   readonly phase?: AgentPhase;
+  readonly turn_retry?: ActiveModelRetry;
 }
 
 export interface AgentCreatedEvent {
@@ -1933,6 +1945,7 @@ export const agentStatusUpdatedEventSchema = z.object({
   permission: permissionModeSchema.optional(),
   usage: usageStatusSchema.optional(),
   phase: agentPhaseSchema.optional(),
+  turn_retry: activeModelRetrySchema.optional(),
 }) satisfies z.ZodType<AgentStatusUpdatedEvent>;
 
 export const agentCreatedEventSchema = z.object({
