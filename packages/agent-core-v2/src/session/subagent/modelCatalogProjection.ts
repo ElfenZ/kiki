@@ -11,6 +11,7 @@ import { ErrorCodes, isError2 } from '#/errors';
 import type { IModelService } from '#/kosong/model/model';
 
 import { assertSubagentModelNotDenied, INHERIT_MODEL_ALIAS, resolveInheritedModelAlias, usesAutoModel } from './configSection';
+import { assertSubagentModelAvailable } from './modelAvailability';
 import { roleConstraintsFromProfile, roleHasModelConstraints, roleModelAllowed } from './modelConstraints';
 
 export type ProfileModelMenuInput = Pick<AgentProfile,
@@ -57,7 +58,10 @@ export function projectProfileModelMenu(
       if (options.executorCapabilityCatalog?.models.state === 'ready' && executorModels !== undefined &&
           (identity === undefined || !executorModels.has(identity))) return false;
       if (!roleModelAllowed(alias, constraints, native ? models : undefined)) return false;
-      if (position === 'sub') assertSubagentModelNotDenied(config, alias, native ? models : undefined);
+      if (position === 'sub') {
+        assertSubagentModelNotDenied(config, alias, native ? models : undefined);
+        assertSubagentModelAvailable(config, alias, native ? models : undefined);
+      }
       return true;
     } catch {
       return false;

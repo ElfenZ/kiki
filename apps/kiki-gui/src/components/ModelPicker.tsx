@@ -12,7 +12,7 @@ import { useCallback, useMemo, type ReactNode } from 'react';
 import type { ModelAliasCatalogItem, ModelCatalogItem } from '@kiki/protocol';
 
 import { useI18n } from '../i18n';
-import { buildAliasModelOptions, buildCatalogModelOptions, useProviderGroupLabel } from './modelSelectOptions';
+import { buildAliasModelOptions, buildCatalogModelOptions, useModelPickerProviders } from './modelSelectOptions';
 import { SearchableSelect, type SearchableSelectOption } from './SearchableSelect';
 import { FORM_SELECT_TRIGGER } from './settings/SettingsPrimitives';
 
@@ -35,6 +35,8 @@ export function buildModelPickerOptions(
     groupLabel,
     currentId,
     preserveValues = [],
+    disabledProviders,
+    availabilityUnknown,
   }: {
     readonly aliases?: readonly ModelAliasCatalogItem[];
     readonly allowInherit?: boolean;
@@ -45,14 +47,19 @@ export function buildModelPickerOptions(
     readonly groupLabel?: (providerId: string) => string;
     readonly currentId?: string;
     readonly preserveValues?: readonly string[];
+    readonly disabledProviders?: ReadonlySet<string>;
+    readonly availabilityUnknown?: boolean;
   } = {},
 ): SearchableSelectOption[] {
+  const catalogOptions = buildCatalogModelOptions(models, t, {
+    groupLabel,
+    currentId,
+    disabledProviders,
+    availabilityUnknown,
+    retainIds: new Set(preserveValues.map((value) => value.trim())),
+  });
   const aliasOptions = buildAliasModelOptions(aliases, models, t, { groupLabel, currentId });
-  const catalogOptions = buildCatalogModelOptions(models, t, { groupLabel, currentId });
-  const known = new Set<string>([
-    ...aliasOptions.map((option) => option.value),
-    ...catalogOptions.map((option) => option.value),
-  ]);
+  const known = new Set<string>([...aliasOptions.map((option) => option.value), ...catalogOptions.map((option) => option.value)]);
   if (unsetLabel !== undefined) known.add('');
   if (allowInherit) known.add('inherit');
 
@@ -204,7 +211,7 @@ export function ModelPicker(props: ModelPickerProps) {
     rawAliasTrigger = false,
   } = props;
   const { t } = useI18n();
-  const groupLabel = useProviderGroupLabel();
+  const { groupLabel, disabledProviders, availabilityUnknown } = useModelPickerProviders();
   const isMultiple = props.multiple === true;
 
   const preserveValues = useMemo(
@@ -219,11 +226,19 @@ export function ModelPicker(props: ModelPickerProps) {
     [explicitOptions, aliases, models, t, groupLabel, currentId],
   );
 
+  const retainedIds = useMemo(() => new Set(preserveValues.map((value) => value.trim())), [preserveValues]);
+
   const catalogOptions = useMemo(
     () => (explicitOptions !== undefined
       ? EMPTY_SELECT_OPTIONS
-      : buildCatalogModelOptions(models, t, { groupLabel, currentId })),
-    [explicitOptions, models, t, groupLabel, currentId],
+      : buildCatalogModelOptions(models, t, {
+        groupLabel,
+        currentId,
+        disabledProviders,
+        availabilityUnknown,
+        retainIds: retainedIds,
+      })),
+    [explicitOptions, models, t, groupLabel, currentId, disabledProviders, availabilityUnknown, retainedIds],
   );
 
   const catalogKnownIds = useMemo(

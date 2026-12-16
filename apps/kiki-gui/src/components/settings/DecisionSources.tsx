@@ -35,7 +35,7 @@ import { FeedbackLine, SaveStatus, type Feedback } from '../controls';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { useDirtyReporter, useGuardedNavigate } from '../dirtyGuard';
 import { useMemoryAdvisor } from '../memory/useMemoryAdvisor';
-import { buildCatalogModelOptions, useProviderGroupLabel } from '../modelSelectOptions';
+import { buildCatalogModelOptions, useModelPickerProviders } from '../modelSelectOptions';
 import { ModelPicker } from '../ModelPicker';
 import { hostLabel } from '../providerPresets';
 import type { SearchableSelectOption } from '../SearchableSelect';
@@ -87,7 +87,7 @@ export function DecisionSourcePicker({ id, consumer, value, onChange, disabled, 
   const { t } = useI18n();
   const providersQuery = useQuery(providersQueryOptions(client));
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: () => client.listModels(), staleTime: 60_000 });
-  const groupLabel = useProviderGroupLabel();
+  const { groupLabel, disabledProviders, availabilityUnknown } = useModelPickerProviders();
   const providers = providersQuery.data?.items;
   const models = modelsQuery.data?.items ?? [];
   // Only once both lists have loaded can a saved source be called missing.
@@ -146,7 +146,12 @@ export function DecisionSourcePicker({ id, consumer, value, onChange, disabled, 
         });
       }
     }
-    const chat = buildCatalogModelOptions(models, t, { groupLabel }).map((option) => ({
+    const chat = buildCatalogModelOptions(models, t, {
+      groupLabel,
+      disabledProviders,
+      availabilityUnknown,
+      retainIds: value?.kind === 'model' ? new Set([value.model]) : undefined,
+    }).map((option) => ({
       ...option, value: `model:${option.value}`, group: `${t('st.decision.picker.groupChat')} · ${option.group ?? ''}`,
     }));
     const list: SearchableSelectOption[] = [{ value: '', label: t('st.decision.picker.none') }, ...decision, ...chat];
@@ -157,7 +162,7 @@ export function DecisionSourcePicker({ id, consumer, value, onChange, disabled, 
       });
     }
     return list;
-  }, [providers, models, consumer, t, groupLabel, value, current, modelsQuery.isPending]);
+  }, [providers, models, consumer, t, groupLabel, disabledProviders, availabilityUnknown, value, current, modelsQuery.isPending]);
   const chatLabel = (modelId: string) => models.find((item) => item.id === modelId)?.display_name;
   const protocolName = (protocol: NonNullable<Extract<DecisionSource, { kind: 'connection' }>['protocol']>) => t(`st.decision.protocol.${protocol}`);
   return (
@@ -332,8 +337,8 @@ export function DecisionSourceField({
       await write(next);
       if (next === null || next.kind !== 'connection' || decisionSourceValue(next) !== connectionTargetKey) setModelDraft(null);
       ping();
-    } catch (cause) {
-      setFeedback({ tone: 'error', text: t('st.decision.saveFailed', { detail: errorText(locale, cause) }) });
+    } catch (error) {
+      setFeedback({ tone: 'error', text: t('st.decision.saveFailed', { detail: errorText(locale, error) }) });
     } finally {
       setBusy(false);
     }

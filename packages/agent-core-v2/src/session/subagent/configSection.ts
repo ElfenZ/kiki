@@ -12,6 +12,7 @@ import {
 import { registerConfigSection } from '#/app/config/configSectionContributions';
 import { collectRemovedKeyDiagnostics } from '#/app/config/deprecations';
 import type { IModelService } from '#/kosong/model/model';
+import { assertSubagentModelAvailable } from './modelAvailability';
 
 import {
   assertRoleBindingConstraints,
@@ -364,6 +365,7 @@ export function resolveSubagentBinding(
       : undefined) ??
     (selectedModel === INHERIT_MODEL_ALIAS ? normalized(callerBinding?.thinkingEffort) : undefined);
   assertSubagentModelNotDenied(config, model, models);
+  if (selectedModel !== INHERIT_MODEL_ALIAS) assertSubagentModelAvailable(config, model, models);
   const layers = target?.constraintLayers;
   if (layers !== undefined && layers.length > 0) {
     for (const layer of layers) {

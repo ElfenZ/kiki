@@ -8,7 +8,7 @@ import { IModelService } from '#/kosong/model/model';
 import { IModelCatalog } from '#/kosong/model/catalog';
 import { UNKNOWN_CAPABILITY } from '#/kosong/contract/capability';
 import { HostProcessService } from '#/os/backends/node-local/hostProcessService';
-import { SubagentConfigSchema } from '#/session/subagent/configSection';
+import { resolveSubagentBinding, SubagentConfigSchema } from '#/session/subagent/configSection';
 import { autoModelCandidates, weightedAutoModel, requireAutoModelChoice } from '#/session/subagent/autoModel';
 import { resolveAutoModelScript, runAutoModelScript } from '#/session/subagent/autoModelScript';
 import { resolveAutoModelPlugin, runAutoModelPlugin } from '#/session/subagent/autoModelPlugin';
@@ -61,6 +61,31 @@ describe('first-dispatch model selectors', () => {
     expect(autoModelCandidates(profile, undefined, input)).toEqual([{ alias: 'fast', when: undefined, thinking_effort: 'high' }]);
     expect(autoModelCandidates(profile, 'high', input).map((candidate) => candidate.alias)).toEqual(['fast', 'deep', 'missing']);
     expect(autoModelCandidates(profile, 'low', input)).toEqual([]);
+  });
+
+  it('skips models whose provider or entry is switched off', () => {
+    const ix = new TestInstantiationService();
+    services.push(ix);
+    const values: Record<string, unknown> = {
+      providers: { open: { type: 'openai' }, closed: { type: 'openai', pickerEnabled: false } },
+    };
+    ix.stub(IConfigService, { get: <T>(key: string) => values[key] as T });
+    ix.stub(IModelService, {
+      list: () => ({ a: { providerId: 'open' }, b: { providerId: 'closed' }, c: { providerId: 'open', pickerEnabled: false } }),
+      get: (id: string) => ({ a: { providerId: 'open' }, b: { providerId: 'closed' }, c: { providerId: 'open', pickerEnabled: false } })[id as 'a'],
+      resolveId: (id) => id,
+    });
+    ix.stub(IModelCatalog, { get: (id) => ({ id, name: id, aliases: [], protocol: 'openai', headers: {},
+      capabilities: { ...UNKNOWN_CAPABILITY, thinking: true }, maxContextSize: 1000, supportEfforts: ['high'],
+      defaultEffort: 'high', alwaysThinking: false, providerName: 'example',
+      imagePolicy: { acceptedTypes: new Set(['image/png']), convertUnsupported: 'off' }, authProvider: { getAuth: async () => undefined },
+    }) });
+    ix.stub(IAgentExecutorRegistry, {});
+    const input = { config: ix.get(IConfigService), models: ix.get(IModelService), modelCatalog: ix.get(IModelCatalog), executors: ix.get(IAgentExecutorRegistry) };
+    const profile = normalizeAgentProfile({ name: 'helper', modelAlias: 'a',
+      modelProfiles: [{ alias: 'b', when: 'x' }, { alias: 'c', when: 'y' }], systemPrompt: () => '' });
+    expect(autoModelCandidates(profile, 'high', input).map((candidate) => candidate.alias)).toEqual(['a']);
+    expect(() => resolveSubagentBinding(input.config, { modelAlias: 'b' }, profile, input.models)).toThrow(/unavailable/);
   });
 
   it('rechecks normalized external identities and keeps explicit effort', () => {

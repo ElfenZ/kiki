@@ -5,6 +5,7 @@ import { sortThinkingEffortsForDisplay } from '@kiki/session-core/settings';
 import { useI18n } from '../../../i18n';
 import { Icon } from '../../icons';
 import { buildModelPickerOptions, ModelPicker as SharedModelPicker } from '../../ModelPicker';
+import { isModelPickerEnabled, useModelPickerProviders } from '../../modelSelectOptions';
 import { SearchableSelect, type SearchableSelectOption } from '../../SearchableSelect';
 import { FORM_SELECT_TRIGGER } from '../SettingsPrimitives';
 import type { NamedAgentExecutorField } from '@kiki/protocol';
@@ -84,7 +85,8 @@ export function AliasChips({ id, values, onChange, models, disabled, addLabel, c
   disabled?: boolean; addLabel: string; choices?: readonly SearchableSelectOption[];
 }) {
   const { t } = useI18n();
-  const known = new Set(models.map((model) => model.id));
+  const { disabledProviders } = useModelPickerProviders();
+  const byId = new Map(models.map((model) => [model.id, model]));
   const triggerLabel = <span className="inline-flex items-center gap-1"><Icon name="plus" size={12} />{addLabel}</span>;
   const buttonClassName = 'inline-flex h-7 items-center rounded-md px-2 text-[12px] text-ink-soft hover:bg-ink/[0.04] hover:text-ink disabled:opacity-50';
   const commitAlias = (next: string) => {
@@ -93,12 +95,16 @@ export function AliasChips({ id, values, onChange, models, disabled, addLabel, c
   };
   return <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-alias-chips={id}>
     {values.map((alias) => {
-      const missing = models.length > 0 && !known.has(alias) && alias !== '*';
+      const entry = byId.get(alias);
+      const absent = models.length > 0 && entry === undefined && alias !== '*';
+      const stopped = entry !== undefined && !isModelPickerEnabled(entry, disabledProviders);
+      const missing = absent || stopped;
       return <span key={alias} data-alias-chip={alias} data-alias-missing={missing ? 'true' : undefined}
-        title={missing ? t('st.profiles.aliasMissingTitle', { alias }) : alias}
+        title={absent ? t('st.profiles.aliasMissingTitle', { alias }) : stopped ? t('composer.modelDisabled') : alias}
         className={`inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border pl-2 pr-0.5 font-mono text-[11.5px] ${missing ? 'border-amber-ink/40 text-amber-ink' : 'border-hairline text-ink'}`}>
         {missing ? <Icon name="warning" size={12} /> : null}
         <span className="min-w-0 truncate">{alias}</span>
+        {stopped ? <span className="shrink-0 text-[10.5px]">{t('composer.modelDisabled')}</span> : null}
         <button type="button" disabled={disabled} aria-label={t('st.profiles.removeItem', { item: alias })}
           onClick={() => onChange(values.filter((value) => value !== alias))}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-ink-faint hover:bg-ink/[0.06] hover:text-ink disabled:opacity-50">
