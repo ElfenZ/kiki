@@ -90,6 +90,7 @@ interface CachedCatalogOptionsEntry {
   readonly currentId: string | undefined;
   readonly disabledProviders: ReadonlySet<string> | undefined;
   readonly availabilityUnknown: boolean;
+  readonly retainIds: ReadonlySet<string> | undefined;
   readonly options: readonly SearchableSelectOption[];
 }
 
@@ -173,6 +174,7 @@ export function buildCatalogModelOptions(
     currentId,
     disabledProviders,
     availabilityUnknown = false,
+    retainIds,
   }: {
     /** Provider display label for group headers; defaults to the provider id. */
     readonly groupLabel?: (providerId: string) => string;
@@ -180,11 +182,13 @@ export function buildCatalogModelOptions(
     readonly currentId?: string;
     readonly disabledProviders?: ReadonlySet<string>;
     readonly availabilityUnknown?: boolean;
+    /** Selected ids kept visible (as stopped rows) even when their provider or model is off. */
+    readonly retainIds?: ReadonlySet<string>;
   } = {},
 ): SearchableSelectOption[] {
   const bucket = catalogOptionsCache.get(models);
   const hit = bucket?.find(
-    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId && entry.disabledProviders === disabledProviders && entry.availabilityUnknown === availabilityUnknown,
+    (entry) => entry.t === t && entry.groupLabel === groupLabel && entry.currentId === currentId && entry.disabledProviders === disabledProviders && entry.availabilityUnknown === availabilityUnknown && entry.retainIds === retainIds,
   );
   if (hit !== undefined) {
     return [...hit.options];
@@ -194,7 +198,7 @@ export function buildCatalogModelOptions(
     : groupPickerModels(models, groupLabel, disabledProviders).flatMap((group) => group.models);
   const built = ordered.flatMap((item): SearchableSelectOption[] => {
     const hidden = disabledProviders !== undefined && !isModelPickerEnabled(item, disabledProviders);
-    if ((hidden || availabilityUnknown) && item.id !== currentId) return [];
+    if ((hidden || availabilityUnknown) && item.id !== currentId && retainIds?.has(item.id) !== true) return [];
     const label = item.display_name ?? item.id;
     return [{
       value: item.id,
@@ -219,7 +223,7 @@ export function buildCatalogModelOptions(
 
   if (models.length > 0) {
     const nextBucket = bucket === undefined ? [] : bucket.slice(-3);
-    nextBucket.push({ t, groupLabel, currentId, disabledProviders, availabilityUnknown, options: built });
+    nextBucket.push({ t, groupLabel, currentId, disabledProviders, availabilityUnknown, retainIds, options: built });
     catalogOptionsCache.set(models, nextBucket);
   }
   return [...built];
