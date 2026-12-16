@@ -2328,6 +2328,29 @@ describe('TranscriptWireAdapter', () => {
     expect(agentTranscriptSnapshotSchema.safeParse(transcript.snapshot()).success).toBe(true);
   });
 
+  it('advances each same-step retry on its matching wire request and clears it on step end', () => {
+    const transcript = new AgentTranscript('main');
+    const reducer = new TranscriptFactReducer(transcript);
+    const adapter = new TranscriptWireAdapter('main');
+    const add = (record: TranscriptWireRecord) => reducer.apply(adapter.add(record));
+    const step = () => transcript.getTurn('t8')?.steps[0];
+    add({ type: 'turn.prompt', turnId: 8, origin: { kind: 'other' }, time: 1_000 });
+    add({ type: 'context.append_loop_event', event: { type: 'step.begin', turnId: 8, step: 1, uuid: 'step-1' } });
+    for (const failedAttempt of [1, 2]) {
+      add({ type: 'turn.step.retrying', turnId: 8, step: 1, failedAttempt, nextAttempt: failedAttempt + 1,
+        maxAttempts: 5, delayMs: 100, errorName: 'APITimeoutError', errorMessage: 'Timed out', time: 2_000 * failedAttempt });
+      add({ type: 'llm.request', kind: 'loop', turnStep: '8.2', time: 2_000 * failedAttempt + 1 });
+      add({ type: 'llm.request', kind: 'loop', turnStep: '9.1', time: 2_000 * failedAttempt + 2 });
+      expect(step()?.retry).toMatchObject({ phase: 'backoff', failedAttempt });
+      add({ type: 'llm.request', kind: 'loop', turnStep: '8.1', time: 2_000 * failedAttempt + 100 });
+      expect(step()).toMatchObject({ stepId: 'step-1', state: 'running', retry: { phase: 'request', failedAttempt } });
+    }
+    add({ type: 'context.append_loop_event', event: { type: 'step.end', turnId: 8, step: 1, uuid: 'step-1', finishReason: 'stop' } });
+    expect(transcript.getTurn('t8')?.steps).toHaveLength(1);
+    expect(step()?.state).toBe('completed');
+    expect(step()?.retry).toBeUndefined();
+  });
+
   it('hands retries off to new wire steps across checkpoint restore and clears them on step end', () => {
     const transcript = new AgentTranscript('child');
     const reducer = new TranscriptFactReducer(transcript);

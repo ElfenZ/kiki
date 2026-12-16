@@ -114,6 +114,7 @@ export interface AgentRosterDescriptor {
   readonly refreshingUntil?: string;
   readonly detached?: boolean;
   readonly busy?: boolean;
+  readonly turnRetry?: SnapshotSubagent['turn_retry'];
   readonly toolCallCount?: number;
   readonly toolCallCountKnown?: boolean;
   readonly toolCallCountAuthoritative?: boolean;
@@ -213,6 +214,7 @@ export interface AgentTreeNode {
   readonly summary?: string;
   readonly error?: string;
   readonly turnOutcome?: AgentTurnOutcome;
+  readonly turnRetry?: SnapshotSubagent['turn_retry'];
   readonly childIds: readonly string[];
 }
 
@@ -311,6 +313,7 @@ interface DraftNode {
   taskKind: string | undefined;
   disposedAt: number | undefined;
   busy: boolean | undefined;
+  turnRetry: AgentTreeNode['turnRetry'];
   toolCallCount: number;
   toolCallCountKnown: boolean;
   toolCallCountAuthoritative: boolean;
@@ -326,7 +329,7 @@ function agentNumericId(id: string): number {
   if (!id.startsWith('agent-') || id.length <= 6) return -1;
   let value = 0;
   for (let index = 6; index < id.length; index += 1) {
-    const digit = id.charCodeAt(index) - 48;
+    const digit = id.codePointAt(index) - 48;
     if (digit < 0 || digit > 9) return -1;
     value = value * 10 + digit;
   }
@@ -445,6 +448,12 @@ export function agentTreeNodesEqual(a: AgentTreeNode, b: AgentTreeNode): boolean
     a.description === b.description &&
     a.summary === b.summary &&
     a.error === b.error &&
+    a.turnRetry?.phase === b.turnRetry?.phase &&
+    a.turnRetry?.failedAttempt === b.turnRetry?.failedAttempt &&
+    a.turnRetry?.maxAttempts === b.turnRetry?.maxAttempts &&
+    a.turnRetry?.delayMs === b.turnRetry?.delayMs &&
+    a.turnRetry?.errorName === b.turnRetry?.errorName &&
+    a.turnRetry?.statusCode === b.turnRetry?.statusCode &&
     a.turnOutcome?.turnId === b.turnOutcome?.turnId &&
     a.turnOutcome?.state === b.turnOutcome?.state &&
     a.turnOutcome?.error === b.turnOutcome?.error &&
@@ -633,6 +642,7 @@ export function buildAgentForest(
       refreshing: draft.refreshing,
       refreshingUntil: draft.refreshingUntil,
       busy: busyFromStatus(status, draft.busy),
+      turnRetry: isActiveStatus(status) ? draft.turnRetry : undefined,
       toolCallCount: draft.toolCallCount,
       toolCallCountKnown: draft.toolCallCountKnown,
       startedAt: draft.startedAt,
@@ -664,7 +674,7 @@ export function agentPath(forest: AgentForest, agentId: string): readonly AgentT
     const parentId: string | undefined = current.parentAgentId;
     current = parentId === undefined ? undefined : forest.byId[parentId];
   }
-  return upward.reverse();
+  return upward.toReversed();
 }
 
 export function agentChildren(forest: AgentForest, agentId: string): readonly AgentTreeNode[] {
@@ -848,6 +858,7 @@ function ensureDraft(drafts: Map<string, DraftNode>, agentId: string): DraftNode
     taskKind: undefined,
     disposedAt: undefined,
     busy: undefined,
+    turnRetry: undefined,
     toolCallCount: 0,
     toolCallCountKnown: false,
     toolCallCountAuthoritative: false,
@@ -1002,6 +1013,7 @@ function applyRoster(draft: DraftNode, entry: AgentRosterDescriptor, now: number
     }
     return;
   }
+  draft.turnRetry = entry.turnRetry ?? draft.turnRetry;
   draft.model = firstPresent(entry.model) ?? draft.model;
   draft.thinkingEffort = firstPresent(entry.thinkingEffort) ?? draft.thinkingEffort;
   draft.thinkingEffortExplicit = entry.thinkingEffortExplicit ?? draft.thinkingEffortExplicit;

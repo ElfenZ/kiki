@@ -4940,6 +4940,22 @@ describe('SessionEventBroadcaster', () => {
       child.bus.emit(agentEvent('agent.status.updated', { contextTokens: 500 }));
       await bc.getCursor('s1');
       expect(signals.filter((signal) => signal.type === 'sessionCursorAdvanced' && signal.rosterAgentId === 'child')).toHaveLength(3);
+      signals.length = 0;
+      const retry = { failedAttempt: 1, maxAttempts: 5, delayMs: 2_000, statusCode: 503 };
+      const turn = { turnId: 1, step: 1, since: 2000, pendingApprovals: [], activeToolCalls: [] };
+      for (const status of [
+        { ...turn, phase: 'retrying', modelRetry: { ...retry, phase: 'backoff' } },
+        { ...turn, phase: 'running', step: 2, modelRetry: { ...retry, phase: 'request' } },
+        { ...turn, phase: 'streaming', step: 2, modelRetry: { ...retry, phase: 'request' } },
+        { ...turn, phase: 'running', step: 2 },
+      ]) {
+        child.bus.emit(agentEvent('agent.activity.updated', { lifecycle: 'ready', turn: status, background: [] }));
+      }
+      await bc.getCursor('s1');
+      expect(signals.flatMap((signal) => signal.type === 'sessionCursorAdvanced' && signal.rosterAgentId !== undefined
+        ? [signal.rosterAgentId] : [])).toEqual(['child', 'child', 'child']);
+      expect(signals.some((signal) => signal.type === 'transcript' && signal.event.agent_id === 'child')).toBe(false);
+
       await bc.subscribe('s1', target, undefined, { main: 'delta', child: 'turn', '*': 'off' });
       signals.length = 0;
       model = 'example/next';

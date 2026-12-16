@@ -2164,14 +2164,23 @@ describe('TranscriptService live integration', () => {
     const path = join(home, 'sessions', 'ws', 's1', 'agents', 'main', 'wire.jsonl');
     const records = Array.from({ length: 35 }, (_, turnId) => [
       { type: 'turn.prompt', turnId, origin: { kind: 'user' }, input: [{ type: 'text', text: `question ${turnId}` }] },
-      { type: 'llm.request', messages: 'x'.repeat(40_000) },
+      ...(turnId === 19 ? [
+        { type: 'context.append_loop_event', event: { type: 'step.begin', turnId, step: 1, uuid: 'retried-step' } },
+        { type: 'turn.step.retrying', turnId, step: 1, failedAttempt: 1, nextAttempt: 2, maxAttempts: 5,
+          errorName: 'APITimeoutError', errorMessage: 'Timed out', delayMs: 100 },
+        { type: 'llm.request', kind: 'loop', turnStep: '19.1', time: 2_000, systemPrompt: 'x'.repeat(40_000) },
+      ] : [{ type: 'llm.request', messages: 'x'.repeat(40_000) }]),
       { type: 'turn.ended', turnId, reason: 'completed' },
     ]).flat();
     await writeFixtureFile(path, records.map(record => JSON.stringify(record)).join('\n') + '\n' + JSON.stringify({ type: 'context.undo', count: 15 }) + '\n');
     const service = new TranscriptService({ homeDir: home, core: coldCore() });
     try {
       const baseline = await readColdSessionViewBaseline(service, 's1', 'main', 'delta', new AbortController().signal);
-      expect(baseline?.snapshot.items.filter(item => item.kind === 'turn').map(item => item.turnId)).toEqual(Array.from({ length: 20 }, (_, index) => `t${index}`));
+      const turns = baseline?.snapshot.items.filter(item => item.kind === 'turn');
+      expect(turns?.map(item => item.turnId)).toEqual(Array.from({ length: 20 }, (_, index) => `t${index}`));
+      const step = turns?.at(-1)?.steps[0];
+      expect(step).toMatchObject({ stepId: 'retried-step', state: 'interrupted' });
+      expect(step?.retry).toBeUndefined();
     } finally { service.dispose(); await rm(home, { recursive: true, force: true }); }
   });
 
@@ -4525,7 +4534,7 @@ describe('TranscriptService live integration', () => {
       }
     });
 
-    it('invalidates persisted format-26 EOF checkpoints under format 27 and recovers token_counting.measured contextTokens', async () => {
+    it('invalidates persisted format-26 EOF checkpoints and recovers token_counting.measured contextTokens', async () => {
       const home = await seedWireHomeWithTool();
       const wirePath = join(home, 'sessions', 'ws', 's1', 'agents', 'main', 'wire.jsonl');
       await appendFile(wirePath, `${[

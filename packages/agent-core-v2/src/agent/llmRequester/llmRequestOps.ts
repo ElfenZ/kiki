@@ -82,6 +82,7 @@ export type LlmRequestPayload = z.infer<typeof llmRequestSchema>;
 export class LlmRequest extends Event2<LlmRequestPayload> {
   static override readonly type = 'llm.request';
   static override readonly durable = true;
+  static override readonly observable = true;
   static override readonly schema = llmRequestSchema;
 }
 export interface LlmRequest extends LlmRequestPayload {}

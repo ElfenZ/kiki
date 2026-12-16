@@ -25,6 +25,7 @@ import { OpenAIResponsesChatProvider, OpenAIResponsesStreamedMessage } from '#/k
 import type { StreamedMessage } from '#/kosong/contract/provider';
 import { emptyUsage } from '#/kosong/contract/usage';
 import { IEventBus } from '#/app/event/eventBus';
+import { AgentActivityUpdated, IAgentActivityView, type ActivityTurnState } from '#/agent/activityView/activityView';
 import { MAX_RETRY_AFTER_MS, readRetryAfterMs, retryBackoffDelays } from '#/_base/utils/retry';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { ContinuationStepRequest, MessageStepRequest } from '#/agent/loop/stepRequest';
@@ -209,7 +210,18 @@ describe('stepRetry plugin', () => {
       }),
     );
 
+    const phases: ActivityTurnState['modelRetry'][] = [];
+    const subscription = ctx.get(IEventBus).subscribe(AgentActivityUpdated, (event) => {
+      const retry = event.turn?.modelRetry;
+      if (retry !== phases.at(-1)) phases.push(retry);
+    });
     const result = await runTurn(1);
+    await subscription.dispose();
+    expect(phases).toEqual([
+      expect.objectContaining({ phase: 'backoff', failedAttempt: 1, maxAttempts: 5, statusCode: 503 }),
+      expect.objectContaining({ phase: 'request', failedAttempt: 1, maxAttempts: 5, statusCode: 503 }),
+      undefined,
+    ]);
 
     expect(result).toEqual({ type: 'completed', steps: 2, truncated: false });
     const begins = wireLoopEvents('step.begin');
@@ -647,6 +659,9 @@ describe('stepRetry plugin', () => {
       llmGenerateServices(async () => {
         calls += 1;
         if (calls === 1) throw new APIConnectionError('terminated');
+        expect(ctx.get(IAgentActivityView).state().turn?.modelRetry).toMatchObject({
+          phase: 'request', failedAttempt: 1, maxAttempts: 2, errorName: 'APIConnectionError',
+        });
         return {
           id: 'policy-retry-response',
           message: {
@@ -668,11 +683,20 @@ describe('stepRetry plugin', () => {
       },
     );
 
+    const phases: Array<ActivityTurnState['modelRetry']> = [];
+    const subscription = ctx.get(IEventBus).subscribe(AgentActivityUpdated, (event) => {
+      const retry = event.turn?.modelRetry;
+      if (retry !== phases.at(-1)) phases.push(retry);
+    });
     const result = await runTurn(1);
+    await subscription.dispose();
 
     expect(result).toEqual({ type: 'completed', steps: 1, truncated: false });
     expect(calls).toBe(2);
     expect(wireLoopEvents('step.begin')).toHaveLength(1);
+    expect(ctx.allEvents.filter((e) => e.type === '[wire]' && e.event === 'llm.request').map((e) => e.args))
+      .toEqual([expect.objectContaining({ turnStep: '1.1' }), expect.objectContaining({ turnStep: '1.1' })]);
+    expect(phases.map((retry) => retry?.phase)).toEqual(['backoff', 'request', undefined]);
     expect(rpcEvents('turn.step.retrying')).toEqual([
       expect.objectContaining({
         args: expect.objectContaining({

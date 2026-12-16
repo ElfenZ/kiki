@@ -7,7 +7,8 @@ import { IEventBus } from '#/app/event/eventBus';
 import type { Event2, Event2Class } from '#/app/event/event2';
 import { IAgentLoopService, type AgentLoopStatus } from '#/agent/loop/loop';
 import { Emitter } from '#/_base/event';
-import { TurnStarted } from '#/agent/loop/turnEvents';
+import { AssistantDelta, TurnStarted, TurnStepCompleted, TurnStepStarted } from '#/agent/loop/turnEvents';
+import { TurnStepRetrying } from '#/agent/stepRetry/stepRetryService';
 import { TurnEnded, turnKey, type TurnModelState } from '#/agent/loop/turnOps';
 import { IAgentStateService } from '#/agent/state/agentState';
 import { AgentStateService } from '#/agent/state/agentStateService';
@@ -247,6 +248,20 @@ describe('AgentActivityView', () => {
     bus.publish(new TurnEnded({ turnId: 1, reason: 'completed' }));
     expect(view.state().turn).toBeUndefined();
     expect(view.state().lastTurn).toMatchObject({ turnId: 1, reason: 'completed' });
+  });
+
+  it('advances a same-step retry on its first delta when the request signal is absent', () => {
+    const { bus, view } = harness();
+    bus.publish(new TurnStarted({ turnId: 8, origin: { kind: 'user' } }));
+    bus.publish(new TurnStepStarted({ turnId: 8, step: 1 }));
+    bus.publish(new TurnStepRetrying({ turnId: 8, step: 1, failedAttempt: 1, nextAttempt: 2, maxAttempts: 5,
+      delayMs: 100, errorName: 'APIConnectionError', errorMessage: 'Connection closed' }));
+    bus.publish(new AssistantDelta({ turnId: 8, step: 2, delta: 'wrong step' }));
+    expect(view.state().turn?.modelRetry?.phase).toBe('backoff');
+    bus.publish(new AssistantDelta({ turnId: 8, step: 1, delta: 'recovered' }));
+    expect(view.state().turn).toMatchObject({ step: 1, phase: 'streaming', modelRetry: { phase: 'request' } });
+    bus.publish(new TurnStepCompleted({ turnId: 8, step: 1 }));
+    expect(view.state().turn?.modelRetry).toBeUndefined();
   });
 
   it('clears the previous outcome when a new turn starts', () => {

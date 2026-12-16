@@ -133,6 +133,7 @@ export function sessionAgentRoster(
           ? (activityOutcome === 'completed' || activityOutcome === 'failed' ? activityOutcome : undefined)
           : row?.subagent_phase,
       activity_status: activityStatus,
+      turn_retry: runtimeActive ? activity.turn?.modelRetry : undefined,
       status_source: current && (activity.turn !== undefined || loopOpen || activityNewerThanOutcome) || outcome === undefined && (current || trackedActive) ? 'runtime' : 'metadata',
       live: current || trackedActive && outcome === undefined,
       created_at: registration?.createdAt === undefined ? undefined : new Date(registration.createdAt).toISOString(),

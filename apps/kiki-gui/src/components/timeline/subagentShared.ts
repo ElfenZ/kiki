@@ -1,6 +1,19 @@
 import { createContext, useSyncExternalStore } from 'react';
-import type { ToolBlock } from '@kiki/session-core';
+import type { ToolBlock, TurnRetryInfo } from '@kiki/session-core';
 import type { AgentTreeNode, Block, NoticePlacementContext, SubagentBlock } from '@kiki/session-core/session';
+
+import type { useI18n } from '../../i18n';
+
+export function formatTurnRetry(retry: TurnRetryInfo, { t, time }: ReturnType<typeof useI18n>): string {
+  const values = {
+    cause: retry.statusCode !== undefined ? String(retry.statusCode) : (retry.errorName ?? '?'),
+    attempt: String(retry.failedAttempt),
+    max: String(retry.maxAttempts),
+  };
+  return retry.phase === 'request'
+    ? t('transcript.turnRetryingRequest', values)
+    : t('transcript.turnRetrying', { ...values, delay: time.formatDuration(retry.delayMs) });
+}
 
 export const InvocationContext = createContext<{
   callerAgentId: string;

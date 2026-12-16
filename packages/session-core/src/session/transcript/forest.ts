@@ -263,6 +263,8 @@ export function rosterFromSnapshotSubagents(
         status: subagent.activity_status ?? (subagent.subagent_phase === 'suspended' ? 'suspended' : subagent.status),
         statusSource: subagent.status_source,
         nameSource: subagent.name_source,
+        turnRetry: subagent.live === true && (subagent.activity_status === 'running' || subagent.activity_status === 'suspended')
+          ? subagent.turn_retry : undefined,
         refreshing: subagent.refreshing,
         refreshingUntil: subagent.refreshing_until,
         detached: subagent.run_in_background,
@@ -508,6 +510,7 @@ export function mergeAgentViewIntoForest(
     branchBaseTurnId: node.branchBaseTurnId,
     branchBaseMessageId: node.branchBaseMessageId,
     nameSource: node.nameSource,
+    turnRetry: node.turnRetry,
     statusSource: node.statusSource,
     model: node.model,
     thinkingEffort: node.thinkingEffort,
