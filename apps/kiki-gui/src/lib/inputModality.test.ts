@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { initialInputModality, installInputModality } from './inputModality';
+import { currentInputModality, initialInputModality, installInputModality } from './inputModality';
 
 const src = join(import.meta.dirname, '..');
 const readCss = (file: string) => readFileSync(join(src, file), 'utf8').replaceAll(/\/\*[\s\S]*?\*\//g, '');
@@ -27,6 +27,20 @@ it('starts in touch mode only on touch-only devices and switches with actual poi
   } finally {
     uninstall();
     delete document.documentElement.dataset['input'];
+  }
+});
+
+it('reads the live modality first and falls back to the device default', () => {
+  const root = document.documentElement;
+  try {
+    delete root.dataset['input'];
+    expect(currentInputModality()).toBe('mouse');
+    root.dataset['input'] = 'touch';
+    expect(currentInputModality()).toBe('touch');
+    root.dataset['input'] = 'mouse';
+    expect(currentInputModality()).toBe('mouse');
+  } finally {
+    delete root.dataset['input'];
   }
 });
 

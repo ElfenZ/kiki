@@ -3777,6 +3777,28 @@ function ComposerFull({
       if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.shiftKey) {
         event.preventDefault();
         send();
+        return;
+      }
+      // Plain Enter follows the send shortcut from Settings, as in the main
+      // composer; an open slash/mention menu keeps owning it, and a phone's
+      // Return stays the newline key.
+      if (!phoneMode && (menu === null || menuRowCount === 0)) {
+        const editEnter = composerEnterAction(
+          {
+            key: event.key,
+            shiftKey: event.shiftKey,
+            metaKey: event.metaKey,
+            ctrlKey: event.ctrlKey,
+            altKey: event.altKey,
+            isComposing: event.isComposing,
+            keyCode: event.keyCode,
+          },
+          sendShortcut,
+        );
+        if (editEnter === 'send') {
+          event.preventDefault();
+          send();
+        }
       }
       return;
     }

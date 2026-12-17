@@ -4570,16 +4570,18 @@ describe('Composer queue edit mode', () => {
     expect(onEditAttachments).not.toHaveBeenCalled();
   });
 
-  it('submits history edits verbatim without activating commands and keeps Ctrl+Enter semantics', async () => {
+  it('submits history edits verbatim without activating commands on Enter and Ctrl+Enter', async () => {
     const onSend = vi.fn();
     const onActivateSkill = vi.fn();
     const image: ComposerAttachment = { kind: 'retained', name: 'original.png', content: { type: 'image', source: { kind: 'url', url: 'https://example.test/original.png' } } };
     const { container } = await renderComposer({ value: '/goal edited', messageEditing: true, attachments: [image], onSend, onActivateSkill });
     const area = composerInput(container);
     await pressKey(area, { key: 'Enter' });
-    expect(onSend).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend).toHaveBeenLastCalledWith('/goal edited', [image], { presentation: undefined });
     await pressKey(area, { key: 'Enter', ctrlKey: true });
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('/goal edited', [image], { presentation: undefined });
+    expect(onSend).toHaveBeenCalledTimes(2);
+    expect(onSend).toHaveBeenLastCalledWith('/goal edited', [image], { presentation: undefined });
     expect(onActivateSkill).not.toHaveBeenCalled();
   });
 
@@ -4603,6 +4605,34 @@ describe('Composer queue edit mode', () => {
     // A plain composer has no such control at all.
     const { container: plain } = await renderComposer({ value: 'hello' });
     expect(plain.querySelector('[data-edit-cancel]')).toBeNull();
+  });
+
+  it('sends a message edit on plain Enter, keeps Shift+Enter as a newline, and follows the cmd-enter setting', async () => {
+    const onSend = vi.fn(async () => {});
+    const { container } = await renderComposer({ value: 'edited text', messageEditing: true, onSend });
+    const textarea = composerInput(container);
+
+    await pressKey(textarea, { key: 'Enter', shiftKey: true });
+    await pressKey(textarea, { key: 'Enter', isComposing: true });
+    await settle();
+    expect(onSend).not.toHaveBeenCalled();
+
+    await pressKey(textarea, { key: 'Enter' });
+    await settle();
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    writeSettings({ sendShortcut: 'cmd-enter' });
+    try {
+      const { container: cmd } = await renderComposer({ value: 'edited text', messageEditing: true, onSend });
+      await pressKey(composerInput(cmd), { key: 'Enter' });
+      await settle();
+      expect(onSend).toHaveBeenCalledTimes(1);
+      await pressKey(composerInput(cmd), { key: 'Enter', ctrlKey: true });
+      await settle();
+      expect(onSend).toHaveBeenCalledTimes(2);
+    } finally {
+      writeSettings({ sendShortcut: 'enter' });
+    }
   });
 
   it('holds the edit X while the submit is in flight, and Escape cannot abandon it either', async () => {
