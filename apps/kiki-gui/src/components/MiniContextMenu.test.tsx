@@ -36,7 +36,7 @@ beforeAll(() => {
 beforeEach(() => {
   clearToasts();
   container = document.createElement('div');
-  document.body.appendChild(container);
+  document.body.append(container);
   root = createRoot(container);
 });
 
@@ -287,5 +287,47 @@ describe('MiniContextMenu on a coarse pointer', () => {
       expect(onClose).toHaveBeenCalledTimes(3);
       expect(anyOverlayOpen()).toBe(false);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('MiniContextMenu follows the input that opened it', () => {
+  const stubTouchLaptop = () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)', media: query,
+      addEventListener: () => {}, removeEventListener: () => {},
+    }));
+  };
+  const sheet = () => document.body.querySelector('.kiki-action-sheet');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete document.documentElement.dataset['input'];
+  });
+
+  it('opens a pointer menu for a mouse on a touch laptop and an action sheet for a finger', async () => {
+    stubTouchLaptop();
+    await render(<Harness />);
+
+    document.documentElement.dataset['input'] = 'mouse';
+    await openFromTrigger();
+    expect(menu()).not.toBeNull();
+    expect(sheet()).toBeNull();
+    await keydown(window, 'Escape');
+    expect(menu()).toBeNull();
+
+    document.documentElement.dataset['input'] = 'touch';
+    await openFromTrigger();
+    expect(sheet()).not.toBeNull();
+  });
+
+  it('keeps the form it opened with when the input changes while it is open', async () => {
+    stubTouchLaptop();
+    document.documentElement.dataset['input'] = 'touch';
+    await render(<Harness />);
+    await openFromTrigger();
+    expect(sheet()).not.toBeNull();
+    document.documentElement.dataset['input'] = 'mouse';
+    await render(<Harness />);
+    expect(sheet()).not.toBeNull();
   });
 });

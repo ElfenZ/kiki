@@ -2,12 +2,16 @@
  * MiniContextMenu — the small fixed-position context menu shared by the
  * link/file-path surfaces (markdown anchors, file chips, preview tabs).
  *
- * On a coarse pointer the entries render as an `ActionSheet`; desktop mounts
- * `MiniContextPointerMenu` lazily on demand.
+ * When the input that opened the menu is touch (`<html data-input>`), the
+ * entries render as an `ActionSheet`; mouse, pen and keyboard mount
+ * `MiniContextPointerMenu` lazily on demand. The choice is made once per open,
+ * so a mouse nudge cannot turn a sheet into a popover mid-menu.
  */
 
+import { useState } from 'react';
+
+import { currentInputModality } from '../lib/inputModality';
 import { lazyComponent } from '../lib/lazyComponent';
-import { useCoarsePointer } from '../lib/layoutHooks';
 import { runToastAction } from '../lib/toasts';
 
 const ActionSheet = lazyComponent(() =>
@@ -46,8 +50,8 @@ export interface MiniContextMenuProps {
 }
 
 export function MiniContextMenu(props: MiniContextMenuProps) {
-  const coarse = useCoarsePointer();
-  if (!coarse) return <LazyMiniContextPointerMenu {...props} />;
+  const [touch] = useState(() => currentInputModality() === 'touch');
+  if (!touch) return <LazyMiniContextPointerMenu {...props} />;
   const { entries, onClose, ariaLabel, overlayId, dataAttribute, itemDataAttribute = 'data-menu-item', modalOwnerId, autofocus = true } = props;
   return (
     <ActionSheet
