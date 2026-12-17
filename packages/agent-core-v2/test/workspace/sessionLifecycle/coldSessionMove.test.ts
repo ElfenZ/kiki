@@ -48,6 +48,7 @@ import {
   ensureSessionGroupUnguarded,
 } from '#/workspace/sessionLifecycle/sessionGroupAuthority';
 import { encodeWorkDirKey } from '#/_base/utils/workdir-slug';
+import { ModelSwitchQueued, ModelSwitchQueueStatus } from '#/agent/prompt/modelSwitchQueueOps';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { SESSION_LOCK_SCOPE, sessionLockKey } from '#/persistence/backends/node-fs/fileLock';
 import { sealColdSegments } from '#/persistence/coldSegmentLog';
@@ -131,6 +132,22 @@ describe('coldSessionMove', () => {
       await appendLog.flush(agentScope, AGENT_WIRE_RECORD_KEY);
 
       await rm(env.wsA, { recursive: true, force: true });
+
+      const input = { operationId: 'move-switch', model: 'm', mode: 'direct', intent: 'setting' } as const;
+      const pending = { operationId: input.operationId, agentId: 'main', state: 'pending', fromModel: 'previous', toModel: 'm', mode: 'direct' } as const;
+      appendLog.append(agentScope, AGENT_WIRE_RECORD_KEY, new ModelSwitchQueued({
+        entry: { input, receipt: pending, revision: 0, originalBinding: { model: 'previous', thinking: 'medium' }, placement: 'setting' },
+        queueIndex: 0,
+      }).serialize());
+      await appendLog.flush(agentScope, AGENT_WIRE_RECORD_KEY);
+      const blocked = await manager.move!(sessionId, { targetWorkspaceId: registeredB.id, dryRun: true });
+      expect(blocked.blockers).toContainEqual(expect.objectContaining({ code: 'session_unsettled_work' }));
+
+      appendLog.append(agentScope, AGENT_WIRE_RECORD_KEY, new ModelSwitchQueueStatus({
+        operationId: input.operationId,
+        receipt: { ...pending, state: 'completed' },
+      }).serialize());
+      await appendLog.flush(agentScope, AGENT_WIRE_RECORD_KEY);
 
       const dryRun = await manager.move!(sessionId, { targetWorkspaceId: registeredB.id, dryRun: true });
       expect(dryRun.eligible).toBe(true);
