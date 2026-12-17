@@ -365,7 +365,7 @@ export function ModelPicker(props: ModelPickerProps) {
   return (
     <SearchableSelect
       id={id}
-      groupSidebar={props.groupSidebar}
+      groupSidebar={props.groupSidebar ?? (explicitOptions === undefined)}
       initialGroup={props.initialGroup}
       recentValues={props.recentValues}
       recentLabel={props.recentLabel}
