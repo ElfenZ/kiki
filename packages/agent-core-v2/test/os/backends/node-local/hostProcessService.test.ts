@@ -568,6 +568,56 @@ describe.skipIf(process.platform !== 'win32')('Windows owned process tree', () =
     } finally { process.off('unhandledRejection', onUnhandled); }
   });
 
+  it('reports the missing working directory before launching the helper', async () => {
+    const missing = join(directory, 'missing-working-directory');
+    const file = join(directory, 'not-a-directory.txt');
+    await writeFile(file, 'not a directory');
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => { uncaught.push(error); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      await expect(spawnOwned(process.execPath, ['-v'], { cwd: missing })).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(HostProcessError);
+        const failure = error as HostProcessError;
+        expect(failure.code).toBe(HostProcessErrorCode.SpawnFailed);
+        expect(failure.message).toContain(missing);
+        expect(failure.message).not.toContain(helper);
+        expect(failure.details).toMatchObject({ command: process.execPath, cwd: missing, errno: 'ENOENT', phase: 'cwd' });
+        return true;
+      });
+      await expect(spawnOwned(process.execPath, ['-v'], { cwd: file })).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(HostProcessError);
+        const failure = error as HostProcessError;
+        expect(failure.code).toBe(HostProcessErrorCode.SpawnFailed);
+        expect(failure.message).toContain(file);
+        expect(failure.details).toMatchObject({ command: process.execPath, cwd: file, errno: 'ENOTDIR', phase: 'cwd' });
+        return true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally { process.off('uncaughtException', onUncaught); }
+  });
+
+  it('turns a helper spawn error into a handled launch failure without an uncaught exception', async () => {
+    const missingHelper = join(directory, 'missing-process-helper.exe');
+    vi.stubEnv('KIKI_WINDOWS_PROCESS_HELPER', missingHelper);
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => { uncaught.push(error); };
+    process.on('uncaughtException', onUncaught);
+    try {
+      await expect(spawnOwned(process.execPath, ['-v'])).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(HostProcessError);
+        const failure = error as HostProcessError;
+        expect(failure.code).toBe(HostProcessErrorCode.SpawnFailed);
+        expect(failure.details).toMatchObject({ command: process.execPath, helper: missingHelper, phase: 'launch' });
+        expect((failure.cause as NodeJS.ErrnoException).code).toBe('ENOENT');
+        return true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally { process.off('uncaughtException', onUncaught); }
+  });
+
   it('cancels descendants of a PATH-resolved cmd shim through Job ownership', async () => {
     const file = join(directory, 'shim-tree-pids.txt');
     const shim = join(directory, 'resident.cmd');
