@@ -184,6 +184,149 @@ describe('Mobile DiffCard, RowActions & AddMenu primitives', () => {
     });
     expect(onCaptureCamera).toHaveBeenCalledTimes(1);
   });
+
+  it('follows the opening input for RowActions menus instead of the device pointer', async () => {
+    // A touch laptop reports coarse as primary and fine as available.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const onFork = vi.fn();
+    const onBranch = vi.fn();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push({ root, container });
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MessageRowActions role="user" copyText="Hello" canFork onFork={onFork} onBranch={onBranch} />
+        </I18nProvider>,
+      );
+    });
+    const more = container.querySelector<HTMLButtonElement>('[data-row-more]')!;
+    const sheet = () => document.body.querySelector('.kiki-action-sheet');
+    const popover = () => container.querySelector<HTMLElement>('[role="menu"]');
+    try {
+      // Mouse on a touch laptop: the menu is a pointer popover, not a bottom sheet.
+      document.documentElement.dataset['input'] = 'mouse';
+      await act(async () => { more.click(); });
+      expect(sheet()).toBeNull();
+      expect(popover()).not.toBeNull();
+      expect(popover()!.className).toContain('flex');
+      expect(more.getAttribute('aria-expanded')).toBe('true');
+      // Switching to a finger while it is open never flips the form mid-menu.
+      await act(async () => {
+        document.documentElement.dataset['input'] = 'touch';
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+      });
+      expect(sheet()).toBeNull();
+      expect(popover()!.className).toContain('flex');
+      await act(async () => { more.click(); });
+      expect(more.getAttribute('aria-expanded')).toBe('false');
+
+      // A finger: the same menu opens as a bottom sheet.
+      await act(async () => { more.click(); });
+      expect(sheet()).not.toBeNull();
+
+      // Switching to the mouse while it is open never flips the form.
+      await act(async () => {
+        document.documentElement.dataset['input'] = 'mouse';
+        await Promise.resolve();
+      });
+      expect(sheet()).not.toBeNull();
+    } finally {
+      await act(async () => {
+        delete document.documentElement.dataset['input'];
+        await Promise.resolve();
+      });
+    }
+  });
+
+  it('keeps the fork options menu mounted when the input flips to touch while it is open', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push({ root, container });
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MessageRowActions role="user" copyText="Hello" canFork onFork={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    try {
+      document.documentElement.dataset['input'] = 'mouse';
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-row-fork-options]')!.click(); });
+      expect(container.querySelector('[data-row-fork-menu]')).not.toBeNull();
+      await act(async () => {
+        document.documentElement.dataset['input'] = 'touch';
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+      });
+      expect(container.querySelector('[data-row-fork-menu]')).not.toBeNull();
+      expect(container.querySelector('[data-row-fork-options]')).not.toBeNull();
+    } finally {
+      await act(async () => {
+        delete document.documentElement.dataset['input'];
+        await Promise.resolve();
+      });
+    }
+  });
+
+  it('shows the assistant action strip permanently only on touch-only devices, not a touch laptop with a mouse', async () => {
+    // Touch laptop: coarse primary pointer and fine pointer available.
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push({ root, container });
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <MessageRowActions role="assistant" copyText="Hello" canRegenerate onRegenerate={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    const strip = () => container.querySelector<HTMLElement>('[data-row-actions]')!;
+    expect(strip().classList.contains('opacity-0')).toBe(true);
+    expect(strip().classList.contains('opacity-100')).toBe(false);
+    // A finger touch does not turn the hover strip into a permanent row.
+    await act(async () => {
+      document.documentElement.dataset['input'] = 'touch';
+      await Promise.resolve();
+    });
+    expect(strip().classList.contains('opacity-0')).toBe(true);
+    expect(strip().classList.contains('opacity-100')).toBe(false);
+    await act(async () => {
+      delete document.documentElement.dataset['input'];
+      await Promise.resolve();
+    });
+  });
 });
 
 describe('Streaming expand stability primitives', () => {

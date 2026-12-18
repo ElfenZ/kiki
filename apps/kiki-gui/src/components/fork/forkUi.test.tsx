@@ -59,7 +59,7 @@ let mountedContainer: HTMLDivElement | null = null;
 function mount(ui: React.ReactNode, initialEntry = '/s/s-main', locale: 'zh' | 'en' = 'zh') {
   window.localStorage.setItem('kiki.locale', locale);
   mountedContainer = document.createElement('div');
-  document.body.appendChild(mountedContainer);
+  document.body.append(mountedContainer);
   mountedRoot = createRoot(mountedContainer);
   let currentPath = initialEntry;
   function PathProbe() {
@@ -84,6 +84,8 @@ function mount(ui: React.ReactNode, initialEntry = '/s/s-main', locale: 'zh' | '
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  delete document.documentElement.dataset['input'];
   if (mountedRoot !== null) {
     act(() => {
       mountedRoot!.unmount();
@@ -364,6 +366,62 @@ describe('ForkLaunchPopover & BtwFloatingCard', () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('picks the popover or bottom sheet from the opening input and keeps it through a pointer change', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)',
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    const { container } = mount(
+      <ForkLaunchPopover
+        origin={{ sessionId: 's-parent', title: 'Parent', turnIndex: 1 }}
+        offshoots={[]}
+        canFork
+        canBranch
+        canSideQuestion
+        onOpenSession={() => undefined}
+        onOpenBranch={() => undefined}
+        onForkSession={() => undefined}
+        onStartBranch={() => undefined}
+        onStartSideQuestion={() => undefined}
+      />,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[data-header-fork-trigger]')!;
+    const sheet = () => document.body.querySelector('.kiki-action-sheet');
+
+    // Mouse on a touch laptop: the anchored popover, not the bottom sheet.
+    document.documentElement.dataset['input'] = 'mouse';
+    act(() => { trigger.click(); });
+    expect(container.querySelector('[data-header-fork-popover]')).not.toBeNull();
+    expect(sheet()).toBeNull();
+    act(() => { trigger.click(); });
+
+    // A finger: the bottom sheet.
+    document.documentElement.dataset['input'] = 'touch';
+    act(() => { trigger.click(); });
+    expect(sheet()).not.toBeNull();
+    expect(container.querySelector('[data-header-fork-popover]')).toBeNull();
+
+    // A state update while open (picking a seed) after the pointer has moved to the
+    // mouse still renders the sheet, not the popover.
+    document.documentElement.dataset['input'] = 'mouse';
+    const seedChoice = sheet()!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[1]!;
+    act(() => { seedChoice.click(); });
+    expect(sheet()).not.toBeNull();
+    expect(container.querySelector('[data-header-fork-popover]')).toBeNull();
+
+    // Reopening after the switch follows the live input again.
+    act(() => { trigger.click(); });
+    act(() => { trigger.click(); });
+    expect(container.querySelector('[data-header-fork-popover]')).not.toBeNull();
+    expect(sheet()).toBeNull();
   });
 
   it('opens ForkLaunchPopover programmatically via openRequest', () => {

@@ -13,7 +13,7 @@
  * carrying `data-modal-escape={overlayId}`) is allowed to hold focus while this
  * dialog is the top modal, and closes on Escape before the dialog does.
  *
- * On a coarse pointer a dismissible dialog also owns one history entry
+ * On a touch-only device a dismissible dialog also owns one history entry
  * (`lib/layerHistory`) so phone back closes it the way Escape does.
  */
 
@@ -21,7 +21,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 
 import { useLayerHistory } from '../lib/layerHistory';
-import { useCoarsePointer } from '../lib/layoutHooks';
+import { useTouchOnlyDevice } from '../lib/layoutHooks';
 import { isImeKeyEvent } from '../lib/shortcuts';
 import {
   canRestoreModalFocus,
@@ -139,8 +139,8 @@ export function Dialog({
   const previousFocusRef = useRef<HTMLElement | null>(previousFocus);
   const backdropPointerDownRef = useRef(false);
 
-  const coarse = useCoarsePointer();
-  useLayerHistory(overlayId, coarse && dismissible, onClose);
+  const touchOnly = useTouchOnlyDevice();
+  useLayerHistory(overlayId, touchOnly && dismissible, onClose);
 
   const handlePanelRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;

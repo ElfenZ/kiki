@@ -14,9 +14,10 @@
  * used on a normal pass through a conversation — are flat 28px tiles (with a
  * hover seed-mode flyout on fork); copy-link and plugin actions sit behind the
  * trailing `⋯`. Below `sm` the tiles fold into that same `⋯` menu so the strip
- * never crowds a narrow lane. On a coarse pointer the tiles are 40px and the
- * `⋯` menu opens as an `ActionSheet` at the bottom of the screen instead of a
- * popover.
+ * never crowds a narrow lane. On touch input the tiles are 44px and the `⋯`
+ * menu opens as an `ActionSheet` at the bottom of the screen instead of a
+ * popover; the form is chosen when the menu opens, from `<html data-input>`, so
+ * a pointer change while it is open never flips it.
  *
  * The inline user-message editor also lives here: it replaces the bubble in
  * place (anything-llm's EditMessageForm shape), prefills the original text,
@@ -28,7 +29,8 @@ import type { SessionSeedMode } from '@kiki/protocol';
 
 import { useI18n } from '../i18n';
 import { copyTextToClipboard } from '../lib/clipboard';
-import { useCoarsePointer } from '../lib/layoutHooks';
+import { currentInputModality } from '../lib/inputModality';
+import { useCoarsePointer, useTouchOnlyDevice } from '../lib/layoutHooks';
 import { placeSessionPath } from '../lib/placeRoutes';
 import { pushToast } from '../lib/toasts';
 import { registerOverlay } from '../lib/uiBusy';
@@ -199,6 +201,7 @@ export function MessageRowActions({
   });
   const [copied, setCopied] = useState<'text' | 'link' | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuSheet, setMenuSheet] = useState(false);
   const [openUp, setOpenUp] = useState(false);
   const [forkMenuOpen, setForkMenuOpen] = useState(false);
   const [forkOpenUp, setForkOpenUp] = useState(false);
@@ -209,9 +212,14 @@ export function MessageRowActions({
   const menuRef = useRef<HTMLDivElement>(null);
   const forkTriggerRef = useRef<HTMLButtonElement>(null);
   const forkMenuRef = useRef<HTMLDivElement>(null);
-  // Touch: the `⋯` menu is an action sheet, which owns its own dismissal.
+  // Live input: whether the fork options chevron is offered inline. The `⋯`
+  // menu's form is frozen separately in `menuSheet` at open time.
   const coarse = useCoarsePointer();
-
+  // Device fact: the assistant strip is always visible only on touch-only
+  // devices, so alternating finger and mouse on a laptop never changes row
+  // heights. The `⋯` menu's form is frozen separately in `menuSheet` when it
+  // opens, so a pointer change while it is open cannot flip it.
+  const touchOnly = useTouchOnlyDevice();
   const showCopy = copyText !== undefined && copyText !== '';
   const showLink = linkHref !== undefined && linkHref !== '';
   const showEdit = canEdit && onEdit !== undefined;
@@ -221,7 +229,7 @@ export function MessageRowActions({
   const hasAnyAction = showCopy || showLink || showEdit || showRegenerate || showFork || showPluginActions;
 
   useEffect(() => {
-    if (!hasAnyAction || !menuOpen || coarse) return;
+    if (!hasAnyAction || !menuOpen || menuSheet) return;
     const unregister = registerOverlay('row-actions-menu');
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -264,10 +272,10 @@ export function MessageRowActions({
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
     };
-  }, [hasAnyAction, menuOpen, coarse]);
+  }, [hasAnyAction, menuOpen, menuSheet]);
 
   useEffect(() => {
-    if (!hasAnyAction || !forkMenuOpen || coarse) return;
+    if (!hasAnyAction || !forkMenuOpen) return;
     const unregister = registerOverlay('row-fork-menu');
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -306,7 +314,7 @@ export function MessageRowActions({
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
     };
-  }, [hasAnyAction, forkMenuOpen, coarse]);
+  }, [hasAnyAction, forkMenuOpen]);
 
   if (!hasAnyAction) return null;
 
@@ -323,6 +331,7 @@ export function MessageRowActions({
   const toggleMenu = () => {
     setForkMenuOpen(false);
     if (!menuOpen) {
+      setMenuSheet(currentInputModality() === 'touch');
       const rawRect = triggerRef.current?.getBoundingClientRect();
       if (rawRect !== undefined) {
         // Account for the docked composer bar at the bottom of the viewport so
@@ -373,10 +382,15 @@ export function MessageRowActions({
     }
   };
 
-  // On coarse pointers, settled assistant turns show a quiet inline action
+  // On touch-only devices, settled assistant turns show a quiet inline action
   // strip directly below the message (Copy, Retry, ⋯) so mobile readers never
-  // hunt for hover-only icons (P0-3).
-  const alwaysVisibleTouchStrip = coarse && role === 'assistant';
+  // hunt for hover-only icons (P0-3). A touch laptop keeps the hover strip; a
+  // finger tap still summons it through `data-actions-open`.
+  const alwaysVisibleTouchStrip = touchOnly && role === 'assistant';
+  // Keep the fork tile and its open options menu mounted while it is open, even
+  // if the input flips to touch underneath it.
+  const forkControlsShown = showFork && (!alwaysVisibleTouchStrip || forkMenuOpen);
+  const forkOptionsShown = !coarse || forkMenuOpen;
   const menuItems = (
     <>
       {/* Below `sm` the tiles fold in here (`sm:hidden`), except when the
@@ -553,7 +567,7 @@ export function MessageRowActions({
             <RegenerateIcon />
           </button>
         ) : null}
-        {showFork && !alwaysVisibleTouchStrip ? (
+        {forkControlsShown ? (
           <span className="relative inline-flex items-center">
             <button
               ref={forkTriggerRef}
@@ -563,10 +577,10 @@ export function MessageRowActions({
               aria-label={t('transcript.forkTitle')}
               aria-busy={forkDisabled || undefined}
               disabled={forkDisabled}
-              aria-haspopup={coarse ? undefined : 'menu'}
-              aria-expanded={coarse ? undefined : forkMenuOpen}
+              aria-haspopup={forkOptionsShown ? 'menu' : undefined}
+              aria-expanded={forkOptionsShown ? forkMenuOpen : undefined}
               onKeyDown={(event) => {
-                if (coarse || forkDisabled || forkingRef.current) return;
+                if (!forkOptionsShown || forkDisabled || forkingRef.current) return;
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                   event.preventDefault();
                   openForkMenu(true);
@@ -579,7 +593,7 @@ export function MessageRowActions({
             >
               <Icon name="branch" size={14} />
             </button>
-            {!coarse ? (
+            {forkOptionsShown ? (
               <button
                 type="button"
                 data-row-fork-options
@@ -600,7 +614,7 @@ export function MessageRowActions({
                 <Icon name="chevron" size={12} className="rotate-90" />
               </button>
             ) : null}
-            {!coarse && forkMenuOpen && !forkDisabled ? (
+            {forkMenuOpen && !forkDisabled ? (
               <div
                 ref={forkMenuRef}
                 role="menu"
@@ -664,7 +678,7 @@ export function MessageRowActions({
           <Icon name="more" size={14} />
         </button>
       ) : null}
-      {coarse ? (
+      {menuSheet ? (
         menuOpen ? (
           // No focus hand-back: the strip reveals itself on focus-within, so a
           // `⋯` regaining focus would pin it open after the sheet closes.

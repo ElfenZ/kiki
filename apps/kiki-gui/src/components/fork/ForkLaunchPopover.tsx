@@ -3,7 +3,9 @@
  *
  * Replaces the centered modal `seedDialog` and surfaces Fork / Branch / `/btw`
  * plus live parent-child lineage jumps in one compact, click-anchored paper-ink
- * popover without touching the right preview split.
+ * popover without touching the right preview split. A finger opens the same
+ * contents as a bottom sheet; the form is chosen once at open time from
+ * `<html data-input>`, so a pointer change mid-menu never flips it.
  */
 
 import { memo, useEffect, useRef, useState } from 'react';
@@ -11,7 +13,7 @@ import { Popover } from '@base-ui/react/popover';
 import type { SessionSeedMode } from '@kiki/protocol';
 
 import { useI18n } from '../../i18n';
-import { useCoarsePointer } from '../../lib/layoutHooks';
+import { currentInputModality } from '../../lib/inputModality';
 import { isImeKeyEvent } from '../../lib/shortcuts';
 import {
   FLOATING_OWNER_ATTRIBUTE,
@@ -58,8 +60,9 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
   onStartSideQuestion: () => void;
 }) {
   const { t } = useI18n();
-  const coarse = useCoarsePointer();
   const [open, setOpen] = useState(false);
+  // Chosen once per open: touch gets the bottom sheet, mouse the anchored popover.
+  const [sheet, setSheet] = useState(false);
   const [seed, setSeed] = useState<SessionSeedMode>('verbatim');
   const [branchTask, setBranchTask] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -71,19 +74,21 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
   useEffect(() => {
     if (openRequest === undefined || openRequest.seq === handledSeqRef.current) return;
     handledSeqRef.current = openRequest.seq;
+    const touch = currentInputModality() === 'touch';
+    setSheet(touch);
     setOpen(true);
-    if (openRequest.focusBranch && !coarse) {
+    if (openRequest.focusBranch && !touch) {
       requestAnimationFrame(() => {
         branchInputRef.current?.focus();
       });
     }
-  }, [openRequest, coarse]);
+  }, [openRequest]);
 
   const hasLineage = origin !== undefined || offshoots.length > 0;
   const hasActions = canFork || canBranch || canSideQuestion;
 
   useEffect(() => {
-    if (!open || coarse) return;
+    if (!open || sheet) return;
     const unregister = registerOverlay('header-fork-popover');
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -107,7 +112,7 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('pointerdown', onPointerDown, true);
     };
-  }, [open, coarse]);
+  }, [open, sheet]);
 
   if (!hasLineage && !hasActions) return null;
 
@@ -135,7 +140,12 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => {
-          setOpen((current) => !current);
+          if (open) {
+            setOpen(false);
+            return;
+          }
+          setSheet(currentInputModality() === 'touch');
+          setOpen(true);
         }}
         className={`relative inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-md px-1.5 text-ink-soft transition-colors hover:bg-ink/[0.06] hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-selected-ink lg:h-8 lg:min-w-8 ${
           open ? 'bg-ink/[0.07] text-ink' : ''
@@ -158,7 +168,7 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
         ) : null}
       </button>
 
-      {open && !coarse ? (
+      {open && !sheet ? (
         <Popover.Root
           open
           modal={false}
@@ -372,7 +382,7 @@ export const ForkLaunchPopover = memo(function ForkLaunchPopover({
         </Popover.Root>
       ) : null}
 
-      {coarse && open ? (
+      {sheet && open ? (
         <ActionSheet
           ariaLabel={t('fork.headerButtonAria')}
           overlayId="fork-launch-sheet"

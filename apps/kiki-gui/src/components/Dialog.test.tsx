@@ -312,6 +312,51 @@ it('keeps a non-dismissible dialog out of the phone back stack', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
+it('keeps dialog history entries to touch-only devices, so finger and mouse never rewrite history while open', async () => {
+  // A touch laptop: coarse primary pointer plus a fine pointer available.
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query === '(pointer: coarse)' || query === '(any-pointer: fine)',
+    media: query,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+  window.history.pushState({ usr: { kikiNav: { visitId: 'dialog-hybrid' } }, key: 'dialog-hybrid' }, '');
+  const base = window.history.state as unknown;
+  const lengthBefore = window.history.length;
+  const onClose = vi.fn();
+  const onCancel = vi.fn();
+  try {
+    await act(async () => root.render(<I18nProvider>
+      <Dialog ariaLabel="Hybrid" overlayId="hybrid-dialog" onClose={onClose}>
+        <ConfirmDialog open title="Inline confirm" confirmLabel="OK" overlayId="hybrid-confirm" onConfirm={() => {}} onCancel={onCancel} />
+      </Dialog>
+    </I18nProvider>));
+    expect(layerMarker()).toBeUndefined();
+    expect(window.history.length).toBe(lengthBefore);
+
+    // A finger touches the screen, then the mouse moves: neither may touch history.
+    await act(async () => {
+      document.documentElement.dataset['input'] = 'touch';
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(layerMarker()).toBeUndefined();
+    expect(window.history.length).toBe(lengthBefore);
+    await act(async () => {
+      document.documentElement.dataset['input'] = 'mouse';
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+    });
+    expect(layerMarker()).toBeUndefined();
+    expect(window.history.length).toBe(lengthBefore);
+    expect(window.history.state).toEqual(base);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  } finally {
+    delete document.documentElement.dataset['input'];
+    vi.unstubAllGlobals();
+  }
+});
+
 it('keeps focus and the latest Escape callback through a Dialog rerender', async () => {
   const firstClose = vi.fn();
   const latestClose = vi.fn();
