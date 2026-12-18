@@ -469,6 +469,7 @@ function MarkdownAnchor({ href, children, documentDirectory, documentPath, rootR
       host,
       client: connection?.client,
       t,
+      isDirectory: fileReference?.isDirectory,
       onOpenPreview: openPreview,
     });
     return (

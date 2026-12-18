@@ -110,8 +110,13 @@ export function TabContextMenu({
           ? resolveHostPath(resource.source.path, cwd)
           : undefined;
     const actionEntries: MiniMenuEntry[] = [];
+    const directory =
+      effectiveReadState.isDirectory === true ||
+      /[\\/]$/.test(trustedPath ?? '') ||
+      (resource.source.kind === 'host-file' && /[\\/]$/.test(resource.source.path));
     for (const action of actions) {
-      if (office && (action.id === 'download' || action.id === 'open-current-file' || action.id === 'open-with-default-app' || action.id === 'show-on-this-computer')) continue;
+      if (office && (action.id === 'download' || action.id === 'open-current-file')) continue;
+      if (directory && (action.id === 'show-on-this-computer' || action.id === 'open-with-default-app')) continue;
       if (action.id === 'open-current-file' && trustedPath !== undefined) {
         actionEntries.push({
           key: 'open-current-file',
@@ -179,13 +184,13 @@ export function TabContextMenu({
       } else if (action.id === 'show-on-this-computer' && trustedPath !== undefined && host.revealPath !== undefined) {
         actionEntries.push({
           key: 'show-in-folder',
-          label: isCopy ? t('preview.showOnThisComputer') : t('file.showInFolder'),
+          label: t('file.showInFolder'),
           run: () => host.revealPath!(trustedPath),
         });
       } else if (action.id === 'open-with-default-app' && trustedPath !== undefined && host.openPath !== undefined) {
         actionEntries.push({
           key: 'open-default-app',
-          label: isCopy ? t('preview.openOriginalFile') : t('file.openDefaultApp'),
+          label: t('file.openDefaultApp'),
           run: () => host.openPath!(trustedPath),
         });
       } else if (action.id === 'reload' && onReloadTab !== undefined) {
