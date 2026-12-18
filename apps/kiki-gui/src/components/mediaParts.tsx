@@ -1329,6 +1329,7 @@ export function buildResourceMenuEntries({
   host,
   client,
   t,
+  isDirectory,
   onOpenPreview,
   onOpenCurrentFile,
 }: {
@@ -1341,6 +1342,7 @@ export function buildResourceMenuEntries({
   readonly host: ReturnType<typeof useHost>;
   readonly client?: unknown;
   readonly t: ReturnType<typeof useI18n>['t'];
+  readonly isDirectory?: boolean;
   readonly onOpenPreview?: () => void;
   readonly onOpenCurrentFile?: (path: string) => void;
 }): MiniMenuEntry[] {
@@ -1375,9 +1377,15 @@ export function buildResourceMenuEntries({
     entries.push({ key: 'open-preview', label: t('file.openPreview'), run: onOpenPreview });
   }
   const office = officePreviewFormat(resource.name ?? (resource.source.kind === 'host-file' ? resource.source.path : undefined), resource.mime) !== undefined;
+  const directory =
+    isDirectory === true ||
+    /[\\/]$/.test(trustedPath ?? '') ||
+    /[\\/]$/.test(rawPath ?? '') ||
+    (resource.source.kind === 'host-file' && /[\\/]$/.test(resource.source.path));
   const hostEntries: MiniMenuEntry[] = [];
   for (const action of actions) {
-    if (office && (action.id === 'download' || action.id === 'open-current-file' || action.id === 'show-on-this-computer' || action.id === 'open-with-default-app')) continue;
+    if (office && (action.id === 'download' || action.id === 'open-current-file')) continue;
+    if (directory && (action.id === 'show-on-this-computer' || action.id === 'open-with-default-app')) continue;
     if (action.id === 'open-current-file' && trustedPath !== undefined && onOpenCurrentFile !== undefined) {
       entries.push({
         key: 'open-current-file',
@@ -1451,13 +1459,13 @@ export function buildResourceMenuEntries({
     } else if (action.id === 'show-on-this-computer' && trustedPath !== undefined && host.revealPath !== undefined) {
       hostEntries.push({
         key: 'show-in-folder',
-        label: isCopy ? t('preview.showOnThisComputer') : t('file.showInFolder'),
+        label: t('file.showInFolder'),
         run: () => host.revealPath!(trustedPath),
       });
     } else if (action.id === 'open-with-default-app' && trustedPath !== undefined && host.openPath !== undefined) {
       hostEntries.push({
         key: 'open-default-app',
-        label: isCopy ? t('preview.openOriginalFile') : t('file.openDefaultApp'),
+        label: t('file.openDefaultApp'),
         run: () => host.openPath!(trustedPath),
       });
     } else if (action.id === 'open-in-browser' && resource.source.kind === 'url') {

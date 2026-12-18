@@ -114,6 +114,7 @@ afterEach(() => {
   }
   for (const container of containers.splice(0)) container.remove();
   document.body.innerHTML = '';
+  localStorage.removeItem('kiki.locale');
 });
 
 describe('Markdown link menus', () => {
@@ -191,6 +192,51 @@ describe('Markdown link menus', () => {
     await rightClick(probe.container.querySelector('[role="link"]')!);
     const menu = document.querySelector('[data-file-link-menu]')!;
     expect(menu.querySelector('[data-menu-item="open-preview"]')).not.toBeNull();
+    expect(menu.querySelector('[data-menu-item="copy-path"]')).not.toBeNull();
+    expect(menu.querySelector('[data-menu-item="show-in-folder"]')).toBeNull();
+    expect(menu.querySelector('[data-menu-item="open-default-app"]')).toBeNull();
+  });
+
+  it.each(['docx', 'pdf', 'png', 'zip'])('adds use-default-app and show-in-file-manager to a local .%s link on desktop', async (extension) => {
+    localStorage.setItem('kiki.locale', 'zh');
+    hostMocks.desktop = true;
+    const probe = makeRoot();
+    await renderSettled(
+      probe.root,
+      <MediaPreviewProvider cwd="C:/work" sessionId="session-1">
+        <Markdown text={`[brief](./docs/brief.${extension})`} />
+      </MediaPreviewProvider>,
+    );
+    const link = probe.container.querySelector('a')!;
+    await rightClick(link);
+    const menu = document.body.querySelector('[data-file-link-menu]')!;
+    expect(menu.querySelector('[data-menu-item="show-in-folder"]')?.textContent).toBe('在资源管理器中显示');
+    expect(menu.querySelector('[data-menu-item="open-default-app"]')?.textContent).toBe('用默认应用打开');
+    await act(async () => {
+      menu.querySelector<HTMLButtonElement>('[data-menu-item="show-in-folder"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(hostMocks.revealPath).toHaveBeenLastCalledWith(`C:/work/docs/brief.${extension}`);
+
+    await rightClick(link);
+    const reopened = document.body.querySelector('[data-file-link-menu]')!;
+    await act(async () => {
+      reopened.querySelector<HTMLButtonElement>('[data-menu-item="open-default-app"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(hostMocks.openPath).toHaveBeenLastCalledWith(`C:/work/docs/brief.${extension}`);
+  });
+
+  it('does not add host openers to a directory link', async () => {
+    localStorage.setItem('kiki.locale', 'zh');
+    hostMocks.desktop = true;
+    const probe = makeRoot();
+    await renderSettled(
+      probe.root,
+      <MediaPreviewProvider cwd="C:/work" sessionId="session-1">
+        <Markdown text="[sources](./src/)" />
+      </MediaPreviewProvider>,
+    );
+    await rightClick(probe.container.querySelector('a')!);
+    const menu = document.body.querySelector('[data-file-link-menu]')!;
     expect(menu.querySelector('[data-menu-item="copy-path"]')).not.toBeNull();
     expect(menu.querySelector('[data-menu-item="show-in-folder"]')).toBeNull();
     expect(menu.querySelector('[data-menu-item="open-default-app"]')).toBeNull();

@@ -2646,7 +2646,7 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
     );
   }
 
-  it('does not offer native open or a legacy download for a denied Office attachment identified by MIME', async () => {
+  it('offers native reveal and open without a legacy download for a denied Office attachment identified by MIME', async () => {
     const openOfficeSource = vi.fn(async () => new Response(null, { status: 403 }));
     connectionMock.activeClient = {
       ...(connectionMock.defaultClient as object), openOfficeSource,
@@ -2679,9 +2679,21 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
     await act(async () => { tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
     const menu = document.querySelector<HTMLElement>('[data-preview-tab-menu]')!;
     expect(menu.querySelector('[data-menu-item="copy-absolute"]')).not.toBeNull();
-    for (const action of ['download', 'open-default-app', 'open-current-file', 'show-in-folder']) {
+    for (const action of ['download', 'open-current-file']) {
       expect(menu.querySelector(`[data-menu-item="${action}"]`)).toBeNull();
     }
+    expect(menu.querySelector('[data-menu-item="show-in-folder"]')).not.toBeNull();
+    expect(menu.querySelector('[data-menu-item="open-default-app"]')).not.toBeNull();
+    await act(async () => {
+      menu.querySelector<HTMLButtonElement>('[data-menu-item="show-in-folder"]')!.click();
+    });
+    expect(hostMock.revealPath).toHaveBeenCalledWith('/work/sent-office');
+    await act(async () => { tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+    const reopenMenu = document.querySelector<HTMLElement>('[data-preview-tab-menu]')!;
+    await act(async () => {
+      reopenMenu.querySelector<HTMLButtonElement>('[data-menu-item="open-default-app"]')!.click();
+    });
+    expect(hostMock.openPath).toHaveBeenCalledWith('/work/sent-office');
   });
 
   it('offers copy path, show on this computer, open original file and @ on local desktop with trusted origin; only copy path in remote space; none without source_id', async () => {
@@ -2729,8 +2741,8 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
     });
     const tabMenu = document.querySelector<HTMLElement>('[data-preview-tab-menu]')!;
     expect(tabMenu.querySelector('[data-menu-item="copy-absolute"]')).not.toBeNull();
-    expect(tabMenu.querySelector('[data-menu-item="show-in-folder"]')?.textContent).toBe('Show on this computer');
-    expect(tabMenu.querySelector('[data-menu-item="open-default-app"]')?.textContent).toBe('Open original file');
+    expect(tabMenu.querySelector('[data-menu-item="show-in-folder"]')?.textContent).toBe('Show in folder');
+    expect(tabMenu.querySelector('[data-menu-item="open-default-app"]')?.textContent).toBe('Open with default app');
     await act(async () => {
       tabMenu.querySelector<HTMLButtonElement>('[data-menu-item="open-default-app"]')!.click();
     });
@@ -2741,8 +2753,8 @@ describe('PreviewWorkspace attachment actions & copy marking (#29)', () => {
     await act(async () => { moreBtn.click(); });
     const moreMenu = document.querySelector<HTMLElement>('[data-attachment-more-menu]')!;
     expect(moreMenu.querySelector('[data-menu-item="copy-absolute"]')).not.toBeNull();
-    expect(moreMenu.querySelector('[data-menu-item="show-in-folder"]')?.textContent).toBe('Show on this computer');
-    expect(moreMenu.querySelector('[data-menu-item="open-default-app"]')?.textContent).toBe('Open original file');
+    expect(moreMenu.querySelector('[data-menu-item="show-in-folder"]')?.textContent).toBe('Show in folder');
+    expect(moreMenu.querySelector('[data-menu-item="open-default-app"]')?.textContent).toBe('Open with default app');
     await act(async () => {
       moreMenu.querySelector<HTMLButtonElement>('[data-menu-item="show-in-folder"]')!.click();
     });

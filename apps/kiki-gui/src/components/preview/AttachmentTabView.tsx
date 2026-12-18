@@ -539,18 +539,15 @@ export function PreviewAttachmentView({
       } else if (action.id === 'show-on-this-computer' && trustedPath !== undefined && host.revealPath !== undefined) {
         list.push({
           key: 'show-in-folder',
-          label: isCopy ? t('preview.showOnThisComputer') : t('file.showInFolder'),
-          run: () => { runToastAction(t('preview.showOnThisComputer'), () => host.revealPath!(trustedPath)); },
+          label: t('file.showInFolder'),
+          run: () => { runToastAction(t('file.showInFolder'), () => host.revealPath!(trustedPath)); },
         });
       } else if (action.id === 'open-with-default-app' && trustedPath !== undefined && host.openPath !== undefined) {
         list.push({
           key: 'open-default-app',
-          label: isCopy ? t('preview.openOriginalFile') : t('file.openDefaultApp'),
+          label: t('file.openDefaultApp'),
           run: () => {
-            runToastAction(
-              isCopy ? t('preview.openOriginalFile') : t('file.openDefaultApp'),
-              () => host.openPath!(trustedPath),
-            );
+            runToastAction(t('file.openDefaultApp'), () => host.openPath!(trustedPath));
           },
         });
       }
