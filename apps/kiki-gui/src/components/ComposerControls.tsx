@@ -18,7 +18,7 @@ import { type SlashItem } from '@kiki/session-core/commands';
 import { useI18n } from '../i18n';
 import type { FsSearchFeedSearch } from '../lib/fsSearchFeed';
 import { lazyComponent } from '../lib/lazyComponent';
-import { useCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
+import { usePhoneMode, useTouchOnlyDevice } from '../lib/layoutHooks';
 import { PERMISSION_MODES, RECOMMENDED_PERMISSION_MODE, permissionModeDef } from '../lib/permissionModes';
 import {
   COMPOSER_FLOATING_GROUP,
@@ -566,14 +566,17 @@ export function SendTimingRows({
 export function AddMenu(props: AddMenuProps) {
   const { t } = useI18n();
   const phoneMode = usePhoneMode();
-  const coarse = useCoarsePointer();
+  // Device fact, not live input: a touch-only device gets the attach menu;
+  // a mouse on a touch laptop keeps the plain attach button and a first
+  // finger touch never swaps the trigger node under the pointer.
+  const touchOnly = useTouchOnlyDevice();
   const [everOpened, setEverOpened] = useState(props.view !== 'closed');
   if (props.view !== 'closed' && !everOpened) {
     setEverOpened(true);
   }
 
   const attachOnly =
-    !coarse && !phoneMode &&
+    !touchOnly && !phoneMode &&
     props.runMode === undefined && props.timing === undefined && props.onRebuild === undefined && props.ssh === undefined && props.skills === undefined
     && props.plugins === undefined && props.mcp === undefined && props.optional === undefined && props.files === undefined
     && (props.extensions === undefined || props.extensions.items.length === 0) && props.permission === undefined;

@@ -8,7 +8,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 
 import { useI18n } from '../i18n';
 import { useLayerHistory } from '../lib/layerHistory';
-import { useCoarsePointer } from '../lib/layoutHooks';
+import { useTouchOnlyDevice } from '../lib/layoutHooks';
 import { registerOverlay } from '../lib/uiBusy';
 import { Dialog, DIALOG_DEFAULT_PANEL_CLASS, DIALOG_SHEET_OVERLAY_CLASS, useStackedDialog } from './Dialog';
 import { DANGER_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from './ui';
@@ -64,9 +64,10 @@ export function ConfirmDialog({
   const busyRef = useRef(busy);
   busyRef.current = busy;
   // The stacked branch gets phone back from Dialog; the inline one registers
-  // the same layer itself, so back cancels it rather than its host.
-  const coarse = useCoarsePointer();
-  useLayerHistory(overlayId, coarse && open && !stacked, () => { if (!busyRef.current) onCancelRef.current(); });
+  // the same layer itself, so back cancels it rather than its host. The device
+  // fact (not the live pointer) keeps the entry from flipping while open.
+  const touchOnly = useTouchOnlyDevice();
+  useLayerHistory(overlayId, touchOnly && open && !stacked, () => { if (!busyRef.current) onCancelRef.current(); });
 
   useEffect(() => {
     if (!open || stacked) return;

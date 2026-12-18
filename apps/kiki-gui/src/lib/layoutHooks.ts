@@ -7,6 +7,7 @@ import {
   type LayoutPreferences,
 } from '@kiki/session-core/settings';
 
+import { currentInputModality, initialInputModality } from './inputModality';
 import { cssZoomFactor, KIKI_ZOOM_CHANGE_EVENT } from './uiZoom';
 
 function clamp(value: number, min: number, max: number): number {
@@ -96,26 +97,93 @@ export function useLayoutPreferences(): LayoutPreferences {
   return useSyncExternalStore(subscribeLayoutPreferences, getSnapshot, getServerSnapshot);
 }
 
+function coarsePointerSnapshot(): boolean {
+  if (typeof document === 'undefined') {
+    return typeof window !== 'undefined' && initialInputModality(window) === 'touch';
+  }
+  return currentInputModality() === 'touch';
+}
+
 /**
- * One-shot read of the same query `useCoarsePointer` tracks, for event
- * handlers and effects that only need the answer at the moment they run.
+ * Device fact: a touch-only device — a touch pointer with no fine pointer
+ * available anywhere. Unlike `useCoarsePointer` (the live input), this does
+ * not flip when a finger and a mouse alternate on a touch laptop, so it is
+ * the right input for size, layout and history-entry rules that must not
+ * reflow the screen or rewrite the history stack mid-interaction.
+ */
+export function useTouchOnlyDevice(): boolean {
+  const coarse = useMediaQuery('(pointer: coarse)');
+  const fine = useMediaQuery('(any-pointer: fine)');
+  return coarse && !fine;
+}
+
+const coarsePointerListeners = new Set<() => void>();
+let coarsePointerAttached = false;
+let coarsePointerObserver: MutationObserver | null = null;
+let coarsePointerMediaCleanup: (() => void) | null = null;
+const serverCoarsePointerSnapshot = () => false;
+
+function notifyCoarsePointerListeners(): void {
+  for (const listener of coarsePointerListeners) listener();
+}
+
+function subscribeCoarsePointer(listener: () => void): () => void {
+  coarsePointerListeners.add(listener);
+  if (!coarsePointerAttached) {
+    coarsePointerAttached = true;
+    if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+      const observer = new MutationObserver(notifyCoarsePointerListeners);
+      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-input'] });
+      coarsePointerObserver = observer;
+    }
+    // Without a live `data-input` the snapshot falls back to the device query,
+    // so a change in that query still has to wake subscribers.
+    const stopCoarse = subscribeMediaQuery('(pointer: coarse)', notifyCoarsePointerListeners);
+    const stopFine = subscribeMediaQuery('(any-pointer: fine)', notifyCoarsePointerListeners);
+    coarsePointerMediaCleanup = () => {
+      stopCoarse();
+      stopFine();
+    };
+  }
+  return () => {
+    coarsePointerListeners.delete(listener);
+    if (coarsePointerListeners.size === 0 && coarsePointerAttached) {
+      coarsePointerAttached = false;
+      coarsePointerObserver?.disconnect();
+      coarsePointerObserver = null;
+      coarsePointerMediaCleanup?.();
+      coarsePointerMediaCleanup = null;
+    }
+  };
+}
+
+/**
+ * One-shot read of the active input modality (`<html data-input>`, falling back
+ * to the device default when the attribute is absent), for event handlers and
+ * effects that only need the answer at the moment they run.
  */
 export function isCoarsePointer(): boolean {
-  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-}
-
-/** Touch-first devices (phones): IME Enter, hit targets and layer history follow the phone contract. */
-export function useCoarsePointer(): boolean {
-  return useMediaQuery('(pointer: coarse)');
+  return coarsePointerSnapshot();
 }
 
 /**
- * Phone mode: a touch screen that is also narrow. Touch alone (`useCoarsePointer`)
- * decides input behaviour — keyboard hints, hover-only controls, drag handles —
- * and width alone decides layout; this is the one name for "both", used where a
- * feature is left out, folded a level down or off by default on a phone. A
- * tablet, a phone held sideways, a touch laptop and a narrow desktop window
- * are all outside it. Keep in step with the `phone:` variant in index.css.
+ * Reactive active input modality: true while the live input is touch (a finger
+ * on a touch laptop, a touch-only device), false for a mouse or pen. Touch-first
+ * devices get the phone contract — IME Enter, hit targets and layer history.
+ */
+export function useCoarsePointer(): boolean {
+  return useSyncExternalStore(subscribeCoarsePointer, coarsePointerSnapshot, serverCoarsePointerSnapshot);
+}
+
+/**
+ * Phone mode: a touch screen that is also narrow. Input behaviour — keyboard
+ * hints, hover-only controls, drag handles — follows the actual input
+ * (`useCoarsePointer` / `<html data-input>`), while this device query keeps the
+ * phone layout contract; width alone decides layout. This is the one name for
+ * "both", used where a feature is left out, folded a level down or off by
+ * default on a phone. A tablet, a phone held sideways, a touch laptop and a
+ * narrow desktop window are all outside it. Keep in step with the `phone:`
+ * variant in index.css.
  */
 export const PHONE_QUERY = '(pointer: coarse) and (max-width: 639px)';
 
@@ -154,7 +222,7 @@ export function useVisualViewportHeightVar(): void {
     lvhProbe.setAttribute('aria-hidden', 'true');
     lvhProbe.style.cssText =
       'position:fixed;top:0;left:0;width:0;height:100lvh;visibility:hidden;pointer-events:none;z-index:-1;';
-    document.body?.appendChild(lvhProbe);
+    document.body?.append(lvhProbe);
 
     let frame = 0;
     let keyboardSettleTimer: ReturnType<typeof setTimeout> | null = null;

@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client';
 
 import { HostProvider, browserHost } from '../host';
 import type { I18nOverrides } from '../i18n';
+import { installInputModality } from '../lib/inputModality';
 import { installDocumentVisibilityMotionGuard } from '../lib/motion';
 import { initializeSpaceStorage, spaceStorage } from '../lib/spaceStorage';
 import { setWebAccessBootstrap } from '../lib/webAccess';
@@ -68,6 +69,7 @@ function prepaint(theme: EmbedTheme): void {
 }
 
 async function start(): Promise<void> {
+  installInputModality();
   const params = new URLSearchParams(window.location.search);
   const mode = parseEmbedMode(params.get('mode'));
   const sessionId = params.get('session') ?? '';

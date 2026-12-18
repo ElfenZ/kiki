@@ -141,8 +141,9 @@
 @custom-variant touch-input (&:where(html[data-input='touch'] *));
 @custom-variant mouse-input (&:where(:root:not([data-input='touch']) *));
 @custom-variant hover (&:hover);
-/* Device facts: IME viewport, iOS font floor, and narrow phone layout. */
-@custom-variant device-coarse (@media (pointer: coarse));
+/* Device facts (touch-only devices, so a mouse on a touch laptop keeps the
+ * desktop form): iOS input font floor, soft-keyboard viewport, phone layout. */
+@custom-variant device-coarse (@media (pointer: coarse) and (not (any-pointer: fine)));
 @custom-variant phone (@media (pointer: coarse) and (max-width: 639px));
 
 :root,
@@ -2132,7 +2133,7 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
   line-height: 1.65;
   letter-spacing: normal;
 }
-@media (pointer: coarse) {
+@media (pointer: coarse) and (not (any-pointer: fine)) {
   .kiki-md,
   .kiki-prose,
   .kiki-user-text {
@@ -2727,7 +2728,7 @@ div:has(> [data-mobile-composer-dock]) [data-transcript-scroll] {
 
 /* Suppress ugly native WebView/mobile scrollbar thumbs on inputs, composer
  * pills, completion menus, sheets, and horizontal strips on touch devices. */
-@media (pointer: coarse) {
+@media (pointer: coarse) and (not (any-pointer: fine)) {
   input,
   textarea,
   [contenteditable='true'],

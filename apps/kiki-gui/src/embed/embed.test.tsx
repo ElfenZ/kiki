@@ -785,3 +785,58 @@ describe('embed-mode 403 resilience & empty healthy transcript', () => {
     expect(chatRoot?.classList.contains('kiki-embed--chat')).toBe(true);
   });
 });
+
+describe('embed entry boot', () => {
+  afterEach(() => {
+    document.querySelector('#root')?.remove();
+    delete document.documentElement.dataset['input'];
+    delete document.documentElement.dataset['theme'];
+    delete document.documentElement.dataset['skin'];
+    delete document.documentElement.dataset['kikiMotion'];
+    delete document.documentElement.dataset['kikiProse'];
+    delete document.documentElement.dataset['kikiChatWidth'];
+    vi.doUnmock('./EmbedApp');
+    vi.doUnmock('../i18n');
+    vi.doUnmock('../state/connection');
+    vi.doUnmock('../lib/skins/apply');
+    vi.doUnmock('../lib/skins/appearance');
+    vi.doUnmock('../lib/theme');
+    vi.resetModules();
+  });
+
+  it('installs the input-modality attribute before rendering, so touch variants work inside the embed', async () => {
+    const root = document.createElement('div');
+    root.id = 'root';
+    document.body.append(root);
+    const passthrough = ({ children }: { readonly children?: React.ReactNode }) => children ?? null;
+    vi.doMock('./EmbedApp', () => ({ EmbedApp: () => null }));
+    vi.doMock('../i18n', () => ({ I18nProvider: passthrough, ensureInitialLocaleLoaded: async () => {} }));
+    vi.doMock('../state/connection', () => ({ ConnectionProvider: passthrough }));
+    vi.doMock('../lib/skins/apply', () => ({
+      applySkinVariables: () => {},
+      variantToCssVariables: () => ({}),
+      variantFor: () => 'dark',
+    }));
+    vi.doMock('../lib/skins/appearance', () => ({ applyAppearanceAttributes: () => {} }));
+    vi.doMock('../lib/theme', () => ({ applyTheme: () => {} }));
+    vi.resetModules();
+
+    // Importing the entry runs its top-level `await start()`; the root render it
+    // performs is not wrapped in act, so keep React's act environment off for it.
+    const previousAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      await import('./main');
+    } finally {
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = previousAct;
+    }
+
+    // jsdom has no matchMedia, so the device default is mouse — but the attribute is set.
+    expect(document.documentElement.dataset['input']).toBe('mouse');
+    // Pointer events keep switching it, i.e. the modality listeners are installed.
+    document.dispatchEvent(Object.assign(new Event('pointermove'), { pointerType: 'touch' }));
+    expect(document.documentElement.dataset['input']).toBe('touch');
+    document.dispatchEvent(Object.assign(new Event('pointermove'), { pointerType: 'mouse' }));
+    expect(document.documentElement.dataset['input']).toBe('mouse');
+  });
+});

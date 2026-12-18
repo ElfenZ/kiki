@@ -218,7 +218,7 @@
   pointer-events: none;
   transition: opacity var(--kiki-motion-quick) var(--kiki-ease-out);
 }
-@media (pointer: coarse) {
+@media (pointer: coarse) and (not (any-pointer: fine)) {
   .kiki-handoff-ghost {
     font-size: var(--kiki-prose-font-size, 15.5px);
   }

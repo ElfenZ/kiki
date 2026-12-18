@@ -214,7 +214,7 @@ import { actionChordText, matchesShortcutAction, useShortcutState } from '../lib
 import { anyOverlayOpen, floatingSurfaceZIndex, registerOverlay } from '../lib/uiBusy';
 import { POPOVER_SURFACE_CLASS } from './SearchableSelect';
 import { useLayerHistory } from '../lib/layerHistory';
-import { useCoarsePointer, useLayoutPreferences, useMediaQuery, usePhoneMode } from '../lib/layoutHooks';
+import { useLayoutPreferences, useMediaQuery, usePhoneMode, useTouchOnlyDevice } from '../lib/layoutHooks';
 import { resolveControllerSubagentSearch } from '../lib/subagentSearch';
 import { useConnection, useControllerRegistry } from '../state/connection';
 import {
@@ -1079,13 +1079,13 @@ export function SessionActionsMenu({
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const terminalChord = actionChordText('terminal-toggle', useShortcutState());
-  const coarse = useCoarsePointer();
+  const touchOnly = useTouchOnlyDevice();
   // A phone keyboard has no Ctrl, Tab or arrows, so in phone mode the
   // terminal is offered only once this device opts in (Settings › General).
   // A panel that is already open keeps its row, so the menu can still close it.
   const phoneMode = usePhoneMode();
   // ActionSheet owns the back-history entry and Escape/scrim dismissal in phoneMode.
-  useLayerHistory('session-actions-menu', open && coarse && !phoneMode, () => { setOpen(false); });
+  useLayerHistory('session-actions-menu', open && touchOnly && !phoneMode, () => { setOpen(false); });
   const showTerminalOnPhone = useSyncExternalStore(subscribeSettings, settingsSnapshot, settingsServerSnapshot).showTerminalOnPhone;
   const terminalOffered = terminalAvailable && (!phoneMode || showTerminalOnPhone || terminalOpen);
 

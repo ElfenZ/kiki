@@ -33,7 +33,7 @@ import { useHost } from '../host';
 import { useI18n } from '../i18n';
 import { copyTextToClipboard } from '../lib/clipboard';
 import { useLayerHistory } from '../lib/layerHistory';
-import { useCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
+import { usePhoneMode, useTouchOnlyDevice } from '../lib/layoutHooks';
 import { clampOverlayPosition } from '../lib/overlayPosition';
 import { invalidatePersonaSessionLists } from '../lib/personaFreshness';
 import { updateSessionNotificationMode } from '../lib/sessionNotificationMutation';
@@ -554,7 +554,7 @@ function SessionPointerMenu(props: SessionMenuProps) {
   );
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  useLayerHistory('session-menu', useCoarsePointer(), onClose);
+  useLayerHistory('session-menu', useTouchOnlyDevice(), onClose);
   useEffect(() => {
     const unregister = registerOverlay('session-menu');
     const onKeyDown = (event: KeyboardEvent) => {

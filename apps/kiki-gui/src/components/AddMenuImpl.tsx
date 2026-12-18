@@ -11,7 +11,7 @@ import type { I18nKey, I18nParams } from '@kiki/session-core/i18n';
 import { useI18n } from '../i18n';
 import { useFsSearchFeed } from '../lib/fsSearchFeed';
 import { lazyComponent } from '../lib/lazyComponent';
-import { isCoarsePointer, useCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
+import { isCoarsePointer, usePhoneMode, useTouchOnlyDevice } from '../lib/layoutHooks';
 import { useLayerHistory } from '../lib/layerHistory';
 import { PERMISSION_MODES, permissionModeDef } from '../lib/permissionModes';
 import { isImeKeyEvent } from '../lib/shortcuts';
@@ -535,7 +535,9 @@ export function AddMenuImpl({
 }: AddMenuProps) {
   const { t, locale } = useI18n();
   const phoneMode = usePhoneMode();
-  const coarse = useCoarsePointer();
+  // Device fact, not live input: the attach-only trigger and the camera strip
+  // must not appear/disappear under a finger mid-interaction.
+  const touchOnly = useTouchOnlyDevice();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -582,7 +584,7 @@ export function AddMenuImpl({
   }, [open]);
 
   const attachOnly =
-    !coarse && !phoneMode &&
+    !touchOnly && !phoneMode &&
     runMode === undefined && timing === undefined && onRebuild === undefined && ssh === undefined && skills === undefined
     && plugins === undefined && mcp === undefined && optional === undefined && files === undefined
     && (extensions === undefined || extensions.items.length === 0) && permission === undefined;
@@ -996,7 +998,7 @@ export function AddMenuImpl({
     <>
       <div role="group" aria-label={t('composer.addMenu.contextGroup')}>
         <GroupLabel>{t('composer.addMenu.contextGroup')}</GroupLabel>
-        {(coarse || phoneMode) && (onCaptureCamera !== undefined || onPickPhotos !== undefined) ? (
+        {(touchOnly || phoneMode) && (onCaptureCamera !== undefined || onPickPhotos !== undefined) ? (
           <div data-add-mobile-media-strip="" className="grid grid-cols-3 gap-2 px-2 pt-0.5 pb-2">
             <button
               type="button"
