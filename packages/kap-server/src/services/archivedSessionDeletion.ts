@@ -6,6 +6,7 @@ export async function deleteArchivedSessions(
   rootId?: string,
   excludedIds: readonly string[] = [],
   archiveAttached = false,
+  includeIdleRoot = false,
 ): Promise<DeleteArchivedSessionsResponse> {
   const index = core.accessor.get(ISessionIndex);
   const manager = core.accessor.get(ISessionManager);
@@ -13,7 +14,7 @@ export async function deleteArchivedSessions(
   let candidates: SessionSummary[];
   if (rootId !== undefined) {
     const root = await index.get(rootId);
-    if (root === undefined || !root.archived) {
+    if (root === undefined || (!root.archived && !includeIdleRoot)) {
       return { deleted_ids: [], failed: [{ id: rootId, title: root?.title, message: root === undefined ? 'Conversation no longer exists.' : 'Conversation is no longer archived.' }] };
     }
     try {
@@ -47,23 +48,42 @@ export async function deleteArchivedSessions(
       if (before !== undefined) cursors.add(before);
     } while (before !== undefined);
   }
-  for (const candidate of candidates.filter((item) => item.archived || archiveAttached).toReversed()) {
+  const guarded = archiveAttached || includeIdleRoot;
+  const idleRequired = 'Only idle conversations without a worktree can be permanently deleted.';
+  const targets = candidates.filter((item) => item.archived || archiveAttached || (includeIdleRoot && item.id === rootId));
+  const isBusy = (session: SessionSummary): boolean => {
+    const activity = manager.get(session.id)?.accessor.get(ISessionActivityView).state();
+    return session.worktree !== undefined || activity?.busy === true || activity?.executing === true
+      || (activity !== undefined && activity.pendingInteraction !== 'none');
+  };
+  if (guarded) {
+    for (const target of targets) {
+      await manager.withLifecycleSerialization(target.id, async () => {
+        const fresh = await index.get(target.id);
+        if (fresh === undefined) {
+          result.failed.push({ id: target.id, title: target.title, message: 'Conversation no longer exists.' });
+        } else if (target.id === rootId && !includeIdleRoot && !fresh.archived) {
+          result.failed.push({ id: target.id, title: target.title, message: 'Conversation is no longer archived.' });
+        } else if (isBusy(fresh)) {
+          result.failed.push({ id: target.id, title: target.title, message: idleRequired });
+        }
+      });
+    }
+    if (result.failed.length > 0) return result;
+  }
+  for (const candidate of targets.toReversed()) {
+    if (guarded && candidate.id === rootId && result.failed.length > 0) {
+      result.failed.push({ id: candidate.id, title: candidate.title, message: 'An attached conversation could not be deleted.' });
+      continue;
+    }
     try {
       await manager.withLifecycleSerialization(candidate.id, async (lifecycle) => {
         const fresh = await index.get(candidate.id);
         if (fresh === undefined) throw new Error('Conversation no longer exists.');
-        if (archiveAttached) {
-          const activity = manager.get(candidate.id)?.accessor.get(ISessionActivityView).state();
-          if (fresh.worktree !== undefined || activity?.busy === true || activity?.executing === true
-            || (activity !== undefined && activity.pendingInteraction !== 'none')) {
-            throw new Error('Only idle conversations without a worktree can be permanently deleted.');
-          }
-        }
-        if (!fresh.archived) {
-          if (!archiveAttached || candidate.id === rootId) throw new Error('Conversation is no longer archived.');
-          await lifecycle.archive();
-        }
-        await lifecycle.delete();
+        if (guarded && isBusy(fresh)) throw new Error(idleRequired);
+        const archivedOnly = candidate.id === rootId ? !includeIdleRoot : !archiveAttached;
+        if (!fresh.archived && archivedOnly) throw new Error('Conversation is no longer archived.');
+        await lifecycle.delete(guarded ? { archivedOnly } : undefined);
       });
       result.deleted_ids.push(candidate.id);
     } catch (error) {

@@ -329,7 +329,7 @@ function agentNumericId(id: string): number {
   if (!id.startsWith('agent-') || id.length <= 6) return -1;
   let value = 0;
   for (let index = 6; index < id.length; index += 1) {
-    const digit = id.codePointAt(index) - 48;
+    const digit = id.codePointAt(index)! - 48;
     if (digit < 0 || digit > 9) return -1;
     value = value * 10 + digit;
   }

@@ -21,6 +21,7 @@ import { IAgentPlanService } from '#/features/plan/plan';
 import { IAgentExecutionService } from '#/agent/execution/execution';
 import { IAgentPromptService } from '#/agent/prompt/prompt';
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { AgentTaskPersistence } from '#/agent/task/persist';
 import { IAgentTaskService } from '#/agent/task/task';
 import { TERMINAL_STATUSES, type AgentTaskStatus } from '#/agent/task/types';
 import { pruneResumeRecords, type DispatchResumeRecord } from '#/session/dispatch/resume';
@@ -38,6 +39,7 @@ import {
   ISessionIndexMirror,
   PARENT_SESSION_ID_KEY,
   SESSION_GROUP_ID_KEY,
+  type SessionSummary,
   type SessionUsageSummary,
 } from '#/app/sessionIndex/sessionIndex';
 import { stripSessionGroupControls } from '#/app/sessionIndex/sessionGroup';
@@ -46,7 +48,7 @@ import { IRetainedUsageService } from '#/app/retainedUsage/retainedUsage';
 import { ITelemetryService, privateSessionTelemetry } from '#/app/telemetry/telemetry';
 import { ErrorCodes, Error2, isError2 } from '#/errors';
 import { IHostFileSystem, type HostDirEntry } from '#/os/interface/hostFileSystem';
-import { SESSION_LOCK_SCOPE, sessionLockKey } from '#/persistence/backends/node-fs/fileLock';
+import { promptIngressLockKey, SESSION_LOCK_SCOPE, sessionLockKey } from '#/persistence/backends/node-fs/fileLock';
 import {
   type AppendLogTruncation,
   IAppendLogStore,
@@ -84,6 +86,7 @@ import { SESSION_MEDIA_DIR } from '#/agent/media/mediaRef';
 import {
   type AgentMeta,
   externalClientMetaOf,
+  forkedFromOf,
   FORKED_FROM_KEY,
   ISessionMetadata,
   PROMOTED_FROM_KEY,
@@ -142,6 +145,8 @@ import { IAgentTokenCountingService } from '#/agent/tokenCounting/tokenCounting'
 import { IAgentExecutorRegistry } from '#/app/agentExecutor/agentExecutor';
 import { buildBranchSeedMessages } from '#/features/btw/seedBuilder';
 import { readTodoState, todoKey } from '#/session/todo/todoOps';
+import type { IdleSessionDeletion } from '#/app/sessionManager/sessionManager';
+import { hasUnsettledSessionExecution, inspectAgentWireForIdleDeletion, isSafePathSegment, scanPromptIngressPendingWork } from './internal/coldSessionMoveChecks';
 import { externalAcpForkRecords } from './internal/externalFork';
 import { externalMaterialForkRecords } from './internal/externalMaterialFork';
 import { IWorkspaceSkillCatalog } from '#/workspace/workspaceSkillCatalog/workspaceSkillCatalog';
@@ -1605,7 +1610,12 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     return 'saved';
   }
 
-  async delete(sessionId: string, onRemoved?: () => void): Promise<void> {
+  async delete(
+    sessionId: string,
+    onRemoved?: () => void,
+    idleOnly?: IdleSessionDeletion,
+    canCommitIdleDeletion: () => boolean = () => true,
+  ): Promise<void> {
     const inflight = this.resuming.get(sessionId);
     if (inflight !== undefined) {
       await inflight.catch(() => undefined);
@@ -1618,7 +1628,7 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
     if (handle === undefined && !persistedHere && !ephemeral) {
       throw new Error2(ErrorCodes.SESSION_NOT_FOUND, `session ${sessionId} does not exist`);
     }
-    if (handle !== undefined) await this.close(sessionId, 'cancel');
+    if (idleOnly === undefined && handle !== undefined) await this.close(sessionId, 'cancel');
     if (ephemeral) {
       const ephemeralScope = this.ephemeralScopeOf(sessionId);
       const ephemeralDir = join(this.bootstrap.homeDir, ephemeralScope);
@@ -1665,6 +1675,33 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
           throw new SessionOwnershipLostError(sessionId, this.workspaceId);
         }
       }
+      if (idleOnly !== undefined) {
+        const agents = handle?.accessor.get(IAgentLifecycleService);
+        const metadata = handle?.accessor.get(ISessionMetadata);
+        const canUnloadForDeletion = (): boolean => {
+          const current = metadata?.snapshot();
+          return current?.worktree === undefined && (!idleOnly.archivedOnly || current?.archived === true)
+            && canCommitIdleDeletion() && !agents?.list().some((agent) => (
+              agent.accessor.get(IAgentPromptService).hasQueuedWork() ||
+              agent.accessor.get(IAgentTaskService).hasUnfinishedWork()
+            ));
+        };
+        if (handle !== undefined && !canUnloadForDeletion()) {
+          throw new Error2(ErrorCodes.SESSION_BUSY, 'Only idle conversations without a worktree can be permanently deleted.');
+        }
+        await this.assertIdleDeletionStorage(sessionScope, latestSummary, idleOnly.archivedOnly);
+        if (handle !== undefined) {
+          const unloaded = await this.unload(sessionId, () => {
+            if (!canUnloadForDeletion()) return false;
+            for (const agent of agents!.list()) agent.accessor.get(IAgentPromptService).preservePendingForClose();
+            return true;
+          });
+          if (!unloaded) {
+            throw new Error2(ErrorCodes.SESSION_BUSY, 'Only idle conversations without a worktree can be permanently deleted.');
+          }
+          await this.assertIdleDeletionStorage(sessionScope, latestSummary, idleOnly.archivedOnly);
+        }
+      }
       await this.retainedUsage.retainDeletedSession(latestSummary);
       await this.hostFs.remove(sessionDir);
       this.ephemeralSessions.delete(sessionId);
@@ -1684,6 +1721,27 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       }
     };
 
+    if (idleOnly !== undefined) {
+      await this.acquireSessionLock(sessionId);
+      let ingressLock: IStorageLock | undefined;
+      try {
+        ingressLock = await this.storage.acquireLock(SESSION_LOCK_SCOPE, promptIngressLockKey(sessionScope), {
+          waitForMs: 0,
+          owner: { op: 'session-delete-idle', sessionId },
+        });
+        this.deferredSessionLockReleases.add(sessionId);
+        await deletePersisted();
+      } finally {
+        this.deferredSessionLockReleases.delete(sessionId);
+        try {
+          await ingressLock?.release();
+        } finally {
+          if (!this.sessions.has(sessionId)) await this.releaseSessionLock(sessionId);
+        }
+      }
+      return;
+    }
+
     if (typeof this.storage.acquireLock === 'function') {
       const lock = await this.storage.acquireLock(SESSION_LOCK_SCOPE, sessionLockKey(sessionScope), {
         waitForMs: 0,
@@ -1696,6 +1754,52 @@ export class SessionLifecycleService extends Disposable implements ISessionLifec
       }
     } else {
       await deletePersisted();
+    }
+  }
+
+  private async assertIdleDeletionStorage(sessionScope: string, summary: SessionSummary, archivedOnly: boolean): Promise<void> {
+    const options = { recoverMissing: false };
+    const latest = await this.docs.get<SessionMeta>(sessionScope, 'state.json', options)
+      ?? await this.docs.get<SessionMeta>(legacySessionMetaScopeOf(sessionScope), 'state.json', options);
+    if (archivedOnly && (!summary.archived || latest?.archived !== true)) {
+      throw new Error2(ErrorCodes.REQUEST_INVALID, 'Conversation is no longer archived.');
+    }
+    if (summary.worktree !== undefined || latest?.worktree !== undefined) {
+      throw new Error2(ErrorCodes.SESSION_BUSY, 'Only idle conversations without a worktree can be permanently deleted.');
+    }
+    const busy = () => new Error2(ErrorCodes.SESSION_BUSY, 'Conversation has unfinished work or its history could not be verified.');
+    if (latest === undefined) throw busy();
+    const ingress = await scanPromptIngressPendingWork(this.storage, this.docs, sessionScope, { readOnly: true });
+    if (ingress.queuedPromptIds.length > 0 || ingress.activeLocks.length > 0) throw busy();
+
+    const sessionDir = join(this.bootstrap.homeDir, sessionScope);
+    const fork = forkedFromOf(latest);
+    const forkBoundary = fork !== undefined && latest.forkedFrom === fork.sessionId && fork.seed === 'verbatim' &&
+      fork.throughUserMessage === true && fork.throughMessageId !== undefined &&
+      typeof fork.forkedAt === 'number' && Number.isFinite(fork.forkedAt)
+      ? { messageId: fork.throughMessageId, forkedAt: fork.forkedAt }
+      : undefined;
+    let inheritedForkCutAt: number | undefined;
+    const agentIds = new Set([MAIN_AGENT_ID, ...Object.keys(latest.agents ?? {}), ...await this.storage.list(`${sessionScope}/agents`)]);
+    for (const agentId of agentIds) {
+      if (!isSafePathSegment(agentId)) throw busy();
+      const agentScope = agentScopeOf(sessionScope, agentId);
+      const tasks = new AgentTaskPersistence(join(sessionDir, 'agents', agentId), agentScope, this.docs, this.storage,
+        agentId === MAIN_AGENT_ID ? { dir: sessionDir, scope: sessionScope } : undefined);
+      if (await tasks.hasUnsettledTasks()) throw busy();
+      const facts = await inspectAgentWireForIdleDeletion(this.storage, agentScope, agentId === MAIN_AGENT_ID ? forkBoundary : undefined);
+      if (facts.unreadableWire || facts.newerProtocolVersion !== undefined || facts.pendingInteractionIds.length > 0
+        || facts.queuedPromptIds.length > 0 || facts.unsettledWorkReasons.length > 0) throw busy();
+      if (agentId === MAIN_AGENT_ID) inheritedForkCutAt = facts.inheritedForkCutAt;
+    }
+    for (const meta of [summary, latest]) {
+      const interruption = meta.interruptedWork;
+      const [target] = interruption?.targets ?? [];
+      const inherited = inheritedForkCutAt !== undefined && interruption?.mainInterrupted === true &&
+        interruption.interruptedAt >= inheritedForkCutAt && interruption.lostTasks === undefined &&
+        interruption.interruptedBranches === undefined && interruption.targets?.length === 1 &&
+        target?.agentId === MAIN_AGENT_ID && target.kind === 'main' && target.reason === 'recovery' && target.lostTasks === undefined;
+      if (hasUnsettledSessionExecution(inherited ? { ...meta, interruptedWork: undefined } : meta)) throw busy();
     }
   }
 

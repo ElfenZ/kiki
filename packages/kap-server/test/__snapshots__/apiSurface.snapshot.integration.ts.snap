@@ -78,6 +78,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "DELETE",
+      "/api/im/sessions/instances/{id}/service-desk",
+    ],
+    [
+      "DELETE",
       "/api/im/sessions/targets/{id}/notify/{channelId}",
     ],
     [
@@ -102,6 +106,14 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "DELETE",
+      "/api/model-aliases/{alias_name}",
+    ],
+    [
+      "DELETE",
+      "/api/model-routing-scripts/{script_id}",
+    ],
+    [
+      "DELETE",
       "/api/models/{model_id}",
     ],
     [
@@ -115,6 +127,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "DELETE",
       "/api/oauth/login",
+    ],
+    [
+      "DELETE",
+      "/api/personal-sync/spaces/{id}/supplements/{name}",
     ],
     [
       "DELETE",
@@ -174,11 +190,19 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "DELETE",
+      "/api/skins/{skin_id}",
+    ],
+    [
+      "DELETE",
       "/api/spaces/portable/sources/{id}",
     ],
     [
       "DELETE",
       "/api/ssh/hosts/{id}",
+    ],
+    [
+      "DELETE",
+      "/api/usage/imports/{sourceId}",
     ],
     [
       "DELETE",
@@ -223,6 +247,14 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "GET",
       "/api/appearance/packs/{pack_id}/files/{file}",
+    ],
+    [
+      "GET",
+      "/api/appearance/plugins",
+    ],
+    [
+      "GET",
+      "/api/appearance/plugins/{plugin_id}/assets/{*}",
     ],
     [
       "GET",
@@ -622,6 +654,22 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/model-aliases",
+    ],
+    [
+      "GET",
+      "/api/model-aliases/{alias_name}",
+    ],
+    [
+      "GET",
+      "/api/model-routing-scripts",
+    ],
+    [
+      "GET",
+      "/api/model-routing-scripts/{script_id}",
+    ],
+    [
+      "GET",
       "/api/models",
     ],
     [
@@ -671,6 +719,38 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "GET",
       "/api/output-layer/configuration",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/commands/{id}",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/credentials",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/devices",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/invites/requests",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/spaces/{id}/conflicts",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/spaces/{id}/status",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/spaces/{id}/supplements",
+    ],
+    [
+      "GET",
+      "/api/personal-sync/status",
     ],
     [
       "GET",
@@ -1122,6 +1202,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/usage/imports",
+    ],
+    [
+      "GET",
       "/api/usage/pricing",
     ],
     [
@@ -1259,6 +1343,14 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "PATCH",
       "/api/memory/workspaces/{workspace_id}/settings",
+    ],
+    [
+      "PATCH",
+      "/api/model-aliases/{alias_name}",
+    ],
+    [
+      "PATCH",
+      "/api/model-routing-scripts/{script_id}",
     ],
     [
       "PATCH",
@@ -1822,6 +1914,14 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "POST",
+      "/api/model-aliases",
+    ],
+    [
+      "POST",
+      "/api/model-routing-scripts",
+    ],
+    [
+      "POST",
       "/api/models",
     ],
     [
@@ -1863,6 +1963,94 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "POST",
       "/api/output-layer/stream",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/approve",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/availability",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/batch-toggle",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/conflicts/resolve",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/credentials/grant",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/credentials/revoke",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/credentials/rotate",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/devices/remove",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/exceptions",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/init",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/invites",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/invites/cancel",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/join",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/join/confirm",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/join/preview",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/join/status",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/leave",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/memory-lane",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/on-demand/enable",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/pause",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/resume",
+    ],
+    [
+      "POST",
+      "/api/personal-sync/syncNow",
     ],
     [
       "POST",
@@ -2170,6 +2358,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "POST",
+      "/api/sessions/{session_id}/agents/{agent_id}/messages/{tail}",
+    ],
+    [
+      "POST",
       "/api/sessions/{session_id}/agents/{agent_id}/model-switches",
     ],
     [
@@ -2262,6 +2454,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "POST",
+      "/api/sessions/{session_id}/move",
+    ],
+    [
+      "POST",
       "/api/sessions/{session_id}/optional-capabilities",
     ],
     [
@@ -2347,6 +2543,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "POST",
       "/api/skills/{tail}",
+    ],
+    [
+      "POST",
+      "/api/skins",
     ],
     [
       "POST",
@@ -2634,6 +2834,18 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "POST",
+      "/api/usage/imports{export}",
+    ],
+    [
+      "POST",
+      "/api/usage/imports/peers/{peerId}/pull",
+    ],
+    [
+      "POST",
+      "/api/usage/imports/peers/{peerId}/push",
+    ],
+    [
+      "POST",
       "/api/usage/provider-quotas/refresh",
     ],
     [
@@ -2698,6 +2910,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "PUT",
+      "/api/im/sessions/instances/{id}/service-desk",
+    ],
+    [
+      "PUT",
       "/api/im/sessions/policy",
     ],
     [
@@ -2739,6 +2955,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "PUT",
       "/api/output-layer/configuration",
+    ],
+    [
+      "PUT",
+      "/api/personal-sync/spaces/{id}/supplements/{name}",
     ],
     [
       "PUT",
@@ -2811,6 +3031,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "PUT",
       "/api/usage-export/queue-capacity",
+    ],
+    [
+      "PUT",
+      "/api/usage/imports/{sourceId}",
     ],
     [
       "PUT",

@@ -2790,16 +2790,9 @@ export function Sidebar({
             skipped += 1;
             continue;
           }
-          if (fresh.archived !== true) {
-            const result = await client.archiveSession(target.id, { include_attached: false });
-            const own = result.outcomes?.find((outcome) => outcome.id === target.id);
-            if (own?.ok === false || (own === undefined && !result.archived)) {
-              failures.push(`${title}: ${own?.message ?? t('sidebar.archiveUnconfirmed')}`);
-              continue;
-            }
-          }
           const outcome = await client.deleteArchivedSession(target.id, {
             archive_attached: true,
+            include_idle_root: fresh.archived !== true || undefined,
             exclude_session_ids: [...readTopLevelThreads(scopeId)].filter((id) => id !== target.id),
           });
           for (const id of outcome.deleted_ids) deleted.add(id);

@@ -18,6 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { ModelCatalogItem } from '@kiki/protocol';
+import { modelSwitchConfigSchema } from '@kiki/protocol/rest/config';
 import { translate } from '@kiki/session-core/i18n';
 import type { NoticeBlock } from '@kiki/session-core/session';
 
@@ -193,7 +194,7 @@ async function mountQueue(
             pickerModels={PICKER_MODELS}
             currentModel="example/old"
             carriedThinking="low"
-            configModelSwitch={{ default_mode: 'fresh', confirm: true, rules: [] }}
+            configModelSwitch={modelSwitchConfigSchema.parse({ default_mode: 'fresh', confirm: true, rules: [] })}
           >
             <ModelDisplayProvider catalog={CATALOG}>
               {notices.map((notice) => (

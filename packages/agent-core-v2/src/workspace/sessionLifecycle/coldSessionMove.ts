@@ -63,6 +63,7 @@ import {
 } from './internal/addressing';
 import {
   hasOrphanedReadyTempFile,
+  hasUnsettledSessionExecution,
   inspectAgentsForExternalRoots,
   inspectAgentWireForMove,
   isNotFoundFsError,
@@ -1307,20 +1308,7 @@ export function moveColdSession(
         await validateSessionStorageMovePreconditions(hostFs, sourceDir, targetDir, blockers);
       }
 
-      if (
-        summary.interruptedWork !== undefined ||
-        rawMeta.interruptedWork !== undefined ||
-        summary.activeRunBootId !== undefined ||
-        rawMeta.activeRunBootId !== undefined ||
-        summary.executionPhase === 'running' ||
-        summary.executionPhase === 'pausing' ||
-        summary.executionPhase === 'paused' ||
-        summary.executionPhase === 'resuming' ||
-        rawMeta.executionPhase === 'running' ||
-        rawMeta.executionPhase === 'pausing' ||
-        rawMeta.executionPhase === 'paused' ||
-        rawMeta.executionPhase === 'resuming'
-      ) {
+      if (hasUnsettledSessionExecution(summary) || hasUnsettledSessionExecution(rawMeta)) {
         blockers.push({
           code: 'session_interrupted',
           message: 'Session has interrupted, paused, or active execution state that must be settled before moving.',

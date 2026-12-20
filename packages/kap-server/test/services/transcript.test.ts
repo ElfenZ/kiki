@@ -766,7 +766,7 @@ describe('TranscriptService live integration', () => {
     return home;
   }
 
-  function fakeCoreWithAgents(interactions: ISessionInteractionService, agents: FakeAgents, rosterReady?: Promise<void>): Scope {
+  function fakeCoreWithAgents(interactions: ISessionInteractionService, agents: FakeAgents, rosterReady?: Promise<void>, resident = true): Scope {
     const queryValues = new Map<string, unknown>();
     const queryStore = {
       get: async <T>(collection: string, key: string) => queryValues.get(`${collection}\0${key}`) as T | undefined,
@@ -780,7 +780,7 @@ describe('TranscriptService live integration', () => {
     const sessionLifecycle = {
       onDidCloseSession: () => ({ dispose: () => undefined }),
       onDidArchiveSession: () => ({ dispose: () => undefined }),
-      get: (sid: string) => (sid === 's1' ? fakeSession(interactions, agents, rosterReady) : undefined),
+      get: (sid: string) => (resident && sid === 's1' ? fakeSession(interactions, agents, rosterReady) : undefined),
     };
     const handler = {
       id: 'ws',
@@ -794,7 +794,7 @@ describe('TranscriptService live integration', () => {
       accessor: {
         get: (token: unknown) => {
           if (token === ISessionManager) {
-            return { get: sessionLifecycle.get, list: () => [sessionLifecycle.get('s1')] };
+            return { get: sessionLifecycle.get, list: () => resident ? [sessionLifecycle.get('s1')] : [] };
           }
           if (token === IWorkspaceInstanceManager) {
             return {
@@ -3493,7 +3493,7 @@ describe('TranscriptService live integration', () => {
     try {
       const service = new TranscriptService({
         homeDir: home,
-        core: fakeCoreWithAgents(new SessionInteractionService(new TestSessionStateService()), new FakeAgents()),
+        core: fakeCoreWithAgents(new SessionInteractionService(new TestSessionStateService()), new FakeAgents(), undefined, false),
         toolCallCountReader: reader,
       });
       const first = service.getAgentToolCallCounts('s1', ['main']);
@@ -4667,7 +4667,7 @@ describe('TranscriptService live integration', () => {
         { type: 'prompt.steer_accepted', promptIds: ['accepted-not-delivered'], time: 26_950 },
       ].map((record) => JSON.stringify(record)).join('\n')}\n`);
       await appendFile(wirePath, `${Array.from({ length: 300 }, (_, index) => JSON.stringify({ type: 'executor.runtime.update', kind: 'stable', index })).join('\n')}\n`);
-      const core = fakeCoreWithAgents(new SessionInteractionService(new TestSessionStateService()), new FakeAgents());
+      const core = fakeCoreWithAgents(new SessionInteractionService(new TestSessionStateService()), new FakeAgents(), undefined, false);
       const starts: (number | undefined)[] = [];
       const createService = () => new TranscriptService({
         homeDir: home, core,

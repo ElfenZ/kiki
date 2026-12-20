@@ -158,7 +158,6 @@ export const sidebarZh = {
   'sidebar.inbox.archived': '已归档',
   'sidebar.inbox.archivedToast': '已移出待办',
   'sidebar.inbox.aria': '待办列表',
-  'sidebar.inbox.resize': '调整待办列表高度',
   'sidebar.inbox.backToSessions': '切回会话',
   'sidebar.inbox.markAllRead': '全部已读',
   'sidebar.inbox.recoverAll': '恢复中断 ({count})',

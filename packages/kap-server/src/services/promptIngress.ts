@@ -1523,7 +1523,9 @@ export class PromptIngress {
     try {
       if (this.closed) return undefined;
       try {
-        lease = await this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, `${key}.worker.lock`, { waitForMs: 0 });
+        lease = await this.withSessionIngressLock(target, () =>
+          this.core.accessor.get(IFileSystemStorageService).acquireLock(`${target.scope}/prompt-ingress`, `${key}.worker.lock`, { waitForMs: 0 }),
+        );
       } catch (error) {
         if (isError2(error) && error.code === 'storage.locked') {
           const retryDelayMs = WORKER_LOCK_RETRY_DELAYS_MS[lockAttempt];

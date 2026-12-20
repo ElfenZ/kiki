@@ -6,6 +6,12 @@ import { inflateRawSync } from 'node:zlib';
 import { inspect } from 'node:util';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IAgentPromptService } from '@kiki/agent-core-v2/agent/prompt/prompt';
+import { PromptAborted, PromptEnqueued, PromptLaunchCommitted, PromptSteered } from '@kiki/agent-core-v2/agent/prompt/promptService';
+import { PromptOutcomeCommitted } from '@kiki/agent-core-v2/agent/prompt/promptReplay';
+import { TurnCancel, TurnEnded, TurnPrompt } from '@kiki/agent-core-v2/agent/loop/turnOps';
+import { ModelSwitchQueued } from '@kiki/agent-core-v2/agent/prompt/modelSwitchQueueOps';
+import { promptIngressLockKey, SESSION_LOCK_SCOPE } from '@kiki/agent-core-v2';
 
 import {
   Error2,
@@ -23,6 +29,7 @@ import {
   IAgentGoalService,
   IAgentLifecycleService,
   IAgentProfileService,
+  IAgentTaskService,
   IAgentUsageService,
   IBotService,
   IConfigService,
@@ -35,6 +42,7 @@ import {
   IWorkspaceInstanceManager,
   ISessionContext,
   ISessionActivityView,
+  ISessionExecutionControl,
   ISessionIndex,
   ISessionIndexMirror,
   ISessionInteractionService,
@@ -53,6 +61,7 @@ import {
   sessionDirOf,
   type ServiceIdentifier,
   type ScopeSeed,
+  type SessionMeta,
   type SessionSummary,
 } from '@kiki/agent-core-v2';
 import { Event, type IWaitUntil } from '@kiki/agent-core-v2/_base/event';
@@ -645,7 +654,286 @@ describe('server-v2 /api/sessions', () => {
     expect(await core.get(ISessionIndex).get(neighbor.id)).toBeDefined();
   });
 
-  it('archives and deletes idle attached conversations with the sidebar opt-in', async () => {
+  it('does not close an idle deletion target that becomes busy after the route check', async () => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const root = await manager.create({ sessionId: 'delete-racing-root', workDir: home! });
+    const agent = await root.accessor.get(IAgentLifecycleService).create({ agentId: MAIN_AGENT_ID });
+    const tasks = agent.accessor.get(IAgentTaskService);
+    const original = manager.withLifecycleSerialization.bind(manager);
+    let taskId: string | undefined;
+    const race = vi.spyOn(manager, 'withLifecycleSerialization').mockImplementation((id, work) => original(id, async (lifecycle) => work({
+      ...lifecycle,
+      delete: async (options) => {
+        taskId = tasks.registerTask({
+          idPrefix: 'deletion-race', kind: 'process', description: 'Work starting before deletion',
+          start: (sink) => {
+            sink.signal.addEventListener('abort', () => { void sink.settle({ status: 'killed' }); }, { once: true });
+          },
+          toInfo: (base) => ({ ...base, kind: 'process', command: 'detached fixture', pid: 0, exitCode: null }),
+        }, { detached: true });
+        await vi.waitFor(() => expect(tasks.getTask(taskId!)?.status).toBe('running'));
+        return lifecycle.delete(options);
+      },
+    })));
+    try {
+      const deleted = await postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+        `/api/sessions/${root.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+      );
+      expect(deleted.body.data).toMatchObject({ deleted_ids: [], failed: [{ id: root.id, message: expect.stringContaining('idle') }] });
+      expect(manager.get(root.id)).toBe(root);
+      expect((await core.get(ISessionIndex).get(root.id))?.archived).toBe(false);
+      expect(tasks.getTask(taskId!)?.status).toBe('running');
+    } finally {
+      race.mockRestore();
+      if (taskId !== undefined) await tasks.stop(taskId);
+    }
+  });
+
+  it.each(['prompt', 'switch'] as const)('keeps a restored dormant %s and its wire when idle deletion is requested', async (kind) => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const session = await manager.create({ sessionId: `delete-dormant-${kind}`, workDir: home! });
+    await session.accessor.get(IAgentLifecycleService).create({ agentId: MAIN_AGENT_ID });
+    const control = session.accessor.get(ISessionExecutionControl);
+    await control.pause({ operationId: `pause-dormant-${kind}` });
+    await vi.waitFor(async () => expect((await control.read()).phase).toBe('paused'));
+    const context = session.accessor.get(ISessionContext);
+    const { sessionDir } = context;
+    const agentScope = `${context.scope()}/agents/main`;
+    await manager.close(session.id);
+    const queued = kind === 'prompt'
+      ? new PromptEnqueued({ schemaVersion: 1, promptId: 'dormant-prompt', userMessageId: 'dormant-prompt', createdAt: '2026-12-18T08:00:00.000Z',
+          message: { id: 'dormant-prompt', role: 'user', origin: { kind: 'user' }, content: [{ type: 'text', text: 'Retain queued input' }], toolCalls: [] },
+          goalId: null, alreadyMaterialized: false, appendTiming: 'agent_idle', revision: 0, queueIndex: 0 })
+      : new ModelSwitchQueued({ entry: {
+          input: { operationId: 'dormant-switch', model: 'next', mode: 'direct' },
+          receipt: { operationId: 'dormant-switch', agentId: MAIN_AGENT_ID, state: 'pending', fromModel: 'previous', toModel: 'next', mode: 'direct' },
+          revision: 0, originalBinding: { model: 'previous', thinking: 'medium' },
+        }, queueIndex: 0 });
+    const append = core.get(IAppendLogStore);
+    append.append(agentScope, 'wire.jsonl', queued.serialize());
+    await append.flush(agentScope, 'wire.jsonl');
+    const resident = (await manager.resume(session.id))!;
+    const agent = resident.accessor.get(IAgentLifecycleService).get(MAIN_AGENT_ID)!;
+    const prompts = agent.accessor.get(IAgentPromptService);
+    expect(prompts.hasQueuedWork()).toBe(true);
+    expect(prompts.hasActivePendingWork?.()).toBe(false);
+    const wire = join(sessionDir, 'agents', 'main', 'wire.jsonl');
+    const before = await readFile(wire);
+    const result = await postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${session.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+    );
+    expect(result.body.data).toMatchObject({ deleted_ids: [], failed: [{ id: session.id, message: expect.stringContaining('idle') }] });
+    expect(manager.get(session.id)).toBe(resident);
+    expect(prompts.hasQueuedWork()).toBe(true);
+    expect((await core.get(ISessionIndex).get(session.id))?.archived).toBe(false);
+    expect(await readFile(wire)).toEqual(before);
+  });
+
+  it.each(['cold', 'resident'] as const)('protects persisted %s work through refusal and deletes only after settlement', async (residence) => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const docs = core.get(IAtomicDocumentStore);
+    const storage = core.get(IFileSystemStorageService);
+    const session = await manager.create({ sessionId: `delete-persisted-${residence}`, workDir: home! });
+    const context = session.accessor.get(ISessionContext);
+    const { sessionDir } = context;
+    const savedScope = context.scope();
+    if (residence === 'cold') await manager.close(session.id);
+    const deleteIdle = () => postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${session.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+    );
+    const assertRefused = async (keptFile?: string) => {
+      const bytes = keptFile === undefined ? undefined : await readFile(keptFile);
+      const result = await deleteIdle();
+      expect(result.body.data).toMatchObject({ deleted_ids: [], failed: [{ id: session.id }] });
+      expect((await core.get(ISessionIndex).get(session.id))?.archived).toBe(false);
+      expect(manager.get(session.id)).toBe(residence === 'cold' ? undefined : session);
+      if (keptFile !== undefined) expect(await readFile(keptFile)).toEqual(bytes);
+    };
+    const taskId = 'bash-abcdefgh';
+    const taskKey = `${taskId}.json`;
+    const tasksScope = residence === 'cold' ? `${savedScope}/agents/main/tasks` : `${savedScope}/tasks`;
+    const taskPath = storage.pathFor(tasksScope, taskKey)!;
+    const completed = { taskId, kind: 'process', description: 'Saved command', command: 'echo example', pid: 0, exitCode: 0,
+      startedAt: 1, endedAt: 2, status: 'completed' };
+    for (const saved of [
+      { ...completed, status: 'queued', startedAt: undefined, endedAt: null },
+      { ...completed, cleanupPending: true },
+      { ...completed, status: 'unknown' },
+    ]) {
+      await docs.set(tasksScope, taskKey, saved);
+      await assertRefused(taskPath);
+    }
+    await docs.set(tasksScope, taskKey, completed);
+    const ingressScope = `${savedScope}/prompt-ingress/requests`;
+    const ingressKey = 'durable.json';
+    const requestPath = storage.pathFor(ingressScope, ingressKey)!;
+    const ingressEntry = { key: 'durable', agentId: MAIN_AGENT_ID, body: { prompt_id: 'durable' } };
+    await docs.set(ingressScope, ingressKey, { ...ingressEntry, admission: 'restoring' });
+    await assertRefused(requestPath);
+    await docs.set(ingressScope, ingressKey, { ...ingressEntry, admission: 'cancelled' });
+    const competing = await storage.acquireLock(SESSION_LOCK_SCOPE, promptIngressLockKey(savedScope), { waitForMs: 0 });
+    try { await assertRefused(taskPath); }
+    finally { await competing.release(); }
+    expect((await deleteIdle()).body.data).toEqual({ deleted_ids: [session.id], failed: [] });
+    await expect(stat(sessionDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 45_000);
+
+  it('protects a cold launched turn without tasks until its execution is settled', async () => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const index = core.get(ISessionIndex);
+    const docs = core.get(IAtomicDocumentStore);
+    const storage = core.get(IFileSystemStorageService);
+    const session = await manager.create({ sessionId: 'delete-unfinished-launch', workDir: home! });
+    await session.accessor.get(IAgentLifecycleService).create({ agentId: MAIN_AGENT_ID });
+    const context = session.accessor.get(ISessionContext);
+    const { sessionDir } = context;
+    const scope = context.scope();
+    await manager.close(session.id);
+    const agentScope = `${scope}/agents/${MAIN_AGENT_ID}`;
+    expect(await storage.list(`${agentScope}/tasks`)).toEqual([]);
+    const append = core.get(IAppendLogStore);
+    const input = [{ type: 'text', text: 'Retain the launched input' }] as const;
+    const now = new Date().toISOString();
+    append.append(agentScope, 'wire.jsonl', new PromptEnqueued({
+      schemaVersion: 1, promptId: 'launch', userMessageId: 'launch', createdAt: now,
+      message: { id: 'launch', role: 'user', origin: { kind: 'user' }, content: [...input], toolCalls: [] },
+      goalId: null, alreadyMaterialized: false, appendTiming: 'agent_idle', revision: 0, queueIndex: 0,
+    }).serialize());
+    append.append(agentScope, 'wire.jsonl', new PromptLaunchCommitted({ launchId: 'commit-1', promptId: 'launch', revision: 0, committedAt: now }).serialize());
+    append.append(agentScope, 'wire.jsonl', new TurnPrompt({ turnId: 1, promptId: 'launch', input, origin: { kind: 'user' }, managed: true }).serialize());
+    await append.flush(agentScope, 'wire.jsonl');
+    const wire = join(sessionDir, 'agents', MAIN_AGENT_ID, 'wire.jsonl');
+    const state = join(sessionDir, 'state.json');
+    const wireBefore = await readFile(wire);
+    const saved = (await docs.get<SessionMeta>(scope, 'state.json'))!;
+    const remove = () => postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${session.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+    );
+    const unfinished: Partial<SessionMeta>[] = [
+      { activeRunBootId: 'previous-boot', activeRunAgentIds: [MAIN_AGENT_ID] },
+      { interruptedWork: { interruptedAt: Date.now(), mainInterrupted: true } },
+      ...(['running', 'pausing', 'paused', 'resuming'] as const).map(executionPhase => ({ executionPhase })),
+    ];
+    for (const marker of unfinished) {
+      await docs.set(scope, 'state.json', { ...saved, ...marker });
+      const stateBefore = await readFile(state);
+      expect((await remove()).body.data).toMatchObject({ deleted_ids: [], failed: [{ id: session.id, message: expect.stringContaining('unfinished') }] });
+      expect(manager.get(session.id)).toBeUndefined();
+      expect(await index.get(session.id)).toMatchObject({ id: session.id, archived: false });
+      expect((await stat(sessionDir)).isDirectory()).toBe(true);
+      expect(await readFile(state)).toEqual(stateBefore);
+      expect(await readFile(wire)).toEqual(wireBefore);
+    }
+    append.append(agentScope, 'wire.jsonl', new TurnEnded({ turnId: 1, reason: 'failed' }).serialize());
+    await append.flush(agentScope, 'wire.jsonl');
+    await docs.set(scope, 'state.json', { ...saved, executionPhase: 'failed', lastTurnReason: 'failed' });
+    expect((await remove()).body.data).toEqual({ deleted_ids: [session.id], failed: [] });
+    expect(await index.get(session.id)).toBeUndefined();
+    await expect(stat(sessionDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 45_000);
+
+  it.each(['launch-only', 'open-turn'] as const)('protects cold %s without execution metadata until every request settles', async (stage) => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const index = core.get(ISessionIndex);
+    const storage = core.get(IFileSystemStorageService);
+    const session = await manager.create({ sessionId: `delete-wire-${stage}`, workDir: home! });
+    await session.accessor.get(IAgentLifecycleService).create({ agentId: MAIN_AGENT_ID });
+    const { sessionDir, scope } = session.accessor.get(ISessionContext);
+    const agentScope = `${scope()}/agents/${MAIN_AGENT_ID}`;
+    await manager.close(session.id);
+    expect(await storage.list(`${agentScope}/tasks`)).toEqual([]);
+    const append = core.get(IAppendLogStore);
+    const now = new Date().toISOString();
+    const input = [{ type: 'text', text: 'Persisted input' }] as const;
+    const write = (...records: Event2<any>[]) => {
+      for (const record of records) append.append(agentScope, 'wire.jsonl', record.serialize());
+      return append.flush(agentScope, 'wire.jsonl');
+    };
+    const launch = (promptId: string) => [
+      new PromptEnqueued({ schemaVersion: 1, promptId, userMessageId: promptId, createdAt: now,
+        message: { id: promptId, role: 'user', origin: { kind: 'user' }, content: [...input], toolCalls: [] },
+        goalId: null, alreadyMaterialized: false, appendTiming: 'agent_idle', revision: 0, queueIndex: 0 }),
+      new PromptLaunchCommitted({ launchId: `commit-${promptId}`, promptId, revision: 0, committedAt: now }),
+    ];
+    if (stage === 'launch-only') {
+      await write(...launch('first'), ...launch('second'), ...launch('legacy-completed'), ...launch('legacy-aborted'),
+        new PromptAborted({ promptId: 'first', abortedAt: now, beforeStart: true }));
+      append.append(agentScope, 'wire.jsonl', { type: 'prompt.completed', id: 'legacy-completed', reason: 'completed', finishedAt: now, time: Date.now() });
+      append.append(agentScope, 'wire.jsonl', { type: 'prompt.aborted', id: 'legacy-aborted', abortedAt: now, time: Date.now() });
+      await append.flush(agentScope, 'wire.jsonl');
+    } else {
+      await write(...launch('first'), ...launch('merged'),
+        new TurnPrompt({ turnId: 1, promptId: 'first', input, origin: { kind: 'user' } }),
+        new PromptSteered({ activePromptId: 'first', promptIds: ['merged'], content: [...input], steeredAt: now }),
+        new TurnPrompt({ turnId: 2, promptId: 'second', input, origin: { kind: 'user' } }),
+        new TurnEnded({ turnId: 1, reason: 'completed' }),
+        new TurnCancel({ turnId: 2, target: 'active', reason: 'user_cancelled' }));
+    }
+    const state = join(sessionDir, 'state.json');
+    const wire = join(sessionDir, 'agents', MAIN_AGENT_ID, 'wire.jsonl');
+    const before = await Promise.all([readFile(state), readFile(wire)]);
+    const saved = JSON.parse(before[0].toString()) as SessionMeta;
+    expect(saved.activeRunBootId).toBeUndefined();
+    expect(saved.interruptedWork).toBeUndefined();
+    expect(saved.executionPhase).toBeUndefined();
+    const remove = () => postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${session.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+    );
+    expect((await remove()).body.data).toMatchObject({ deleted_ids: [], failed: [{ id: session.id, message: expect.stringContaining('unfinished') }] });
+    expect(manager.get(session.id)).toBeUndefined();
+    expect(await index.get(session.id)).toMatchObject({ id: session.id, archived: false });
+    expect((await stat(sessionDir)).isDirectory()).toBe(true);
+    expect(await Promise.all([readFile(state), readFile(wire)])).toEqual(before);
+    if (stage === 'launch-only') await write(new PromptOutcomeCommitted({ terminal: { promptId: 'second', state: 'cancelled' } }));
+    else await write(new TurnEnded({ turnId: 2, reason: 'cancelled' }));
+    expect((await remove()).body.data).toEqual({ deleted_ids: [session.id], failed: [] });
+    expect(await index.get(session.id)).toBeUndefined();
+    await expect(stat(sessionDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 45_000);
+
+  it.each([
+    ['outcome-without-state', { type: 'prompt.outcome_committed', terminal: { promptId: 'open' } }],
+    ['outcome-still-running', { type: 'prompt.outcome_committed', terminal: { promptId: 'open', state: 'running' } }],
+    ['completion-without-reason', { type: 'prompt.completed', promptId: 'open', finishedAt: '2026-12-18T08:00:00.000Z' }],
+    ['abort-without-receipt', { type: 'prompt.aborted', promptId: 'open' }],
+    ['outcome-with-conflicting-ids', { type: 'prompt.outcome_committed', promptId: 'other', terminal: { promptId: 'open', state: 'cancelled' } }],
+    ['outcome-with-conflicting-result', { type: 'prompt.outcome_committed', terminal: { promptId: 'open', state: 'completed', result: { type: 'cancelled' } } }],
+  ] as const)('keeps cold wire intact when %s cannot prove settlement', async (kind, invalidTerminal) => {
+    const core = server!.core.accessor;
+    const manager = core.get(ISessionManager);
+    const index = core.get(ISessionIndex);
+    const session = await manager.create({ sessionId: `delete-malformed-${kind}`, workDir: home! });
+    await session.accessor.get(IAgentLifecycleService).create({ agentId: MAIN_AGENT_ID });
+    const { sessionDir, scope } = session.accessor.get(ISessionContext);
+    const agentScope = `${scope()}/agents/${MAIN_AGENT_ID}`;
+    await manager.close(session.id);
+    const append = core.get(IAppendLogStore);
+    const now = new Date().toISOString();
+    for (const promptId of ['open', 'other']) {
+      append.append(agentScope, 'wire.jsonl', new PromptLaunchCommitted({ launchId: `commit-${promptId}`, promptId, revision: 0, committedAt: now }).serialize());
+    }
+    append.append(agentScope, 'wire.jsonl', { ...invalidTerminal, time: Date.now() });
+    append.append(agentScope, 'wire.jsonl', new PromptOutcomeCommitted({ terminal: { promptId: 'other', state: 'completed' } }).serialize());
+    await append.flush(agentScope, 'wire.jsonl');
+    const state = join(sessionDir, 'state.json');
+    const wire = join(sessionDir, 'agents', MAIN_AGENT_ID, 'wire.jsonl');
+    const before = await Promise.all([readFile(state), readFile(wire)]);
+    const result = await postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+      `/api/sessions/${session.id}:delete-archived`, { archive_attached: true, include_idle_root: true },
+    );
+    expect(result.body.data).toMatchObject({ deleted_ids: [], failed: [{ id: session.id }] });
+    expect(manager.get(session.id)).toBeUndefined();
+    expect(await index.get(session.id)).toMatchObject({ id: session.id, archived: false });
+    expect((await stat(sessionDir)).isDirectory()).toBe(true);
+    expect(await Promise.all([readFile(state), readFile(wire)])).toEqual(before);
+  });
+
+  it('deletes idle attached conversations with the sidebar opt-in', async () => {
     const core = server!.core.accessor;
     const manager = core.get(ISessionManager);
     const root = await manager.create({ sessionId: 'delete-family-root', workDir: home! });

@@ -1126,7 +1126,7 @@ describe('Sidebar archive feedback', () => {
     return menu;
   }
 
-  it.each([false, true])('confirms permanent deletion before archiving, with bulk selection: %s', async (bulk) => {
+  it.each([false, true])('confirms permanent deletion before one guarded API request, with bulk selection: %s', async (bulk) => {
     clearToasts();
     const target = session('s-delete');
     const running = { ...session('s-running'), busy: true, executing: true };
@@ -1152,9 +1152,8 @@ describe('Sidebar archive feedback', () => {
     expect(deleteArchivedSession).not.toHaveBeenCalled();
     if (bulk) expect(confirm.closest('[role="alertdialog"]')?.textContent).toContain('1 selected conversations will be skipped');
     await act(async () => { confirm.click(); });
-    expect(archiveSession.mock.calls).toEqual([['s-delete', { include_attached: false }]]);
-    expect(deleteArchivedSession.mock.calls).toEqual([['s-delete', { archive_attached: true, exclude_session_ids: [] }]]);
-    expect(archiveSession.mock.invocationCallOrder[0]).toBeLessThan(deleteArchivedSession.mock.invocationCallOrder[0]!);
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(deleteArchivedSession.mock.calls).toEqual([['s-delete', { archive_attached: true, include_idle_root: true, exclude_session_ids: [] }]]);
     expect(getToasts().map((toast) => toast.text)).toContain('Permanently deleted 2 conversations.');
   });
 
@@ -4781,6 +4780,10 @@ describe('Sidebar Vibe42 Inbox-Zero, zero-jank pin, triage, 72h cold fold & opti
     connectionScope.localSpaceKey = 'main';
     await render(inboxProps);
     expect(activePane()?.style.height).toBe('256px');
+    spaceStorage.removeItem('kiki.sidebar.inboxSplit');
+    configureSpaceStorage({ homeId: 'space-b' });
+    spaceStorage.removeItem('kiki.sidebar.inboxSplit');
+    configureSpaceStorage(null);
   });
 
   it('supports snooze (with wake-now), reversible inbox archive (with restore), omits settle on needsYou, and shows All clear when empty', async () => {

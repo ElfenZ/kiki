@@ -68,6 +68,7 @@ import {
   type AcquireLiveSessionOptions,
   type CreateManagedSessionOptions,
   type EphemeralSessionEntry,
+  type IdleSessionDeletion,
   type SaveEphemeralResult,
   type SessionLease,
   type SessionResidencyReport,
@@ -508,7 +509,7 @@ export class SessionManager implements ISessionManager {
       return work({
         archive: () => this.archiveInner(sessionId),
         restore: () => this.restoreInner(sessionId),
-        delete: () => this.deleteInner(sessionId),
+        delete: (options) => this.deleteInner(sessionId, options),
       });
     });
   }
@@ -715,11 +716,15 @@ export class SessionManager implements ISessionManager {
     await this.serializeLifecycle(sessionId, () => this.deleteInner(sessionId));
   }
 
-  private async deleteInner(sessionId: string): Promise<void> {
+  private async deleteInner(sessionId: string, idleOnly?: IdleSessionDeletion): Promise<void> {
     await this.awaitSessionMaintenanceRelease(sessionId);
     await this.recoverPendingMoveUnguarded(sessionId);
     const temporary = this.ephemeral.get(sessionId);
+    if (idleOnly !== undefined && temporary !== undefined) {
+      throw new Error2(ErrorCodes.REQUEST_INVALID, 'Temporary conversations cannot be deleted from the sidebar.');
+    }
     if (
+      idleOnly === undefined &&
       temporary === undefined &&
       !this.sessions.has(sessionId) &&
       !this.pendingResumes.has(sessionId) &&
@@ -752,7 +757,7 @@ export class SessionManager implements ISessionManager {
       () => target.controller.delete(sessionId, () => {
         this.ephemeral.delete(sessionId);
         this.didDeleteEmitter.fire({ sessionId });
-      }),
+      }, idleOnly, () => !this.residency.get(sessionId)?.pinReasons.has('operation')),
       target.release,
     );
     if (temporary !== undefined) {

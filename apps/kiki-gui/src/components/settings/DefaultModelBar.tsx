@@ -13,7 +13,7 @@ import { FeedbackLine, SavedTick, type Feedback } from '../controls';
 import { ModelPicker } from '../ModelPicker';
 import { isLocalBaseUrl } from '../providerPresets';
 import { selectGlobalDefaultModel } from './defaultModelSelection';
-import { LOADING_DELAY_MS } from './SettingsPrimitives';
+import { LOADING_DELAY_MS, TEXT_BUTTON } from './SettingsPrimitives';
 import { OriginBadge } from './spaces/OriginBadge';
 import { useSavedTick } from './useSavedTick';
 
