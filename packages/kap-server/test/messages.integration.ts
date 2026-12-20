@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -32,6 +32,7 @@ import {
   ISessionMetadata,
   contextTranscriptMessageId,
   ISessionManager,
+  ISessionIndex,
   ISessionContext,
   ISessionActivityView,
   ISessionExecutionControl,
@@ -48,6 +49,8 @@ import {
   type ScopeSeed,
   type WireRecord,
 } from '@kiki/agent-core-v2';
+import { TurnPrompt } from '@kiki/agent-core-v2/agent/loop/turnOps';
+import { PromptLaunchCommitted } from '@kiki/agent-core-v2/agent/prompt/promptService';
 import { APITimeoutError } from '@kiki/agent-core-v2/kosong/contract/errors';
 import type { Model } from '@kiki/agent-core-v2/kosong/model/catalog';
 import { externalExecutorKey } from '@kiki/agent-core-v2/agent/execution/externalExecutorOps';
@@ -1999,6 +2002,90 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     expect(body.code, JSON.stringify(body)).toBe(0);
     return agentTranscriptToBlocks(body.data);
   }
+
+  it('permanently deletes a verbatim user-message fork only while its own wire is idle', async () => {
+    const { id, main, submitted, requestCount } = await createTerminalPrompt('Completed source conversation');
+    const core = server!.core.accessor;
+    const index = core.get(ISessionIndex);
+    const storage = core.get(IFileSystemStorageService);
+    const append = core.get(IAppendLogStore);
+    const sourceContext = getLiveSessionById(core, id)!.accessor.get(ISessionContext);
+    const sourceWire = join(sourceContext.sessionDir, 'agents', 'main', AGENT_WIRE_RECORD_KEY);
+    expect(await readMainWireRecords(main)).toContainEqual(expect.objectContaining({ type: 'turn.ended', reason: 'completed' }));
+    const sourceBefore = await readFile(sourceWire);
+    const requestsBefore = requestCount();
+    for (const tail of ['completed', 'idle', 'launch', 'turn'] as const) {
+      const result = await postJson<{ id: string; forked_from: unknown }>(`/api/sessions/${id}:fork`, {
+        through_message_id: submitted.data.user_message_id, expected_cursor: await stableCursor(id), seed: 'verbatim',
+      });
+      expect(result.code, JSON.stringify(result)).toBe(0);
+      expect(result.data.forked_from).toMatchObject({ through_user_message: true });
+      const forkId = result.data.id;
+      const fork = getLiveSessionById(core, forkId)!;
+      const { sessionDir, scope } = fork.accessor.get(ISessionContext);
+      const agentScope = `${scope()}/agents/main`;
+      const wire = join(sessionDir, 'agents', 'main', AGENT_WIRE_RECORD_KEY);
+      const state = join(sessionDir, 'state.json');
+      const prefix = (await readFile(wire, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line) as WireRecord);
+      const boundary = prefix.findIndex(record => record.type === 'forked');
+      expect(boundary).toBeGreaterThan(0);
+      expect(prefix.slice(0, boundary).map(record => record.type)).toContain('turn.prompt');
+      expect(prefix.map(record => record.type)).not.toContain('turn.ended');
+      if (tail === 'completed') {
+        const forkMain = await ensureMainAgent(fork);
+        const own = await postJson<PromptWire>(`/api/sessions/${forkId}/prompts`, {
+          content: [{ type: 'text', text: 'Complete a new turn in the fork' }],
+        });
+        expect(own.code, JSON.stringify(own)).toBe(0);
+        await waitForTerminal(forkMain);
+        const ownWire = await readMainWireRecords(forkMain);
+        const inheritedTurn = prefix.find(record => record.type === 'turn.prompt');
+        const ownTurn = ownWire.find(record => record.type === 'turn.prompt' && record['promptId'] === own.data.prompt_id);
+        expect(ownTurn?.['turnId']).toBeDefined();
+        expect(ownTurn?.['turnId']).not.toBe(inheritedTurn?.['turnId']);
+        expect(ownWire).toContainEqual(expect.objectContaining({ type: 'turn.ended', turnId: ownTurn?.['turnId'], reason: 'completed' }));
+        await closeSessionById(core, forkId);
+        expect(getLiveSessionById(core, forkId)).toBeUndefined();
+        expect(await resumeSessionById(core, forkId)).toBeDefined();
+        await vi.waitFor(async () => {
+          expect((await index.get(forkId))?.interruptedWork).toMatchObject({ mainInterrupted: true });
+        }, { timeout: 5_000 });
+      } else if (tail !== 'idle') {
+        await closeSessionById(core, forkId);
+        expect(getLiveSessionById(core, forkId)).toBeUndefined();
+        expect(await storage.list(`${agentScope}/tasks`)).toEqual([]);
+        const launch = new PromptLaunchCommitted({ launchId: 'fork-launch', promptId: 'own-input', revision: 0, committedAt: new Date().toISOString() });
+        const prompt = new TurnPrompt({ turnId: 1, promptId: 'own-input', input: [{ type: 'text', text: 'New fork work' }], origin: { kind: 'user' } });
+        append.append(agentScope, AGENT_WIRE_RECORD_KEY, (tail === 'launch' ? launch : prompt).serialize());
+        await append.flush(agentScope, AGENT_WIRE_RECORD_KEY);
+        if (tail === 'turn') {
+          expect(await resumeSessionById(core, forkId)).toBeDefined();
+          await vi.waitFor(async () => {
+            expect((await index.get(forkId))?.interruptedWork).toMatchObject({ mainInterrupted: true });
+          }, { timeout: 5_000 });
+        }
+      }
+      const deletable = tail === 'idle' || tail === 'completed';
+      const before = deletable ? undefined : await Promise.all([readFile(state), readFile(wire)]);
+      const removed = await postJson<import('@kiki/protocol').DeleteArchivedSessionsResponse>(
+        `/api/sessions/${forkId}:delete-archived`, { archive_attached: true, include_idle_root: true },
+      );
+      expect(removed.code, JSON.stringify(removed)).toBe(0);
+      if (deletable) {
+        expect(removed.data, tail).toEqual({ deleted_ids: [forkId], failed: [] });
+        expect(await index.get(forkId)).toBeUndefined();
+        await expect(stat(sessionDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else {
+        expect(removed.data).toMatchObject({ deleted_ids: [], failed: [{ id: forkId }] });
+        expect(await index.get(forkId)).toMatchObject({ id: forkId, archived: false });
+        expect((await stat(sessionDir)).isDirectory()).toBe(true);
+        expect(await Promise.all([readFile(state), readFile(wire)])).toEqual(before);
+      }
+      expect(await index.get(id)).toMatchObject({ id, archived: false });
+      expect(await readFile(sourceWire)).toEqual(sourceBefore);
+      expect(requestCount()).toBe(requestsBefore + 1);
+    }
+  }, 90_000);
 
   it('forks the original, regenerated and edited ThreadCreate prompt across cold loads', async () => {
     const source = await createSession();

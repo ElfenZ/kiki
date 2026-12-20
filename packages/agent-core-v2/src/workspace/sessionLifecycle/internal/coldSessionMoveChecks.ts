@@ -23,6 +23,7 @@ import { isNewerWireVersion } from '#/wire/migration/migration';
 import { AGENT_WIRE_RECORD_KEY, isWireMetadataRecord, isWireRecord } from '#/wire/record';
 
 import type { ColdSessionMoveBlocker, MoveColdSessionRequest } from '../coldSessionMove';
+import { IdleDeletionWireExecution, type IdleDeletionForkBoundary } from './idleDeletionWire';
 
 export interface WireMoveInspection {
   readonly wireSize: number;
@@ -33,6 +34,7 @@ export interface WireMoveInspection {
   readonly queuedPromptIds: readonly string[];
   readonly unsettledWorkReasons: readonly string[];
   readonly unreadableWire: boolean;
+  readonly inheritedForkCutAt?: number;
 }
 
 export interface PromptIngressPendingCheck {
@@ -67,6 +69,19 @@ const RELEVANT_WIRE_TYPES = new Set([
 ]);
 
 const TERMINAL_INGRESS_ADMISSIONS = new Set(['admitted', 'failed', 'cancelled']);
+
+export function hasUnsettledSessionExecution(meta: Pick<SessionMeta, 'interruptedWork' | 'activeRunBootId' | 'executionPhase'>): boolean {
+  if (meta.interruptedWork !== undefined || meta.activeRunBootId !== undefined) return true;
+  switch (meta.executionPhase) {
+    case 'running':
+    case 'pausing':
+    case 'paused':
+    case 'resuming':
+      return true;
+    default:
+      return false;
+  }
+}
 
 export function isNotFoundFsError(error: unknown): boolean {
   const code = (unwrapErrorCause(error) as NodeJS.ErrnoException | undefined)?.code;
@@ -271,12 +286,29 @@ async function readRegisteredWorkspacesReadOnly(
   return { workspaces: list, unrecovered: false };
 }
 
-export async function inspectAgentWireForMove(
+export function inspectAgentWireForMove(
   storage: IFileSystemStorageService,
   agentScope: string,
   options?: { readonly readOnly?: boolean },
 ): Promise<WireMoveInspection> {
-  const readOnly = options?.readOnly === true;
+  return inspectAgentWire(storage, agentScope, options?.readOnly === true, false);
+}
+
+export function inspectAgentWireForIdleDeletion(
+  storage: IFileSystemStorageService,
+  agentScope: string,
+  forkBoundary?: IdleDeletionForkBoundary,
+): Promise<WireMoveInspection> {
+  return inspectAgentWire(storage, agentScope, true, true, forkBoundary);
+}
+
+async function inspectAgentWire(
+  storage: IFileSystemStorageService,
+  agentScope: string,
+  readOnly: boolean,
+  inspectExecution: boolean,
+  forkBoundary?: IdleDeletionForkBoundary,
+): Promise<WireMoveInspection> {
   if (readOnly) {
     const [wireSize, manifestSize, generationSize] = await Promise.all([
       storage.size(agentScope, AGENT_WIRE_RECORD_KEY),
@@ -333,6 +365,7 @@ export async function inspectAgentWireForMove(
   const openInteractions = new Set<string>();
   const openApprovals = new Set<string>();
   const queuedPrompts = new Set<string>();
+  const execution = inspectExecution ? new IdleDeletionWireExecution(queuedPrompts, forkBoundary) : undefined;
   const openTasks = new Set<string>();
   const openSubagents = new Set<string>();
   const openModelSwitches = new Set<string>();
@@ -341,14 +374,17 @@ export async function inspectAgentWireForMove(
   let newerProtocolVersion: string | undefined;
   let runtimeBinding: { readonly workspaceId: string; readonly runtimeId: string } | undefined;
   let unreadableWire = false;
+  let lineNumber = 0;
 
   const processLine = (line: string): void => {
+    lineNumber += 1;
     if (line.length === 0) return;
     const trimmedEnd = line.endsWith('\r') ? line.length - 1 : line.length;
     if (trimmedEnd === 0) return;
     if (firstRecordSeen && line.codePointAt(0) === 123 && line.codePointAt(trimmedEnd - 1) === 125) {
       const fastType = /^\{\s*"type"\s*:\s*"([^"]+)"/.exec(line.slice(0, Math.min(128, trimmedEnd)))?.[1];
-      if (fastType !== undefined && !RELEVANT_WIRE_TYPES.has(fastType)) return;
+      if (fastType !== undefined && !RELEVANT_WIRE_TYPES.has(fastType) &&
+        execution?.acceptsType(fastType) !== true) return;
     }
     const trimmed = line.trim();
     if (trimmed.length === 0) return;
@@ -379,6 +415,14 @@ export async function inspectAgentWireForMove(
     }
     const record = parsed as Record<string, unknown>;
     const type = parsed.type;
+    if (execution?.acceptsType(type) === true) {
+      try {
+        if (!execution.accept(parsed, lineNumber)) unreadableWire = true;
+      } catch {
+        unreadableWire = true;
+      }
+      if (type !== 'context.undo') return;
+    }
     if (type === 'runtime.set_binding') {
       const workspaceId = record['workspaceId'];
       const runtimeId = record['runtimeId'];
@@ -492,7 +536,7 @@ export async function inspectAgentWireForMove(
     }
   }
 
-  const unsettledWorkReasons: string[] = [];
+  const unsettledWorkReasons = execution?.unsettledReasons() ?? [];
   if (openTasks.size > 0) unsettledWorkReasons.push(`open_tasks:${openTasks.size}`);
   if (openSubagents.size > 0) unsettledWorkReasons.push(`open_subagents:${openSubagents.size}`);
   if (openModelSwitches.size > 0) unsettledWorkReasons.push(`open_model_switches:${openModelSwitches.size}`);
@@ -506,6 +550,7 @@ export async function inspectAgentWireForMove(
     queuedPromptIds: [...queuedPrompts],
     unsettledWorkReasons,
     unreadableWire,
+    ...(execution?.inheritedForkInterruptionCutoff() === undefined ? {} : { inheritedForkCutAt: execution.inheritedForkInterruptionCutoff() }),
   };
 }
 

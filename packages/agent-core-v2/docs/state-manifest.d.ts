@@ -1796,6 +1796,16 @@ export interface AgentStateSnapshot {
         readonly errorName?: string;
         readonly statusCode?: number;
       };
+      readonly modelRetry?: Omit</* ActivityRetryState — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
+        readonly failedAttempt: number;
+        readonly nextAttempt: number;
+        readonly maxAttempts: number;
+        readonly delayMs: number;
+        readonly errorName?: string;
+        readonly statusCode?: number;
+      }, 'nextAttempt'> & {
+        readonly phase: 'backoff' | 'request';
+      };
       readonly pendingApprovals: readonly /* ApprovalRef — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
         readonly approvalId: string;
         readonly toolCallId?: string;
@@ -1845,6 +1855,16 @@ export interface AgentStateSnapshot {
       readonly errorName?: string;
       readonly statusCode?: number;
     } | undefined;
+    modelRetry: (Omit</* ActivityRetryState — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
+      readonly failedAttempt: number;
+      readonly nextAttempt: number;
+      readonly maxAttempts: number;
+      readonly delayMs: number;
+      readonly errorName?: string;
+      readonly statusCode?: number;
+    }, 'nextAttempt'> & {
+      readonly phase: 'backoff' | 'request';
+    }) | undefined;
     pendingApprovals: Map<string, /* ApprovalRef — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
       readonly approvalId: string;
       readonly toolCallId?: string;
@@ -2521,6 +2541,16 @@ export interface AgentStateSnapshot {
         readonly delayMs: number;
         readonly errorName?: string;
         readonly statusCode?: number;
+      };
+      readonly modelRetry?: Omit</* ActivityRetryState — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
+        readonly failedAttempt: number;
+        readonly nextAttempt: number;
+        readonly maxAttempts: number;
+        readonly delayMs: number;
+        readonly errorName?: string;
+        readonly statusCode?: number;
+      }, 'nextAttempt'> & {
+        readonly phase: 'backoff' | 'request';
       };
       readonly pendingApprovals: readonly /* ApprovalRef — packages/agent-core-v2/src/agent/activityView/activityView.ts */ {
         readonly approvalId: string;
@@ -9866,7 +9896,7 @@ export interface AgentStateSnapshot {
       } | /* TaskOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'task';
         readonly taskId: string;
-        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'timed_out' | 'killed' | 'lost';
+        readonly status: /* AgentTaskStatus — packages/agent-core-v2/src/agent/task/types.ts */ 'completed' | 'failed' | 'running' | 'queued' | 'timed_out' | 'killed' | 'lost';
         readonly notificationId: string;
       } | /* CronJobOrigin — packages/agent-core-v2/src/agent/contextMemory/types.ts */ {
         readonly kind: 'cron_job';

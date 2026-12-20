@@ -434,6 +434,7 @@ export type ArchiveSessionResponse = z.infer<typeof archiveSessionResponseSchema
 export const deleteArchivedSessionRequestSchema = /* @__PURE__ */ z.object({
   exclude_session_ids: z.array(z.string().min(1)).max(100_000).optional(),
   archive_attached: z.boolean().optional(),
+  include_idle_root: z.boolean().optional(),
 }).strict();
 export type DeleteArchivedSessionRequest = z.infer<typeof deleteArchivedSessionRequestSchema>;
 

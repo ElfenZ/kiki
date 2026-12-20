@@ -966,6 +966,7 @@ describe('server-v2 session access REST integration', () => {
       await request('POST', `/api/sessions/${sessionId}:archive`, fullToken.token, {}),
       await request('POST', `/api/sessions/${sessionId}:restore`, fullToken.token, {}),
       await request('POST', `/api/sessions/${sessionId}:delete-archived`, fullToken.token, {}),
+      await request('POST', `/api/sessions/${sessionId}:delete-archived`, fullToken.token, { include_idle_root: true, archive_attached: true }),
       await request('POST', `/api/sessions/${sessionId}:btw`, fullToken.token, {}),
       await request('POST', `/api/sessions/${sessionId}:branch`, fullToken.token, {}),
       await request('GET', '/api/models', fullToken.token),

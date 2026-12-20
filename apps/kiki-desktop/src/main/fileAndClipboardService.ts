@@ -420,7 +420,7 @@ export class FileAndClipboardService {
     if (await this.deps.confirmExecutableLaunch(before.resolved) !== true) return;
 
     const after = await inspectWindowsExecutable(path).catch((error) => {
-      throw new Error('The executable changed during confirmation. Open it again to review it.', { error });
+      throw new Error('The executable changed during confirmation. Open it again to review it.', { cause: error });
     });
     if (
       before.resolved !== after.resolved ||

@@ -158,7 +158,6 @@ export const sidebarEn = {
   'sidebar.inbox.archived': 'Archived',
   'sidebar.inbox.archivedToast': 'Archived from inbox',
   'sidebar.inbox.aria': 'Inbox',
-  'sidebar.inbox.resize': 'Resize inbox list',
   'sidebar.inbox.backToSessions': 'Sessions',
   'sidebar.inbox.markAllRead': 'Mark read',
   'sidebar.inbox.recoverAll': 'Resume interrupted ({count})',

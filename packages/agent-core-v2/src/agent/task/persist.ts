@@ -8,7 +8,7 @@ import { isoDateTimeSchema } from '#/_base/utils/isoDateTime';
 import type { IAtomicDocumentStore } from '#/persistence/interface/atomicDocumentStore';
 import type { IFileSystemStorageService } from '#/persistence/interface/storage';
 
-import type { AgentTaskInfo, AgentTaskReceipt, AgentTaskStatus } from './types';
+import { TERMINAL_STATUSES, type AgentTaskInfo, type AgentTaskReceipt, type AgentTaskStatus } from './types';
 
 const VALID_TASK_ID: RegExp = /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-z]{8}$/;
 
@@ -314,6 +314,34 @@ export class AgentTaskPersistence {
       try {
         if (await this.verifyOutputReceipt(taskId, root, receipt)) return true;
       } catch {}
+    }
+    return false;
+  }
+
+  async hasUnsettledTasks(): Promise<boolean> {
+    const seen = new Set<string>();
+    for (const root of [this.primaryRoot(), this.fallbackRoot]) {
+      if (root === undefined) continue;
+      const scope = this.tasksScope(root);
+      const keys = await this.bytes.list(scope);
+      for (const key of keys) {
+        if (/\.json\.tmp\.\d+\.[0-9a-f]+\.ready$/.test(key)) {
+          const canonical = key.slice(0, key.indexOf('.json.tmp.') + JSON_SUFFIX.length);
+          if (!seen.has(canonical) || keys.includes(canonical)) return true;
+        }
+      }
+      for (const key of keys) {
+        if (!key.endsWith(JSON_SUFFIX) || seen.has(key)) continue;
+        seen.add(key);
+        const id = key.slice(0, -JSON_SUFFIX.length);
+        if (!VALID_TASK_ID.test(id)) return true;
+        const stored = await this.docs.get<unknown>(scope, key, { recoverMissing: false });
+        if (!isReadablePersistedTask(stored)) return true;
+        if ('cleanupPending' in stored && stored.cleanupPending !== undefined && stored.cleanupPending !== false) return true;
+        const task = normalizePersistedTask(stored);
+        if (task.taskId !== id || !TERMINAL_STATUSES.has(task.status) || !Number.isFinite(task.endedAt)
+          || (task.kind !== 'agent' && task.kind !== 'process' && task.kind !== 'question' && task.kind !== 'media')) return true;
+      }
     }
     return false;
   }
