@@ -1055,11 +1055,27 @@ describe('settings persistence and validation', () => {
     expect(modelCreateBody('example', baseline).pricing_model).toBeUndefined();
   });
 
-  it('drops a prefilled default effort the user removed from the supported efforts', () => {
-    const row = { ...providerDraft().models[0]!, remoteId: 'gateway-model', supportEfforts: ['low', 'high'], defaultEffort: 'high' };
+  it('does not turn the list projection into an authored default', () => {
+    const listing = modelCatalogItemSchema.parse({ id: 'example/chat', provider_id: 'example', remote_id: 'chat', max_context_size: 128000, default_effort: 'high' });
+    const stored = getModelResponseSchema.parse({ ...listing, default_effort: 'low', provider_source: 'provider',
+      effective_parameters: {}, parameter_sources: {}, revision: '1', issues: [] });
+    expect(providerModelDraftFromCatalog(listing).defaultEffort).toBeUndefined();
+    expect(providerModelDraftFromCatalog(stored).defaultEffort).toBe('low');
+  });
+
+  it('validates authored model default changes and encodes omission and clearing separately', () => {
+    const draft = providerDraft();
+    const row = { ...draft.models[0]!, remoteId: 'gateway-model', supportEfforts: ['low', 'high'], defaultEffort: 'high' };
+    const unset = { ...row, defaultEffort: undefined };
+    const incompatible = { ...row, supportEfforts: ['low'] };
+    expect(validateProviderDraft({ ...draft, models: [incompatible] }, { ...draft, models: [row] })?.key)
+      .toBe('val.modelDefaultEffort');
+    expect(validateProviderDraft({ ...draft, models: [incompatible] }, { ...draft, models: [incompatible] })).toBeNull();
+    expect(validateProviderDraft({ ...draft, defaultModel: '', models: [unset] })).toBeNull();
     expect(modelCreateBody('example', row).default_effort).toBe('high');
-    expect(modelCreateBody('example', { ...row, supportEfforts: ['low'] }).default_effort).toBeUndefined();
-    expect(modelCreateBody('example', { ...row, supportEfforts: [] }).default_effort).toBe('high');
+    expect(modelCreateBody('example', unset).default_effort).toBeUndefined();
+    expect(modelPatchBody(unset, row)).toEqual({ default_effort: null });
+    expect(modelPatchBody({ ...row, displayName: 'New name' }, row)).toEqual({ display_name: 'New name' });
   });
 
   it('serializes each model autoCompact independently and keeps omission as inheritance', () => {

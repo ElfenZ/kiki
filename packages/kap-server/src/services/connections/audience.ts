@@ -35,7 +35,7 @@ const peerProcedureMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['sessionInitService', new Set(['generateAgentsMd', 'cancelInit'])],
   ['agentCollaborationMessagingService', new Set(['sendUserMessage', 'sendUserMessageReceipt'])],
   ['agentLifecycleService', new Set(['countPendingBackgroundTasks', 'drainBackgroundTasks'])],
-  ['agentPromptService', new Set(['submit', 'submitAndWait', 'submitSteer', 'switchModel', 'getModelSwitch', 'listModelSwitches', 'updateModelSwitch', 'cancelModelSwitch', 'recoverModelSwitch', 'resumeRecoveredQueue'])],
+  ['agentPromptService', new Set(['submit', 'submitAndWait', 'submitSteer', 'preflightModelSwitch', 'switchModel', 'getModelSwitch', 'listModelSwitches', 'updateModelSwitch', 'cancelModelSwitch', 'recoverModelSwitch', 'resumeRecoveredQueue'])],
   ['agentSkillService', new Set(['activate', 'promptWithSkills'])],
   ['agentPluginCommandService', new Set(['activate'])],
   ['agentPluginService', new Set(['refreshSessionStart'])],
@@ -135,7 +135,7 @@ const PEER_TRUSTED_PERSONAL_OPERATIONS = new Set([
   'syncFilesImport',
 ]);
 const PEER_EXECUTE_PROCEDURE_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['agentPromptService', new Set(['submit', 'submitAndWait', 'submitSteer', 'switchModel', 'resumeRecoveredQueue'])],
+  ['agentPromptService', new Set(['submit', 'submitAndWait', 'submitSteer', 'preflightModelSwitch', 'switchModel', 'resumeRecoveredQueue'])],
   ['agentSkillService', new Set(['activate', 'promptWithSkills'])],
   ['agentPermissionModeService', new Set(['setMode', 'setModeAndBroadcast'])],
   ['sessionApprovalService', new Set(['decide'])],

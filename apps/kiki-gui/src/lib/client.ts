@@ -1505,6 +1505,10 @@ export class KikiClient {
    * Accept a three-mode model switch (direct / compact / fresh) as a queued
    * control item. The same operationId retries return the same receipt.
    */
+  preflightAgentModelSwitch(sessionId: string, agentId: string, input: import('@kiki/protocol').ModelSwitchPreflightInput, signal?: AbortSignal): Promise<import('@kiki/protocol').ModelSwitchThinkingPreview> {
+    return this.run(this.klient.session(sessionId).agent(agentId).preflightModelSwitch(input, { signal }));
+  }
+
   switchAgentModel(sessionId: string, agentId: string, input: ModelSwitchInput): Promise<ModelSwitchReceipt> {
     return this.run(this.klient.session(sessionId).agent(agentId).switchModel(input));
   }

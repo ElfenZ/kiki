@@ -254,6 +254,7 @@ describe('buildNewSessionCreate', () => {
         profile: 'agent',
         model: 'provider/model',
         thinking: 'high',
+        effortTouched: true,
         permissionMode: 'yolo',
         planMode: true,
       }),
@@ -379,9 +380,7 @@ describe('buildNewSessionCreate', () => {
     expect(body.agent_config).not.toHaveProperty('execution');
   });
 
-  it('leaves the native engine and an external profile exactly as before', () => {
-    // Native keeps every legacy field, untouched or not: that path has always
-    // sent them and the server resolves them against Kiki's own defaults.
+  it('leaves an untouched native effort for the server and preserves an external profile', () => {
     const native = buildNewSessionCreate({
       cwd: 'C:/repo',
       profile: 'agent',
@@ -397,7 +396,6 @@ describe('buildNewSessionCreate', () => {
     expect(native.agent_config).toEqual({
       profile: 'agent',
       model: 'provider/model',
-      thinking: 'high',
       permission_mode: 'auto',
       plan_mode: false,
     });
@@ -1128,7 +1126,6 @@ describe('useNewSessionDraft agent profile scope', () => {
       agent_config: {
         profile: 'workspace-main',
         model: 'provider/alpha',
-        thinking: 'high',
       },
     });
   });
@@ -1172,7 +1169,7 @@ describe('useNewSessionDraft agent profile scope', () => {
       );
       expect(await sentBody(state)).toMatchObject({
         workspace_id: 'wd_beta',
-        agent_config: { profile: 'workspace-main', model: 'provider/beta', thinking: 'high' },
+        agent_config: { profile: 'workspace-main', model: 'provider/beta' },
       });
     },
   );
@@ -1253,7 +1250,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     ]);
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_alpha',
-      agent_config: { profile: 'workspace-main', model: 'provider/alpha', thinking: 'high' },
+      agent_config: { profile: 'workspace-main', model: 'provider/alpha' },
     });
   });
 
@@ -1322,7 +1319,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     ]);
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_alpha',
-      agent_config: { profile: 'alpha-only', model: 'provider/alpha', thinking: 'low' },
+      agent_config: { profile: 'alpha-only', model: 'provider/alpha' },
     });
   });
 
@@ -1374,7 +1371,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     );
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_beta',
-      agent_config: { profile: 'beta-only', model: 'provider/beta', thinking: 'high' },
+      agent_config: { profile: 'beta-only', model: 'provider/beta' },
     });
   });
 
@@ -1433,7 +1430,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     ]);
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_beta',
-      agent_config: { profile: 'workspace-choice', model: 'provider/beta', thinking: 'high' },
+      agent_config: { profile: 'workspace-choice', model: 'provider/beta' },
     });
   });
 
@@ -1496,7 +1493,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     ]);
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_alpha',
-      agent_config: { profile: 'workspace-choice', model: 'provider/alpha', thinking: 'low' },
+      agent_config: { profile: 'workspace-choice', model: 'provider/alpha' },
     });
   });
 
@@ -1691,7 +1688,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     ]);
     expect(body).toMatchObject({
       metadata: { cwd: '/workspace/custom' },
-      agent_config: { profile: 'directory-main', model: 'provider/custom', thinking: 'high' },
+      agent_config: { profile: 'directory-main', model: 'provider/custom' },
     });
     expect(body.workspace_id).toBeUndefined();
   });
@@ -1737,7 +1734,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     );
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_alpha',
-      agent_config: { profile: 'agent', model: 'provider/available', thinking: 'high' },
+      agent_config: { profile: 'agent', model: 'provider/available' },
     });
   });
 
@@ -1783,7 +1780,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     const body = await sentBody(state);
     expect(body.workspace_id).toBeUndefined();
     expect(body.metadata).toBeUndefined();
-    expect(body.agent_config).toMatchObject({ profile: 'agent', model: 'provider/alpha', thinking: 'low' });
+    expect(body.agent_config).toMatchObject({ profile: 'agent', model: 'provider/alpha' });
   });
 
   it('keeps a deleted workspace id after remount instead of falling back to another workspace', async () => {
@@ -1839,7 +1836,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     );
     expect(await sentBody(state)).toMatchObject({
       workspace_id: 'wd_beta',
-      agent_config: { profile: 'workspace-choice', model: 'provider/beta', thinking: 'high' },
+      agent_config: { profile: 'workspace-choice', model: 'provider/beta' },
     });
   });
 
@@ -1971,7 +1968,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     client.createSession.mockRejectedValueOnce(new ApiError({ code: -2, msg: 'Request timed out', data: null }));
     const body = await sentBody(state);
     expect(body.persona).toBeUndefined();
-    expect(body.agent_config).toMatchObject({ profile: 'selected-profile', model: 'fixture/selected-model', thinking: 'low' });
+    expect(body.agent_config).toMatchObject({ profile: 'selected-profile', model: 'fixture/selected-model' });
     await settleDraft((value) => !value.creationPending);
     await unmountDraft();
     await renderDraft({ initialPersona: 'assistant-persona' });
@@ -1979,7 +1976,8 @@ describe('useNewSessionDraft agent profile scope', () => {
     client.getSessionCreation.mockResolvedValueOnce({ creation_id: body.creation_id!, session_id: `session_${body.creation_id}`, status: 'missing' });
     await act(async () => { await state.retryCreation(); });
     expect(client.createSession.mock.calls[1]![0]).toEqual(body);
-    expect(navigate.mock.calls[0]?.[1].state).toMatchObject({ model: 'fixture/selected-model', thinking: 'low' });
+    expect(navigate.mock.calls[0]?.[1].state).toMatchObject({ model: 'fixture/selected-model' });
+    expect(navigate.mock.calls[0]?.[1].state.thinking).toBeUndefined();
     expect(client.getPersona).toHaveBeenCalledTimes(1);
   });
 
@@ -2247,7 +2245,6 @@ describe('useNewSessionDraft agent profile scope', () => {
     expect(kept.agent_config).toMatchObject({
       profile: 'no-pin-profile',
       model: 'fixture/pinned-model',
-      thinking: 'low',
     });
 
     await act(async () => {
@@ -2652,6 +2649,20 @@ describe('persona model and effort choice sources', () => {
     expect(handoff.thinking).toBe(explicit ? 'high' : undefined);
   });
 
+  it('omits the untouched native effort on creation and first-message handoff when the model has no default', async () => {
+    client.listModels.mockResolvedValue({ items: [{ id: 'fixture/model', provider_id: 'fixture', remote_id: 'model',
+      max_context_size: 100_000, capabilities: ['thinking'], support_efforts: ['low', 'high'] }] });
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [{ name: 'agent', source: 'builtin', main: true,
+      disabled: false, routes: [], pinned_model_alias: 'fixture/model' }] });
+    await renderDraft({});
+    const state = await settleDraft((value) => !value.agentProfileCatalogPending && value.selectionReady && value.profileModel === 'fixture/model');
+    expect(state.effectiveEffort).toBeUndefined();
+    await act(async () => { await state.send('Hello', []); });
+    const body = client.createSession.mock.calls[0]![0] as SessionCreate;
+    expect(body.agent_config).not.toHaveProperty('thinking');
+    expect(navigate.mock.calls[0]![1].state.thinking).toBeUndefined();
+  });
+
   it('carries a bare external engine to the first message when no native model is available', async () => {
     // The create body and the first prompt are two hops, and the second one
     // used to re-send the displayed model, effort and approval mode — putting
@@ -2718,7 +2729,7 @@ describe('persona model and effort choice sources', () => {
     await act(async () => { await state.send('Hello', []); });
     const body = client.createSession.mock.calls[0]![0] as SessionCreate;
     expect(body.persona).toBeUndefined();
-    expect(body.agent_config).toMatchObject({ profile: 'agent', model: 'fixture/model', thinking: 'high' });
+    expect(body.agent_config).toMatchObject({ profile: 'agent', model: 'fixture/model' });
   });
 });
 describe('explicit profile file drafts', () => {
@@ -2789,7 +2800,7 @@ describe('explicit profile file drafts', () => {
       modelFromProfile: true, effortFromProfile: true,
     }));
     await renderDraft();
-    const state = await settleDraft((value) => value.selectionReady && value.modelOverride === 'fixture/model');
+    const state = await settleDraft((value) => value.selectionReady && value.profileModel === 'fixture/model');
     expect(client.klient.rest.agents.previewFile).toHaveBeenCalledWith({ path: 'profiles/helper.md', cwd: undefined, workspace_id: 'workspace-example' }, { signal: expect.any(AbortSignal) });
     expect(state.execution.profile_file).toBe(profile.source_file);
     expect(state.profileModel).toBe('fixture/model');
@@ -3788,6 +3799,44 @@ describe('private session draft & hidden-persona linkage', () => {
 });
 
 describe('remote virtual alias catalog completeness', () => {
+  it('validates a manually picked alias against its target, not the default profile’s target', async () => {
+    scope.id = 'remote-1';
+    scope.spaceKey = 'remote-space';
+    scope.connectionId = '2b6c3f1a-7d2e-4b3f-8c4f-3a1b2c3d4e50';
+    const reviewer: NamedAgentProfile = {
+      name: 'reviewer', source: 'user', source_file: '/example/agents/reviewer.md',
+      main: true, disabled: false, routes: [], pinned_model_alias: 'review',
+    };
+    writeNewSessionDefault(defaultStorageKey(scope.id, scope.spaceKey), defaultReference(reviewer));
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [reviewer] });
+    client.listModels.mockResolvedValue({
+      items: [
+        { id: 'fixture/reviewer', provider_id: 'fixture', remote_id: 'reviewer', support_efforts: ['low'], default_effort: 'low' },
+        { id: 'fixture/editor', provider_id: 'fixture', remote_id: 'editor', support_efforts: ['high'], default_effort: 'high' },
+      ],
+      aliases: [
+        { name: 'review', primary_model: 'fixture/reviewer', targets: [{ model: 'fixture/reviewer' }] },
+        { name: 'edit', primary_model: 'fixture/editor', targets: [{ model: 'fixture/editor' }] },
+      ],
+    });
+
+    await renderDraft();
+    const state = await settleDraft((value) => value.selectionReady && value.effectiveEffort === 'low');
+    expect(state.execution.profile).toBe('reviewer');
+    expect(state.modelSource).toBe('profile');
+    await act(async () => { state.setModelOverride('edit'); state.setEffortOverride('low'); });
+    expect(latestDraftState!.supportedEfforts).toEqual(['high']);
+    expect(latestDraftState!.selectionReady).toBe(false);
+    await act(async () => { await latestDraftState!.send('Unsupported effort', []); });
+    expect(client.createSession).not.toHaveBeenCalled();
+
+    await act(async () => { state.setEffortOverride('high'); });
+    await act(async () => { await latestDraftState!.send('Use my selection', []); });
+    expect(client.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agent_config: expect.objectContaining({ profile: 'reviewer', model: 'edit', thinking: 'high' }),
+    }));
+  });
+
   it('keeps selectionReady true and submits creation when an older remote degrades modelAliases for a default virtual alias', async () => {
     scope.id = 'remote-1';
     scope.spaceKey = 'remote-space';

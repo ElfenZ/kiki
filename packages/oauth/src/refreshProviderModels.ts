@@ -72,6 +72,7 @@ export interface DiscoveredModel {
   readonly maxContextSize?: number;
   readonly maxInputSize?: number;
   readonly maxOutputSize?: number;
+  /** A default explicitly reported by the source, never inferred from supportEfforts. */
   readonly defaultEffort?: string;
   readonly capabilities?: readonly string[];
   readonly supportEfforts?: readonly string[];
@@ -281,6 +282,7 @@ function discoveredModelFromKimiModel(model: ManagedKimiCodeModelInfo): Discover
       : undefined,
     capabilities,
     supportEfforts: model.supportEfforts,
+    defaultEffort: model.defaultEffort,
   };
 }
 
@@ -293,6 +295,7 @@ function discoveredModelsFromCustomEntry(entry: CustomRegistryProviderEntry): Di
       maxContextSize: resolveCustomRegistryMaxContextSize(model),
       capabilities: resolveCustomRegistryCapabilities(model),
       supportEfforts: model.support_efforts,
+      defaultEffort: model.default_effort,
     });
   }
   return models;

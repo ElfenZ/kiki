@@ -807,6 +807,44 @@ describe('server-v2 /api provider write endpoints', () => {
     });
   });
 
+  it('reads authored default effort independently of resolved overrides and persists an explicit clear', async () => {
+    await boot();
+    const id = 'my-openai/gpt-4.1';
+    const path = `/api/models/${encodeURIComponent(id)}`;
+    const created = await postJson('/api/providers', {
+      ...CREATE_BODY,
+      models: [{ ...CREATE_BODY.models[0], support_efforts: ['low', 'high'] }],
+    });
+    expect(created.status).toBe(201);
+    expect((await getJson(path)).body.data).not.toHaveProperty('default_effort');
+    expect((await patchJson(path, { default_effort: 'medium' })).body.code).toBe(40001);
+    const authored = await patchJson(path, { default_effort: 'low', parameters: { thinking_effort: 'high' }, usage: { main: { thinking_effort: 'high' } } });
+    expect(authored.body.data).toMatchObject({ default_effort: 'low', parameters: { thinking_effort: 'high' },
+      usage: { main: { thinking_effort: 'high' } }, effective_parameters: { thinking_effort: 'high' } });
+    expect((await patchJson(path, { support_efforts: ['high'] })).body.code).toBe(40001);
+    expect((await patchJson(path, { display_name: 'Edited' })).body.data).toHaveProperty('default_effort', 'low');
+    const cleared = await patchJson(path, { default_effort: null, support_efforts: ['high'] });
+    expect(cleared.body.code).toBe(0);
+    expect(cleared.body.data).not.toHaveProperty('default_effort');
+    expect(cleared.body.data).toMatchObject({ support_efforts: ['high'], parameters: { thinking_effort: 'high' } });
+    expect((await readConfigToml())['models']).toMatchObject({ [id]: { thinking_efforts_configured: true } });
+    await server!.close();
+    server = undefined;
+    await boot();
+    expect((await getJson(path)).body.data).not.toHaveProperty('default_effort');
+    expect((await getJson(path)).body.data).toMatchObject({ parameters: { thinking_effort: 'high' } });
+  });
+
+  it('updates or clears the global effort without writing the model preview or other thinking settings', async () => {
+    await boot(`${DEFAULTED_TOML}\n[thinking]\nenabled = true\neffort = "high"\nkeep = "none"\n`);
+    const toggled = await postJson('/api/config', { thinking: { enabled: false } });
+    expect(toggled.body.data).toMatchObject({ thinking: { enabled: false, effort: 'high', keep: 'none' } });
+    const cleared = await postJson('/api/config', { thinking: { effort: null } });
+    expect(cleared.body.code).toBe(0);
+    expect(cleared.body.data).toMatchObject({ thinking: { enabled: false, keep: 'none' } });
+    expect((await readConfigToml())['thinking']).not.toHaveProperty('effort');
+  });
+
   it('rejects invalid create bodies with 40001', async () => {
     await boot();
     const cases: Array<{ name: string; body: unknown; path?: string }> = [

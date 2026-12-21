@@ -172,17 +172,19 @@ export interface SettingsChoice<T extends string> {
  * raised paper chip, not an orange outline, so a row of them stays calm; the
  * buttons keep `aria-pressed` so tests and assistive tech read the state.
  */
-export function SettingsSegmented<T extends string>({ choices, value, onChange, disabled = false, ariaLabel, ariaLabelledBy, dataAttr }: {
+export function SettingsSegmented<T extends string>({ choices, value, onChange, disabled = false, ariaLabel, ariaLabelledBy, ariaDescribedBy, ariaInvalid, dataAttr }: {
   choices: readonly SettingsChoice<T>[];
   value: T;
   onChange: (value: T) => void;
   disabled?: boolean;
   ariaLabel?: string;
   ariaLabelledBy?: string;
+  ariaDescribedBy?: string;
+  ariaInvalid?: boolean;
   /** Per-button data attribute name (e.g. `data-theme-choice`) carrying the value. */
   dataAttr?: string;
 }) {
-  return <div role="group" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy}
+  return <div role="group" aria-label={ariaLabel} aria-labelledby={ariaLabelledBy} aria-describedby={ariaDescribedBy} aria-invalid={ariaInvalid}
     className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-md bg-ink/[0.04] p-0.5">
     {choices.map((choice) => {
       const selected = choice.value === value;
@@ -215,6 +217,7 @@ export function SettingsSelect<T extends string>({
   ariaLabel,
   ariaLabelledBy,
   ariaInvalid,
+  ariaDescribedBy,
   disabled,
   className,
   variant = 'row',
@@ -230,6 +233,7 @@ export function SettingsSelect<T extends string>({
   ariaLabel?: string;
   ariaLabelledBy?: string;
   ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
   disabled?: boolean;
   className?: string;
   /**
@@ -249,7 +253,7 @@ export function SettingsSelect<T extends string>({
 }) {
   const trigger = variant === 'form' ? FORM_SELECT_TRIGGER : SETTINGS_SELECT_TRIGGER;
   const select = <SearchableSelect id={id} options={choices} value={value} ariaLabel={ariaLabel}
-    ariaLabelledBy={ariaLabelledBy} ariaInvalid={ariaInvalid} disabled={disabled}
+    ariaLabelledBy={ariaLabelledBy} ariaInvalid={ariaInvalid} ariaDescribedBy={ariaDescribedBy} disabled={disabled}
     emptyText={emptyText} triggerData={triggerData} onChange={(next) => { onChange(next as T); }}
     // A row control sits on the right edge of its field: open inward, and
     // flip or shrink against the viewport instead of covering a neighbour.

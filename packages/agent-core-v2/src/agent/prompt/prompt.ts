@@ -241,6 +241,7 @@ export interface AcceptSteerOptions {
 export interface IAgentPromptService {
   readonly _serviceBrand: undefined;
   readonly onDidChangeWork?: Event<void>;
+  preflightModelSwitch(input: import('@kiki/protocol').ModelSwitchPreflightInput): Promise<import('@kiki/protocol').ModelSwitchThinkingPreview>;
   switchModel(input: import('#/agent/modelSwitch/modelSwitch').ModelSwitchInput): Promise<import('#/agent/modelSwitch/modelSwitch').ModelSwitchReceipt>;
   getModelSwitch(operationId: string): import('#/agent/modelSwitch/modelSwitch').ModelSwitchReceipt | undefined;
   listModelSwitches(): readonly (import('./modelSwitchQueueOps').QueuedModelSwitch & { readonly queueIndex: number; readonly quarantineReason?: 'interrupted_turn' })[];

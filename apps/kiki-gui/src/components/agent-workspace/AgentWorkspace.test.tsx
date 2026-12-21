@@ -57,6 +57,7 @@ const harness = vi.hoisted(() => ({
   getAutoCompact: vi.fn(),
   setAgentModel: vi.fn(),
   setAgentEffort: vi.fn(),
+  preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
   switchAgentModel: vi.fn(),
   updateAgentModelSwitch: vi.fn(),
   cancelAgentModelSwitch: vi.fn(),
@@ -102,6 +103,7 @@ vi.mock('../../state/connection', () => {
       setAgentModel: harness.setAgentModel,
       setAgentEffort: harness.setAgentEffort,
       // Model-switch surface the workspace now mounts (panel + queue state).
+      preflightAgentModelSwitch: harness.preflightAgentModelSwitch,
       switchAgentModel: harness.switchAgentModel,
       updateAgentModelSwitch: harness.updateAgentModelSwitch,
       cancelAgentModelSwitch: harness.cancelAgentModelSwitch,
@@ -3347,6 +3349,7 @@ it('useModelSwitchFlow handles confirm vs straight switch by rule, revision-guar
     refresh,
   };
   const switchClient: ModelSwitchFlowClient = {
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn().mockImplementation(async (_s, _a, input) => ({
       operationId: input.operationId,
       agentId: 'main',
@@ -3547,6 +3550,7 @@ it('uses profile thinking default on main while subagent uses catalog default', 
     refresh: vi.fn(),
   };
   const dummyClient: ModelSwitchFlowClient = {
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn(),
     updateAgentModelSwitch: vi.fn(),
     cancelAgentModelSwitch: vi.fn(),
@@ -3619,6 +3623,7 @@ it('falls back to the nearest lower effort when the target declares no usable de
     refresh: vi.fn(),
   };
   const dummyClient: ModelSwitchFlowClient = {
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn(),
     updateAgentModelSwitch: vi.fn(),
     cancelAgentModelSwitch: vi.fn(),
@@ -4697,6 +4702,7 @@ it('useModelSwitchFlow exposes optimistic pendingSetting during direct switches,
   }) => void;
   let rejectSwitch!: (error: Error) => void;
   const switchClient: ModelSwitchFlowClient = {
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn().mockImplementation(
       () => new Promise((resolve, reject) => {
         resolveSwitch = resolve;
@@ -4795,6 +4801,7 @@ it('useModelSwitchFlow validates effort against loaded catalog metadata without 
   };
   let resolveRecover!: () => void;
   const switchClient: ModelSwitchFlowClient = {
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn().mockResolvedValue({
       operationId: 'op-ok',
       agentId: 'main',

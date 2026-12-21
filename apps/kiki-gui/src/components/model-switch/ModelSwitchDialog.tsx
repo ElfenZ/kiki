@@ -9,9 +9,11 @@
  * attachments untouched.
  */
 
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 
-import type { I18nKey } from '@kiki/session-core/i18n';
+import type { ModelSwitchThinkingPreview } from '@kiki/protocol';
+import { formatThinkingEffortWord } from '../../lib/thinkingEffort';
+import { formatSwitchThinking, formatSwitchThinkingError } from './modelSwitchPreflight';
 import { useI18n } from '../../i18n';
 import type { ModelSwitchMode } from '../../lib/client';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -25,6 +27,7 @@ export interface ModelSwitchChoice {
   readonly remember: boolean;
   /** Concrete target effort; undefined keeps the target's own default. */
   readonly effort?: string;
+  readonly expectedThinking?: ModelSwitchThinkingPreview;
 }
 
 export interface ModelSwitchDialogProps {
@@ -61,6 +64,8 @@ export interface ModelSwitchDialogProps {
   readonly defaultEffort?: string;
   /** The carried effort the target lacks, when the preselection stands in for it. */
   readonly effortAdjustedFrom?: string;
+  readonly preflight?: (model: string, effort: string | undefined, signal: AbortSignal) => Promise<ModelSwitchThinkingPreview>;
+  readonly preflightRevision?: number;
   readonly onConfirm: (choice: ModelSwitchChoice) => void;
   readonly onCancel: () => void;
   readonly onOpenSettings?: () => void;
@@ -88,17 +93,15 @@ export function ModelSwitchDialog({
   initialEffort,
   defaultEffort,
   effortAdjustedFrom,
+  preflight,
+  preflightRevision,
   onConfirm,
   onCancel,
   onOpenSettings,
   modelPicker,
 }: ModelSwitchDialogProps) {
   const { t } = useI18n();
-  const effortLabel = (level: string) => {
-    const key = `composer.effort.${level}` as I18nKey;
-    const label = t(key);
-    return label === key ? level : label;
-  };
+  const effortLabel = (level: string) => formatThinkingEffortWord(level, t);
 
   const sameModel = fromModel === toModel;
   const displayFromModel = fromModelLabel ?? fromModel;
@@ -146,6 +149,26 @@ export function ModelSwitchDialog({
       ? pickedEffort
       : initialLevel;
 
+  const request = useMemo(() => open && preflight !== undefined
+    ? { preflight, toModel, effort, revision: preflightRevision } : undefined, [open, preflight, toModel, effort, preflightRevision]);
+  const [checked, setChecked] = useState<{
+    request: NonNullable<typeof request>;
+    result?: ModelSwitchThinkingPreview;
+    error?: unknown;
+  }>();
+  useEffect(() => {
+    if (request === undefined) return;
+    const controller = new AbortController();
+    void request.preflight(request.toModel, request.effort, controller.signal).then(
+      (result) => { if (!controller.signal.aborted) setChecked({ request, result }); },
+      (error: unknown) => { if (!controller.signal.aborted) setChecked({ request, error }); },
+    );
+    return () => controller.abort();
+  }, [request]);
+  const currentCheck = checked?.request === request ? checked : undefined;
+  const currentPreview = currentCheck?.result;
+  const shownDefault = preflight === undefined ? defaultEffort : effort === undefined ? currentPreview?.thinking : undefined;
+
   const onGroupKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
       : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
@@ -184,7 +207,8 @@ export function ModelSwitchDialog({
       }
       tone="default"
       busy={submitting}
-      onConfirm={() => { onConfirm({ mode, remember, effort }); }}
+      confirmDisabled={request !== undefined && currentPreview === undefined}
+      onConfirm={() => { onConfirm({ mode, remember, effort, ...(currentPreview === undefined ? {} : { expectedThinking: currentPreview }) }); }}
       // While the save is out neither Esc, the backdrop nor Cancel may close the
       // panel: the request is already gone and dismissing it would hide both the
       // failure and the operation it was writing.
@@ -247,6 +271,7 @@ export function ModelSwitchDialog({
               ref={effortRef}
               role="radiogroup"
               aria-labelledby="model-switch-effort-label"
+              aria-describedby={request !== undefined ? 'model-switch-preflight' : undefined}
               onKeyDown={onEffortKey}
               className="flex flex-wrap gap-0.5 rounded-md bg-paper p-0.5"
             >
@@ -267,8 +292,8 @@ export function ModelSwitchDialog({
                     }`}
                   >
                     {level === undefined
-                      ? defaultEffort !== undefined
-                        ? t('modelSwitch.dialog.effortDefault', { effort: effortLabel(defaultEffort) })
+                      ? shownDefault !== undefined
+                        ? t('modelSwitch.dialog.effortDefault', { effort: effortLabel(shownDefault) })
                         : t('composer.execution.defaultEffort')
                       : effortLabel(level)}
                   </button>
@@ -276,7 +301,7 @@ export function ModelSwitchDialog({
               })}
             </div>
           </div>
-          {effortAdjustedFrom !== undefined ? (
+          {effortAdjustedFrom !== undefined && pickedEffort === undefined ? (
             <p data-model-switch-effort-adjusted className="mt-1 text-[11.5px] leading-snug text-ink-faint">
               {t('modelSwitch.dialog.effortUnsupported', {
                 effort: effortLabel(effortAdjustedFrom),
@@ -292,6 +317,14 @@ export function ModelSwitchDialog({
       ) : efforts !== undefined && effortAdjustedFrom !== undefined ? (
         <p data-model-switch-effort-none className="mt-2 px-1.5 text-[11.5px] leading-snug text-ink-faint">
           {t('modelSwitch.dialog.effortNone', { effort: effortLabel(effortAdjustedFrom) })}
+        </p>
+      ) : null}
+      {request !== undefined ? (
+        <p id="model-switch-preflight" role="status" data-model-switch-preflight
+          className={`mt-2 min-h-4 px-1.5 text-xs leading-snug ${currentCheck?.error === undefined ? 'text-ink-soft' : 'text-danger'}`}>
+          {currentPreview !== undefined ? formatSwitchThinking(currentPreview, t)
+            : currentCheck?.error !== undefined ? formatSwitchThinkingError(currentCheck.error, t)
+              : t('modelSwitch.preflight.checking')}
         </p>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-hairline pt-3">

@@ -90,19 +90,20 @@ Mutual exclusion rules (startup fails if violated):
 
 Resolve the model first, then that model's thinking effort. Route and caller-lease pins are defaults you can override; `allowed_models`, `deny_models`, and `allowed_efforts` are hard limits at every profile, lease, tree, and matching `model_profiles` scope — for a subagent they reject binding, manual changes, and resume, while in a main session your own selection wins and going outside one only warns. A value the model itself does not support is still an error either way.
 
-When a profile binds — a new main session, a new subagent, a model switch, or a native `AgentRun` dispatch — the requested effort is collected from the role's own sources and then resolved against the bound model:
+When a profile binds — a new main session, a new subagent, a model switch, or a native `AgentRun` dispatch — the requested effort is collected from the role's own sources and then resolved against the bound model in this order:
 
 1. An explicit `effort` on the call.
 2. For a main session, a persona's or route's locked effort. For a subagent, the route's locked effort, or the caller lease's when the route pins none. Then, in both cases, a matching `model_profiles` entry and the profile's top-level `thinking_effort`.
-3. The bound model's preferred effort.
-4. `[models."<alias>"].overrides.default_effort`.
-5. The model's own `default_effort`.
+3. A model usage or model-level override: `thinking_effort` in `usage.main` / `usage.independent`, `overrides.default_effort`, `parameters.thinking_effort`, and similar generation parameters.
+4. The model's own `default_effort`.
+5. `off` when the model explicitly declares that it does not use thinking.
+6. When none of the above sets an effort, the global `[thinking].effort` applies only if the global default thinking effort is enabled (`[thinking].enabled = true`), the effort is set, the target model declares support for it, it is in the model's supported list, and the existing permission checks pass.
 
-If none of those produces a value, or the resulting effort is not one the model supports, the bind fails as a configuration error rather than silently picking something. With no model configured at all, the bind asks for both a model and an effort. You do not have to pass an effort when a route, lease, profile pin, or model default already supplies one; you need one only when nothing else does, in which case configure that pin or pass `effort` for this call.
+If no compatible value is available, the bind fails as a configuration error. The error explains whether the model's support is unknown, the global default is disabled or unset, or the model does not support the global effort, and lists the allowed efforts; a policy block is reported as a hard-limit error above. Resolution never guesses an intermediate level or silently downgrades, and an invalid explicit value is not treated as missing. With no model configured at all, the bind asks for both a model and an effort. You do not have to pass an effort when a route, lease, profile pin, model default, or compatible global default already supplies one; you need one only when nothing else does — configure that pin, pass `effort` for this call, or set the global default thinking effort.
 
-This applies to profile binding only. A plain resume that keeps an existing valid binding is not recomputed, so an effort saved earlier keeps working. Changing only `effort` keeps the saved model, and changing model on resume requires an explicit [`context_mode`](../customization/agents-and-subagents.md#named-child-agents) or the legacy `allow_model_change: true` / `new_window: true` confirmation.
+These rules apply to profile binding only. A plain resume that keeps an existing valid binding is not recomputed, so an effort saved earlier keeps working; moving to a different model on resume resolves the effort again, including a compatible global default. Changing only `effort` keeps the saved model, and changing model on resume requires an explicit [`context_mode`](../customization/agents-and-subagents.md#named-child-agents) or the legacy `allow_model_change: true` / `new_window: true` confirmation.
 
-Paths that do not bind a profile are unchanged: the global `[thinking]` section still supplies its fallback, and `[thinking].enabled = false` still resolves an unpinned effort to Off there.
+Ordinary sessions and other paths that do not create a native profile binding keep their existing resolution: the global `[thinking]` section still supplies a fallback, and `[thinking].enabled = false` still resolves an unpinned effort to Off there. The global default thinking effort acts as a fallback only in the native profile binding above; when it is disabled or not enabled, a stored effort is not used for new bindings, and changing the global default never rewrites existing sessions or triggers a migration.
 
 ## Prompt field precedence
 

@@ -45,6 +45,7 @@ import {
   REQUEST_COMPRESSION_SECTION,
   REQUEST_IDENTITY_SECTION,
   RESPONSES_WEB_SOCKET_SECTION,
+  THINKING_SECTION,
 } from '@kiki/agent-core-v2/app/kosongConfig/configSection';
 import { IRequestIdentityCatalog } from '@kiki/agent-core-v2/app/requestIdentity/requestIdentityCatalog';
 import { providerCredentialFields } from '@kiki/agent-core-v2/kosong/model/catalog';
@@ -298,6 +299,13 @@ export function registerConfigRoutes(app: RouteHost, core: Scope): void {
               if (Object.keys(patch).length > 0) await config.replace(domain, patch);
             } else if (Object.keys(patch).length > 0) {
               await config.set(domain, patch);
+            }
+          } else if (domain === THINKING_SECTION && isPlainObject(camelPatch[domain]) && camelPatch[domain]['effort'] === null) {
+            const { effort: _clear, ...rest } = camelPatch[domain];
+            if (replaceDomains.has(domain)) await config.replace(domain, rest);
+            else {
+              if (Object.keys(rest).length > 0) await config.set(domain, rest);
+              await config.removeOverride(domain, ['effort']);
             }
           } else if (domain === FAST_MODEL_SECTION && camelPatch[domain] === null) {
             await config.replace(FAST_MODEL_SECTION, null, ConfigTarget.User);

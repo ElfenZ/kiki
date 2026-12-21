@@ -265,13 +265,13 @@ describe('sendsLegacyControl', () => {
     expect(sendsLegacyControl(choice, 'permission_mode', true)).toBe(false);
   });
 
-  it('never withholds on native execution or when a profile is selected', () => {
+  it('withholds a native effort preview and keeps inherited external profile controls', () => {
     const native: ExecutionChoice = { executor: 'native', profile: 'agent', profile_file: undefined, overrides: undefined };
     const profiled: ExecutionChoice = { executor: 'claude-acp', profile: 'reviewer', profile_file: undefined, overrides: undefined };
     for (const control of ['model', 'thinking', 'permission_mode'] as const) {
-      expect(sendsLegacyControl(native, control, false)).toBe(true);
+      expect(sendsLegacyControl(native, control, false)).toBe(control !== 'thinking');
       expect(sendsLegacyControl(profiled, control, false)).toBe(true);
-      expect(sendsLegacyControl(undefined, control, false)).toBe(true);
+      expect(sendsLegacyControl(undefined, control, false)).toBe(control !== 'thinking');
     }
   });
 

@@ -41,6 +41,18 @@ import {
 
 const codes = ModelsDevImportErrors.codes;
 
+function preserveModelEdits(model: ModelRecord, previous: ModelRecord | undefined): ModelRecord {
+  return {
+    ...model,
+    overrides: previous?.overrides,
+    ...(previous?.thinkingEffortsConfigured === true ? {
+      thinkingEffortsConfigured: true,
+      supportEfforts: previous.supportEfforts,
+      defaultEffort: previous.defaultEffort,
+    } : {}),
+  };
+}
+
 export class ModelsDevImportService implements IModelsDevImportService {
   declare readonly _serviceBrand: undefined;
 
@@ -176,7 +188,7 @@ export class ModelsDevImportService implements IModelsDevImportService {
     }
     for (const model of models) {
       const id = `${targetId}/${model.id}`;
-      nextModels[id] = { ...modelsDevModelToRecord(targetId, model), overrides: records[id]?.overrides };
+      nextModels[id] = preserveModelEdits(modelsDevModelToRecord(targetId, model), records[id]);
     }
 
     const sections: Record<string, unknown> = {
@@ -212,10 +224,10 @@ export class ModelsDevImportService implements IModelsDevImportService {
         userAgent: await this.outboundUserAgent(),
         signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
       });
-    } catch (err) {
+    } catch (error) {
       throw new Error2(
         codes.REGISTRY_IMPORT_INVALID,
-        `custom registry at ${url} cannot be imported: ${truncateUpstreamMessage(err)}`,
+        `custom registry at ${url} cannot be imported: ${truncateUpstreamMessage(error)}`,
       );
     }
     const entryList = Object.values(entries);
@@ -271,9 +283,7 @@ export class ModelsDevImportService implements IModelsDevImportService {
     }
     const nextModels = (applied.models ?? {}) as ModelsSection;
     for (const [id, model] of Object.entries(nextModels)) {
-      if (previousModels[id]?.overrides !== undefined) {
-        nextModels[id] = { ...model, overrides: previousModels[id].overrides };
-      }
+      nextModels[id] = preserveModelEdits(model, previousModels[id]);
     }
     const sections: Record<string, unknown> = {
       [PROVIDERS_SECTION]: applied.providers as ProvidersSection,

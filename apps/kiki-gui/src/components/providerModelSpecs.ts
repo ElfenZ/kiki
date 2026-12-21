@@ -1,3 +1,4 @@
+import type { DiscoveredModel } from '@kiki/protocol';
 import type { ProviderModelDraft } from '@kiki/session-core/settings';
 import type { ModelSpec } from '../lib/useModelSpecs';
 
@@ -57,7 +58,15 @@ export function searchModelSpecs(specs: readonly ModelSpec[], query: string): Mo
 export const SPEC_FIELDS = ['displayName', 'maxContextSize', 'maxInputSize', 'maxOutputSize', 'capabilities', 'supportEfforts'] as const;
 export type SpecField = typeof SPEC_FIELDS[number];
 export type SpecValues = Partial<Pick<ProviderModelDraft, SpecField>>;
-export type FieldOrigins = Partial<Record<SpecField | 'defaultEffort', ModelSpec['source'] | 'service' | 'manual' | 'default'>>;
+export type FieldOrigins = Partial<Record<SpecField, ModelSpec['source'] | 'service' | 'manual' | 'default'>> & {
+  defaultEffort?: 'service' | 'manual';
+};
+
+/** Only a provider's declared default, never an effective catalog value or a reference spec. */
+export function discoveredDefaultEffort(model: DiscoveredModel | undefined): string | undefined {
+  const effort = model?.default_effort;
+  return effort !== undefined && model?.support_efforts?.includes(effort) ? effort : undefined;
+}
 
 export function modelSpecValues(spec: ModelSpec): SpecValues {
   return {
@@ -109,7 +118,11 @@ export function resetAutomaticModelSpec(
 ): [ProviderModelDraft, FieldOrigins] {
   const next = { ...model };
   const nextOrigins = { ...origins };
-  for (const field of [...SPEC_FIELDS, 'defaultEffort'] as const) {
+  if (nextOrigins.defaultEffort === 'service') {
+    delete next.defaultEffort;
+    delete nextOrigins.defaultEffort;
+  }
+  for (const field of SPEC_FIELDS) {
     const origin = origins[field];
     if ((origin === undefined && !replaceSaved) || origin === 'manual' || origin === 'default') continue;
     delete nextOrigins[field];

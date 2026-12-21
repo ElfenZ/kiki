@@ -4703,6 +4703,11 @@ export interface AgentStateSnapshot {
       readonly thinking?: string | null;
       readonly selectedFromModel?: string;
       readonly intent?: 'setting';
+      readonly expectedThinking?: {
+        model: string;
+        thinking: string;
+        source: 'profile' | 'explicit' | 'persona' | 'route' | 'alias_target' | 'retained' | 'model_usage' | 'model_override' | 'model_default' | 'non_thinking' | 'global_default' | 'forced';
+      };
     };
     readonly receipt: /* ModelSwitchReceipt — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ {
       readonly operationId: string;
@@ -9103,6 +9108,11 @@ export interface AgentStateSnapshot {
       readonly thinking?: string | null;
       readonly selectedFromModel?: string;
       readonly intent?: 'setting';
+      readonly expectedThinking?: {
+        model: string;
+        thinking: string;
+        source: 'profile' | 'explicit' | 'persona' | 'route' | 'alias_target' | 'retained' | 'model_usage' | 'model_override' | 'model_default' | 'non_thinking' | 'global_default' | 'forced';
+      };
     };
     readonly receipt: /* ModelSwitchReceipt — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ {
       readonly operationId: string;

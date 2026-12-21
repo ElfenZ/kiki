@@ -398,9 +398,17 @@ const SCENARIOS = [
       shots.push(await shot(page, 'model-switch-queue'));
 
       await page.locator('#composer-execution-select').click();
+      await page.locator('[data-select-source][aria-label="fixture"]').click();
       await page.locator('[role="option"][data-option-value="fixture/kiki-lite"]').click();
       const dialog = page.locator('[data-model-switch-mode="direct"]');
       await dialog.waitFor({ timeout: 15_000 });
+      await page.locator('[data-model-switch-effort=""]').click();
+      await page.locator('[data-model-switch-preflight]').filter({ hasText: 'does not support the global default' }).waitFor();
+      if (await page.locator('[data-confirm-action="confirm"]').isEnabled()) throw new Error('An incompatible default enabled confirmation');
+      shots.push(await shot(page, 'model-switch-dialog-preflight-blocked'));
+      await page.locator('[data-model-switch-effort="medium"]').click();
+      await page.locator('[data-model-switch-preflight]').filter({ hasText: 'Medium · This switch' }).waitFor();
+      if (!await page.locator('[data-confirm-action="confirm"]').isEnabled()) throw new Error('A checked explicit effort disabled confirmation');
       shots.push(await shot(page, 'model-switch-dialog-direct'));
       await page.locator('[data-model-switch-mode="fresh"]').click();
       await page.locator('[data-model-switch-fresh-extra]').waitFor({ timeout: 5_000 });
@@ -430,8 +438,11 @@ const SCENARIOS = [
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.locator('[data-model-switch-notice]').first().waitFor({ timeout: 20_000 });
       await page.locator('#composer-execution-select').click();
+      await page.locator('[data-select-source][aria-label="fixture"]').click();
       await page.locator('[role="option"][data-option-value="fixture/kiki-lite"]').click();
       await page.locator('[data-model-switch-mode="direct"]').waitFor({ timeout: 15_000 });
+      await page.locator('[data-model-switch-effort=""]').click();
+      await page.locator('[data-model-switch-preflight]').filter({ hasText: 'does not support the global default' }).waitFor();
       shots.push(await shot(page, 'model-switch-dialog-dark'));
       return shots;
     },

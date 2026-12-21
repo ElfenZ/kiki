@@ -10,7 +10,7 @@ import { randomUuid } from '@kiki/session-core/util';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import type { EffortMismatchPolicy, ModelAliasCatalogItem, ModelBinding } from '@kiki/protocol';
+import type { EffortMismatchPolicy, ModelAliasCatalogItem, ModelBinding, ModelSwitchPreflightInput, ModelSwitchThinkingPreview } from '@kiki/protocol';
 import {
   catalogModelSupportsEffort,
   modelSwitchPreferencesToWire,
@@ -35,6 +35,7 @@ import { useModelPickerMemory } from '../../lib/modelPickerMemory';
 import { pushToast } from '../../lib/toasts';
 import { useOptionalConnection } from '../../state/connection';
 import type { ModelSwitchNoticeActions } from '../model-switch/ModelSwitchNotice';
+import { formatSwitchThinking, formatSwitchThinkingError } from '../model-switch/modelSwitchPreflight';
 import { resolveSwitchEffort } from '../model-switch/switchEffort';
 import type { ModelSwitchesHandle } from '../model-switch/useModelSwitches';
 
@@ -101,6 +102,7 @@ function validateCatalogEffort(
 }
 
 export interface ModelSwitchFlowClient {
+  preflightAgentModelSwitch(sessionId: string, agentId: string, input: ModelSwitchPreflightInput, signal?: AbortSignal): Promise<ModelSwitchThinkingPreview>;
   switchAgentModel(sessionId: string, agentId: string, input: ModelSwitchInput): Promise<ModelSwitchReceipt>;
   updateAgentModelSwitch(
     sessionId: string,
@@ -149,6 +151,7 @@ export interface ModelSwitchSubmitChoice {
   readonly mode: ModelSwitchMode;
   readonly remember: boolean;
   readonly effort?: string;
+  readonly expectedThinking?: ModelSwitchThinkingPreview;
   readonly matchedRuleId?: string;
   readonly editingOperationId?: string;
   readonly editingRevision?: number;
@@ -197,6 +200,8 @@ export interface UseModelSwitchFlowResult {
   readonly resolveTargetSwitchEffort: (toModel: string, carried: string | undefined) => ModelSwitchDialogEffort;
   readonly pendingSetting: OptimisticBindingSetting | undefined;
   readonly submitting: boolean;
+  readonly checkThinking: (model: string, effort: string | undefined, signal: AbortSignal) => Promise<ModelSwitchThinkingPreview>;
+  readonly preflightRevision: number;
   /**
    * `false` when the request was refused or failed (already reported by a
    * toast): a queued edit's revision guard no longer holds, so the caller
@@ -265,6 +270,12 @@ export function useModelSwitchFlow({
     },
     [onChangeDialog],
   );
+
+  const [preflightRevision, setPreflightRevision] = useState(0);
+  const checkThinking = useCallback((model: string, effort: string | undefined, signal: AbortSignal) =>
+    client.preflightAgentModelSwitch(sessionId, agentId, { model, thinking: effort ?? null }, signal), [agentId, client, sessionId]);
+  const autoPreflight = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => autoPreflight.current?.abort(), [checkThinking]);
 
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -440,15 +451,8 @@ export function useModelSwitchFlow({
         } else {
           let receipt: ModelSwitchReceipt;
           if (choice.editingOperationId !== undefined) {
-            const existing = modelSwitches.switches.find(
-              (entry) => entry.input.operationId === choice.editingOperationId,
-            )?.input.thinking;
-            const nextThinking =
-              choice.effort !== undefined
-                ? choice.effort
-                : existing !== undefined && existing !== null
-                  ? null
-                  : existing;
+            const existing = modelSwitches.switches.find((entry) => entry.input.operationId === choice.editingOperationId);
+            const nextThinking = choice.effort ?? (existing?.input.thinking === undefined && existing?.input.model !== choice.toModel ? undefined : null);
             receipt = await client.updateAgentModelSwitch(
               sessionId,
               agentId,
@@ -457,6 +461,7 @@ export function useModelSwitchFlow({
                 model: choice.toModel,
                 mode: choice.mode,
                 thinking: nextThinking,
+                expectedThinking: choice.expectedThinking,
                 selectedFromModel: choice.fromModel,
               },
               choice.editingRevision,
@@ -465,12 +470,7 @@ export function useModelSwitchFlow({
               throw new Error(receipt.error?.message ?? t('modelSwitch.listFailed'));
             }
           } else {
-            const nextThinking =
-              choice.effort !== undefined
-                ? choice.effort
-                : choice.toModel === choice.fromModel && carriedThinking !== undefined
-                  ? null
-                  : undefined;
+            const nextThinking = choice.effort ?? (choice.toModel === choice.fromModel || catalogAliases?.some((alias) => alias.name === choice.toModel) ? null : undefined);
             if (choice.mode === 'direct') {
               const seq = ++pendingSeqRef.current;
               optimisticSeq = seq;
@@ -487,6 +487,7 @@ export function useModelSwitchFlow({
               model: choice.toModel,
               mode: choice.mode,
               thinking: nextThinking,
+              expectedThinking: choice.expectedThinking,
               selectedFromModel: choice.fromModel,
               intent: choice.mode === 'direct' ? 'setting' : undefined,
             });
@@ -527,6 +528,7 @@ export function useModelSwitchFlow({
           const seq = optimisticSeq;
           setPendingSettingState((current) => (current?.seq === seq ? undefined : current));
         }
+        if (choice.expectedThinking !== undefined) setPreflightRevision((revision) => revision + 1);
         pushToast({
           tone: 'error',
           text: t(
@@ -534,7 +536,7 @@ export function useModelSwitchFlow({
               ? 'modelSwitch.updateFailed'
               : 'modelSwitch.submitFailed',
             {
-              detail: error instanceof Error ? error.message : String(error),
+              detail: formatSwitchThinkingError(error, t),
             },
           ),
         });
@@ -606,20 +608,8 @@ export function useModelSwitchFlow({
         : (targetAlias === undefined && toCanonical === fromCanonical);
       if (sameBindingAndModel && explicitMode === undefined) return;
 
-      // Zero-cost alias adoption or concrete pinning: when switching between a
-      // concrete model A and an alias whose current primary is already A, keep
-      // the live context intact with no confirmation dialog and no rebuild.
-      if (explicitMode === undefined && toCanonical === fromCanonical && !sameBindingAndModel) {
-        await submit({
-          fromModel: fromCanonical,
-          toModel: targetAlias !== undefined ? targetAlias.name : toCanonical,
-          mode: 'direct',
-          remember: false,
-          effort: targetAlias !== undefined ? undefined : carriedThinking,
-        });
-        return;
-      }
-
+      autoPreflight.current?.abort();
+      const adoptBinding = explicitMode === undefined && toCanonical === fromCanonical && !sameBindingAndModel;
       const resolved = resolveModelSwitchPreferences(
         modelSwitchPrefs,
         fromCanonical,
@@ -632,26 +622,32 @@ export function useModelSwitchFlow({
           aliasEffortMismatch: targetAlias?.effort_mismatch,
         },
       );
-      if (resolved.confirm) {
-        setDialog({
-          fromModel: fromCanonical,
-          toModel: targetAlias !== undefined ? targetAlias.name : toModel,
-          initialMode: resolved.mode,
-          effortMismatch: resolved.effortMismatch,
-          matchedRuleId: resolved.matchedRuleId,
-        });
+      const target = targetAlias?.name ?? toModel;
+      const nextDialog = {
+        fromModel: fromCanonical,
+        toModel: target,
+        initialMode: adoptBinding ? 'direct' as const : resolved.mode,
+        effortMismatch: resolved.effortMismatch,
+        matchedRuleId: resolved.matchedRuleId,
+      };
+      if (resolved.confirm && !adoptBinding) {
+        setDialog(nextDialog);
         return;
       }
-      const { effort } = resolveTargetSwitchEffort(toModel, carriedThinking, resolved.effortMismatch);
-      await submit({
-        fromModel: fromCanonical,
-        toModel: targetAlias !== undefined ? targetAlias.name : toModel,
-        mode: resolved.mode,
-        remember: false,
-        effort,
-      });
+      const controller = new AbortController();
+      autoPreflight.current = controller;
+      const { effort } = resolveTargetSwitchEffort(toModel, adoptBinding && targetAlias !== undefined ? undefined : carriedThinking, resolved.effortMismatch);
+      try {
+        const expectedThinking = await checkThinking(target, effort, controller.signal);
+        if (controller.signal.aborted) return;
+        const accepted = await submit({ ...nextDialog, mode: nextDialog.initialMode, remember: false, effort, expectedThinking });
+        if (accepted) pushToast({ text: formatSwitchThinking(expectedThinking, t), tone: 'success' });
+        else if (!controller.signal.aborted) setDialog(nextDialog);
+      } catch {
+        if (!controller.signal.aborted) setDialog(nextDialog);
+      }
     },
-    [carriedThinking, catalogAliases, catalogItems, currentModel, currentModelBinding, modelSwitchPrefs, resolveTargetSwitchEffort, setDialog, submit],
+    [carriedThinking, catalogAliases, catalogItems, checkThinking, currentModel, currentModelBinding, modelSwitchPrefs, resolveTargetSwitchEffort, setDialog, submit, t],
   );
 
   const applyEffortSetting = useCallback(
@@ -669,18 +665,18 @@ export function useModelSwitchFlow({
       if (inFlightEffortKeyRef.current === flightKey) return false;
       inFlightEffortKeyRef.current = flightKey;
       const seq = ++pendingSeqRef.current;
-      setPendingSettingState({
-        model,
-        thinking: nextThinking,
-        seq,
-        settled: false,
-        previousThinking: carriedThinking,
-      });
+      autoPreflight.current?.abort();
+      const controller = new AbortController();
+      autoPreflight.current = controller;
       try {
+        const expectedThinking = await checkThinking(model, nextThinking ?? undefined, controller.signal);
+        if (controller.signal.aborted) return false;
+        setPendingSettingState({ model, thinking: nextThinking, seq, settled: false, previousThinking: carriedThinking });
         const receipt = await client.switchAgentModel(sessionId, agentId, {
           operationId: randomUuid(),
           model,
           thinking: nextThinking,
+          expectedThinking,
           mode: 'direct',
           intent: 'setting',
         });
@@ -699,13 +695,15 @@ export function useModelSwitchFlow({
           void queryClient.invalidateQueries({ queryKey: ['sessions'] });
         }
         setPendingSettingState((current) => (current?.seq === seq ? { ...current, settled: true } : current));
+        if (!controller.signal.aborted) pushToast({ text: formatSwitchThinking(expectedThinking, t), tone: 'success' });
         return true;
       } catch (error) {
+        if (controller.signal.aborted) return false;
         setPendingSettingState((current) => (current?.seq === seq ? undefined : current));
         pushToast({
           tone: 'error',
           text: t('subagent.effortChangeFailed', {
-            detail: error instanceof Error ? error.message : String(error),
+            detail: formatSwitchThinkingError(error, t),
           }),
         });
         return false;
@@ -715,7 +713,7 @@ export function useModelSwitchFlow({
         }
       }
     },
-    [agentId, carriedThinking, catalogAliases, catalogItems, client, modelSwitches, queryClient, sessionId, t],
+    [agentId, carriedThinking, catalogAliases, catalogItems, checkThinking, client, modelSwitches, queryClient, sessionId, t],
   );
 
   const runModelSwitchAction = useCallback(
@@ -839,6 +837,8 @@ export function useModelSwitchFlow({
     resolveTargetSwitchEffort,
     pendingSetting,
     submitting,
+    checkThinking,
+    preflightRevision,
     submit,
     open,
     applyEffortSetting,

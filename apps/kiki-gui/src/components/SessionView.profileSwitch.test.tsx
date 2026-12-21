@@ -75,6 +75,7 @@ vi.mock('../state/connection', () => {
     getAgentCapabilities: () => Promise.resolve({ context: 'live', available: false, targets: [] }),
     listModels,
     listExecutors,
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel,
     recoverAgentModelSwitch,
     listAgentModelSwitches: () => Promise.resolve(fixture.switches),

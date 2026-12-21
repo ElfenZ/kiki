@@ -492,6 +492,7 @@ interface LaneOptions {
   readonly capacity?: { readonly maxDirectChildren: number; readonly maxTotalSubagents: number };
   readonly defaultProfile?: string;
   readonly subagentConfig?: SubagentConfig;
+  readonly thinking?: import('#/kosong/model/thinking').ThinkingConfig;
   readonly profile?: AgentProfile;
   readonly mainModel?: string;
   readonly resolveModelAlias?: (id: string) => string | undefined;
@@ -1155,7 +1156,7 @@ function createLane(
         ? subagentConfig
         : section === 'agents'
           ? { notify_parent: options.notifyParent ?? true }
-          : undefined
+          : section === 'thinking' ? options.thinking : undefined
     ) as T,
     inspect: <T>(section: string) => ({
       value: section === 'subagent' ? subagentConfig as T : undefined,
@@ -1378,6 +1379,43 @@ describe('AgentRun and dispatch parity golden', () => {
     expect('allowsTurnEndWithSendMessage' in result && result.allowsTurnEndWithSendMessage).toBe(true);
     expect(fieldMap(outputText(result.output))['actual_model']).toBe(expected);
     expect(authorize).not.toHaveBeenCalled();
+    await complete(lane, 0);
+  });
+
+  it.each([
+    { supported: ['low', 'high'], admitted: true, reason: undefined },
+    { supported: ['low', 'medium'], admitted: false, reason: 'global_unsupported' },
+  ])('admits dispatch only when its missing effort has a compatible global default: $supported', async ({ supported, admitted, reason }) => {
+    const lane = createLane(disposables, 'internal', {
+      profile: normalizeAgentProfile({ ...parityProfile, thinkingEffort: undefined }),
+      thinking: { enabled: true, effort: 'high' },
+      modelCatalogGet: (id) => ({ id, capabilities: { ...UNKNOWN_CAPABILITY, thinking: true }, supportEfforts: supported }) as Model,
+    });
+    const started = lane.ix.get(ISessionDispatchService).launch({ requesterAgentId: 'main', profileName: 'coder',
+      delegator: { kind: 'agent', agentId: 'main' }, message: 'Verify a default binding', description: 'Check effort', parentTurnId: 1,
+      runtime: lane.ix.get(IAgentRuntimeService).inspect(), workDir: '/workspace', signal: new AbortController().signal });
+    if (admitted) {
+      await started;
+      expect(lane.lifecycleCreate.mock.calls[0]?.[0]?.binding).toMatchObject({ model: 'parity-model', thinking: 'high' });
+      await complete(lane, 0);
+    } else {
+      await expect(started).rejects.toMatchObject({ details: { thinkingReason: reason, supportedEfforts: supported } });
+      expect(lane.lifecycleCreate).not.toHaveBeenCalled();
+      expect(lane.subagentRun).not.toHaveBeenCalled();
+    }
+  });
+
+  it('resolves external delegation against the independent native usage before any global default', async () => {
+    const lane = createLane(disposables, 'external', {
+      profile: normalizeAgentProfile({ ...parityProfile, thinkingEffort: undefined, allowedEfforts: ['low', 'high'] }),
+      thinking: { enabled: false, effort: 'high' },
+      modelCatalogGet: (id) => ({ id, capabilities: { ...UNKNOWN_CAPABILITY, thinking: true }, supportEfforts: ['low', 'high'],
+        usageParameters: { independent: { values: { thinkingEffort: 'low' }, sources: { thinkingEffort: { kind: 'config', detail: '[models.*.usage.independent.thinkingEffort]' } } } } }) as Model,
+    });
+    await lane.ix.get(ISessionDispatchService).launch({ requesterAgentId: 'main', profileName: 'coder',
+      delegator: { kind: 'external', delegationId: 'isolated-delegation' }, message: 'Verify independent effort',
+      runtime: lane.ix.get(IAgentRuntimeService).inspect(), workDir: '/workspace', signal: new AbortController().signal });
+    expect(lane.lifecycleCreate.mock.calls[0]?.[0]?.binding).toMatchObject({ model: 'parity-model', thinking: 'low' });
     await complete(lane, 0);
   });
 
@@ -1892,7 +1930,7 @@ describe('AgentRun and dispatch parity golden', () => {
     const runtime = lane.ix.get(IAgentRuntimeService).inspect();
     const readText = vi.fn(async () => '---\nname: coder\ndescription: File role\nmodel_alias: parity-model\n---\nFILE ROLE');
     Object.defineProperty(runtime, 'fs', { value: {
-      realpath: async (path: string) => path.replace(/\\/g, '/').replace(/^E:/i, 'e:'), readText,
+      realpath: async (path: string) => path.replaceAll(/\\/g, '/').replace(/^E:/i, 'e:'), readText,
     } });
     const result = await lane.runInternal({ profile_file: 'custom.md', prompt: 'use file role', description: 'File role', background: true });
     expect(result.isError).not.toBe(true);

@@ -405,7 +405,7 @@ export interface RuntimeConfigPatch {
       readonly retry?: boolean;
     }>;
   };
-  readonly thinking?: { readonly enabled?: boolean; readonly effort?: string; readonly keep?: string };
+  readonly thinking?: { readonly enabled?: boolean; readonly effort?: string | null; readonly keep?: string };
 }
 
 export type KikiConfigPatch = Omit<

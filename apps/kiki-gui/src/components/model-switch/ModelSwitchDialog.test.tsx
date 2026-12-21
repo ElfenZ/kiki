@@ -17,6 +17,8 @@ import { resolveSwitchEffort } from './switchEffort';
 
 const containers: HTMLDivElement[] = [];
 const roots: Root[] = [];
+type Confirm = Parameters<typeof ModelSwitchDialog>[0]['onConfirm'];
+type Cancel = Parameters<typeof ModelSwitchDialog>[0]['onCancel'];
 
 beforeAll(() => {
   vi.stubGlobal('navigator', { language: 'en-US' });
@@ -34,14 +36,14 @@ afterAll(() => {
 
 async function renderDialog(
   props: Partial<Parameters<typeof ModelSwitchDialog>[0]> = {},
-): Promise<{ container: HTMLElement; root: Root; onConfirm: ReturnType<typeof vi.fn>; onCancel: ReturnType<typeof vi.fn> }> {
+): Promise<{ container: HTMLElement; root: Root; onConfirm: ReturnType<typeof vi.fn<Confirm>>; onCancel: ReturnType<typeof vi.fn<Cancel>> }> {
   const container = document.createElement('div');
   document.body.append(container);
   containers.push(container);
   const root = createRoot(container);
   roots.push(root);
-  const onConfirm = vi.fn();
-  const onCancel = vi.fn();
+  const onConfirm = vi.fn<Confirm>();
+  const onCancel = vi.fn<Cancel>();
   await act(async () => {
     root.render(
       <I18nProvider>
@@ -97,6 +99,34 @@ describe('ModelSwitchDialog', () => {
       container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!.click();
     });
     expect(onConfirm).toHaveBeenCalledWith({ mode: 'compact', remember: true });
+  });
+
+  it('blocks an incompatible default, checks an explicit replacement and ignores late target responses', async () => {
+    type Result = Awaited<ReturnType<NonNullable<Parameters<typeof ModelSwitchDialog>[0]['preflight']>>>;
+    const stale = Promise.withResolvers<Result>();
+    const preflight = vi.fn((model: string, effort: string | undefined): Promise<Result> => {
+      if (model === 'example/new') return stale.promise;
+      if (effort === undefined) return Promise.reject(Object.assign(new Error('incompatible default'), {
+        details: { thinkingReason: 'global_unsupported', thinkingEffort: 'high', supportedEfforts: ['low', 'medium'] },
+      }));
+      return Promise.resolve({ model, thinking: effort, source: 'explicit' });
+    });
+    const { container, root, onConfirm, onCancel } = await renderDialog({ preflight, efforts: ['low', 'medium'] });
+    const confirm = () => container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!;
+    expect(confirm().disabled).toBe(true);
+    await act(async () => {
+      root.render(<I18nProvider><ModelSwitchDialog open fromModel="example/old" toModel="example/limited" initialMode="direct"
+        preflight={preflight} efforts={['low', 'medium']} onConfirm={onConfirm} onCancel={onCancel} /></I18nProvider>);
+    });
+    expect(container.textContent).toContain('does not support the global default of');
+    expect(confirm().disabled).toBe(true);
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-model-switch-effort="medium"]')!.click(); });
+    await act(async () => { stale.resolve({ model: 'example/new', thinking: 'high', source: 'global_default' }); });
+    expect(container.textContent).toContain('Medium · This switch');
+    expect(confirm().disabled).toBe(false);
+    await act(async () => { confirm().click(); });
+    expect(onConfirm).toHaveBeenCalledWith({ mode: 'fresh', remember: false, effort: 'medium',
+      expectedThinking: { model: 'example/limited', thinking: 'medium', source: 'explicit' } });
   });
 
   it('keeps the rule scope visible under the remember checkbox', async () => {

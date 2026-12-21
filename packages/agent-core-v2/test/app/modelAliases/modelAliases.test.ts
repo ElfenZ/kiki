@@ -384,6 +384,63 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
     expect(profile.data().modelBinding?.ref).toBe('ds-a');
   });
 
+  it('keeps a global effort confirmed for an alias on the next ordinary prompt', async () => {
+    const { ctx } = await createAgentHost();
+    const aliases = ctx.get(IModelAliasService);
+    const profile = ctx.get(IAgentProfileService);
+    const prompts = ctx.get(IAgentPromptService);
+    ctx.kimiConfig = { ...ctx.kimiConfig, thinking: { enabled: true, effort: 'high' }, models: {
+      ...ctx.kimiConfig.models,
+      'ds-a': { ...ctx.kimiConfig.models!['ds-a']!, defaultEffort: undefined },
+    } };
+    await aliases.createAlias({ name: 'ds', strategy: 'off', targets: [{ model: 'ds-a' }] });
+    await profile.bind({ profile: DEFAULT_AGENT_PROFILE_NAME, model: 'ds-b', thinking: 'low' });
+    const expectedThinking = await prompts.preflightModelSwitch({ model: 'ds', thinking: null });
+    expect(expectedThinking).toEqual({ model: 'ds-a', thinking: 'high', source: 'global_default' });
+    expect(await prompts.switchModel({ operationId: 'global-alias', mode: 'direct', model: 'ds', thinking: null, expectedThinking }))
+      .toMatchObject({ state: 'completed', binding: { thinking: 'high' } });
+    ctx.kimiConfig = { ...ctx.kimiConfig, thinking: { enabled: false, effort: 'high' } };
+    ctx.mockNextResponse({ type: 'text', text: 'ordinary prompt reply' });
+    const receipt = await prompts.enqueue({ id: 'after-global-alias', message: {
+      role: 'user', content: [{ type: 'text', text: 'continue on ds' }], toolCalls: [],
+    } });
+    expect((await receipt.completion).state).toBe('completed');
+    expect(profile.getEffectiveThinkingLevel()).toBe('high');
+    expect(ctx.llmCalls).toHaveLength(1);
+  });
+
+  it('does not replace a confirmed profile effort with the static alias target on the next prompt', async () => {
+    const { ctx } = await createAgentHost();
+    const aliases = ctx.get(IModelAliasService);
+    const profile = ctx.get(IAgentProfileService);
+    const prompts = ctx.get(IAgentPromptService);
+    await aliases.createAlias({ name: 'role-alias', strategy: 'off', targets: [
+      { model: 'ds-a', thinking_effort: 'low' }, { model: 'ds-b', thinking_effort: 'low' },
+    ] });
+    await profile.bind({ model: 'ds-b', thinking: 'low',
+      resolvedProfile: normalizeAgentProfile({ name: 'switch-role', modelAlias: 'ds-b', thinkingEffort: 'high',
+        modelProfiles: [{ alias: 'ds-a', thinkingEffort: 'high' }], systemPrompt: () => 'An isolated profile' }),
+    });
+    const expectedThinking = await prompts.preflightModelSwitch({ model: 'role-alias', thinking: null });
+    expect(expectedThinking).toEqual({ model: 'ds-a', thinking: 'high', source: 'profile' });
+    expect(await prompts.switchModel({ operationId: 'profile-alias', mode: 'direct', model: 'role-alias', thinking: null, expectedThinking }))
+      .toMatchObject({ state: 'completed', binding: { thinking: 'high' } });
+    ctx.mockNextResponse({ type: 'text', text: 'first response' });
+    const first = await prompts.enqueue({ id: 'after-profile-alias', message: {
+      role: 'user', content: [{ type: 'text', text: 'continue with the profile' }], toolCalls: [],
+    } });
+    expect((await first.completion).state).toBe('completed');
+    expect(profile.getEffectiveThinkingLevel()).toBe('high');
+    await aliases.updateAlias('role-alias', { primary_model: 'ds-b' });
+    ctx.mockNextResponse({ type: 'text', text: 'second response' });
+    const second = await prompts.enqueue({ id: 'after-role-alias-repoint', message: {
+      role: 'user', content: [{ type: 'text', text: 'continue on the new primary' }], toolCalls: [],
+    } });
+    expect((await second.completion).state).toBe('completed');
+    expect(profile.getModel()).toBe('ds-b');
+    expect(profile.getEffectiveThinkingLevel()).toBe('high');
+  });
+
   it('repoints an alias-bound session on next turn admission using unified precedence and effort_mismatch inheritance', async () => {
     const { ctx } = await createAgentHost();
     const aliases = ctx.get(IModelAliasService);
@@ -562,7 +619,7 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
     };
 
     const resolved = dispatch.resolveBinding(
-      { modelAlias: 'ds' },
+      { modelAlias: 'ds', delegator: { kind: 'agent', agentId: 'main' } },
       makeTarget({ allowedModels: ['ds'] }),
       ctx.get(IAgentProfileService).data(),
     );
@@ -577,7 +634,7 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
 
     expect(() =>
       dispatch.resolveBinding(
-        { modelAlias: 'ds' },
+        { modelAlias: 'ds', delegator: { kind: 'agent', agentId: 'main' } },
         makeTarget({ denyModels: ['ds'] }),
         ctx.get(IAgentProfileService).data(),
       ),
@@ -585,7 +642,7 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
 
     expect(() =>
       dispatch.resolveBinding(
-        { modelAlias: 'ds' },
+        { modelAlias: 'ds', delegator: { kind: 'agent', agentId: 'main' } },
         makeTarget({ denyModels: ['ds-a'] }),
         ctx.get(IAgentProfileService).data(),
       ),
@@ -730,7 +787,7 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
     expect(profile.data().modelBinding).toMatchObject({ kind: 'alias', ref: 'routed_first' });
   });
 
-  it('enforces alias_confirm on repoint, applies effort_mismatch on concrete switches, and exempts same-physical-model adoption from overflow', async () => {
+  it('enforces alias_confirm on repoint, rejects an unsupported explicit concrete effort, and exempts same-physical-model adoption from overflow', async () => {
     const { ctx } = await createAgentHost();
     const aliases = ctx.get(IModelAliasService);
     const config = ctx.get(IConfigService);
@@ -775,8 +832,9 @@ describe('virtual alias lifecycle, turn-admission hot-repoint, overflow upgrade,
       thinking: 'medium',
       mode: 'direct',
     });
-    expect(concreteEffortReceipt.state).toBe('completed');
-    expect(concreteEffortReceipt.binding?.thinking).toBe('low');
+    expect(concreteEffortReceipt.state).toBe('failed');
+    expect(concreteEffortReceipt.error?.message).toMatch(/medium.*not supported/);
+    expect(profile.getEffectiveThinkingLevel()).toBe('low');
 
     await aliases.createAlias({
       name: 'small_alias',

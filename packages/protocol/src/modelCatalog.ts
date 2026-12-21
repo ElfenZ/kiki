@@ -374,6 +374,7 @@ export const discoveredModelSchema = /* @__PURE__ */ z.object({
   max_context_size: z.number().int().min(1).optional(),
   max_input_size: modelInputSizeSchema.optional(),
   max_output_size: z.number().int().min(1).optional(),
+  /** A default explicitly reported by the upstream source; absent when no supported default is declared. */
   default_effort: z.string().min(1).optional(),
   capabilities: z.array(z.string()).optional(),
   support_efforts: z.array(z.string()).optional(),

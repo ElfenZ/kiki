@@ -489,6 +489,25 @@ describe('server-v2 /api catalog browse + import endpoints', () => {
     expect(afterModels['k2']).toBeDefined();
   });
 
+  it('keeps an explicitly cleared default and manually selected efforts when re-importing a catalog provider', async () => {
+    await boot(DEFAULTED_TOML);
+    const importProvider = () => postJson('/api/providers:import_catalog', { catalog_id: 'openai', api_key: 'sk-one' });
+    expect((await importProvider()).status).toBe(201);
+    const modelId = 'openai/gpt-4.1';
+    const model = `/api/models/${encodeURIComponent(modelId)}`;
+    const patched = await fetch(`${base}${model}`, {
+      method: 'PATCH',
+      headers: authHeaders(server as RunningServer, { 'content-type': 'application/json' }),
+      body: JSON.stringify({ support_efforts: ['low'], default_effort: null }),
+    });
+    expect((await patched.json() as Envelope<unknown>).code).toBe(0);
+    expect((await importProvider()).status).toBe(201);
+    const persisted = (await readConfigToml())['models'] as Record<string, unknown>;
+    expect(persisted[modelId]).toMatchObject({ support_efforts: ['low'], thinking_efforts_configured: true });
+    const configured = await getJson(model);
+    expect(configured.body.data).not.toHaveProperty('default_effort');
+  });
+
   it('keeps the stored api_key when a re-import omits it (tri-state like PUT)', async () => {
     await boot(DEFAULTED_TOML);
     const first = await postJson('/api/providers:import_catalog', {

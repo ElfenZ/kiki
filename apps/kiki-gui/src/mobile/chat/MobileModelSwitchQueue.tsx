@@ -117,6 +117,8 @@ function MobileModelSwitchQueueBody({
     noticeActions,
     dialog,
     dialogEffort,
+    checkThinking,
+    preflightRevision,
     resolveTargetSwitchEffort,
     submitting,
     submit,
@@ -208,6 +210,7 @@ function MobileModelSwitchQueueBody({
       mode: choice.mode,
       remember: choice.remember,
       effort: choice.effort,
+      expectedThinking: choice.expectedThinking,
       editingOperationId: dialog.editingOperationId,
       editingRevision: dialog.editingRevision,
     }).then((accepted) => {
@@ -233,6 +236,8 @@ function MobileModelSwitchQueueBody({
           initialEffort={targetEffort?.effort}
           defaultEffort={targetEffort?.defaultEffort}
           effortAdjustedFrom={targetEffort?.adjustedFrom}
+          preflight={checkThinking}
+          preflightRevision={preflightRevision}
           modelPicker={
             editingOperationId === undefined ? undefined : (
               <TargetModelPicker

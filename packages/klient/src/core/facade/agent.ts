@@ -70,6 +70,7 @@ export type ContextStrategyStatus = ReturnType<IAgentFullCompactionService['getC
 
 export interface AgentFacade {
   readonly media: AgentMediaFacade;
+  preflightModelSwitch(input: Parameters<IAgentPromptService['preflightModelSwitch']>[0], options?: CallOptions): ReturnType<IAgentPromptService['preflightModelSwitch']>;
   switchModel(input: Parameters<IAgentPromptService['switchModel']>[0]): ReturnType<IAgentPromptService['switchModel']>;
   getModelSwitch(operationId: string): Promise<ReturnType<IAgentPromptService['getModelSwitch']>>;
   listModelSwitches(options?: CallOptions): Promise<ReturnType<IAgentPromptService['listModelSwitches']>>;
@@ -217,6 +218,7 @@ export function createAgentFacade(call: ScopedCaller, scope: ScopeRef): AgentFac
   }
   return {
     media: createAgentMedia((service, method, args, options) => call(scope, service, method, args, options)),
+    preflightModelSwitch: (input, options) => call(scope, 'agentPromptService', 'preflightModelSwitch', [input], options) as ReturnType<AgentFacade['preflightModelSwitch']>,
     switchModel: (input) => call(scope, 'agentPromptService', 'switchModel', [input]) as ReturnType<AgentFacade['switchModel']>,
     getModelSwitch: (id) => call(scope, 'agentPromptService', 'getModelSwitch', [id]) as ReturnType<AgentFacade['getModelSwitch']>,
     listModelSwitches: (options) => call(scope, 'agentPromptService', 'listModelSwitches', [], options) as ReturnType<AgentFacade['listModelSwitches']>,

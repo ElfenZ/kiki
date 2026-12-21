@@ -116,20 +116,50 @@ export function modelSupportsThinking(model: ModelThinkingMetadata | undefined):
   );
 }
 
-/** Derives an effort for a new binding only when the model declares no default. */
-export function derivedBindingThinkingEffort(
-  model: ModelThinkingMetadata | undefined,
+/** Resolves the first specified binding value, without inventing a model default. */
+export function resolveBindingThinkingEffort(
+  requested: string | undefined,
   defaults: ThinkingDefaults | undefined,
-): string | undefined {
-  if (model === undefined || (
-    normalizeRequestedThinkingEffort(model.preferredThinkingEffort)
-    ?? normalizeRequestedThinkingEffort(model.overrides?.defaultEffort)
-    ?? normalizeRequestedThinkingEffort(model.defaultEffort)
-  ) !== undefined) return undefined;
-  const efforts = effortsFor(model);
-  if (efforts.length === 0) return modelSupportsThinking(model) ? 'on' : undefined;
+  model: ModelThinkingMetadata | undefined,
+  modelLabel?: string,
+): { effort: ThinkingEffort; source: 'requested' | 'model_usage' | 'model_override' | 'model_default' | 'non_thinking' | 'global_default' } {
+  const supportedEfforts = [...effortsFor(model)];
+  const label = modelLabel === undefined ? '' : ` "${modelLabel}"`;
+  const validate = (value: string): ThinkingEffort => {
+    const effort = normalizeRequestedThinkingEffort(value);
+    if (effort === undefined || model === undefined || effort === 'off' && model.alwaysThinking === true
+      || effort !== 'off' && (supportedEfforts.length > 0 ? !supportedEfforts.includes(effort) : !modelSupportsThinking(model) || !isRecognizedThinkingEffort(effort))) {
+      const hint = supportedEfforts.length > 0 ? ` (supported: ${supportedEfforts.join(', ')})` : '';
+      throw new Error2(CONFIG_INVALID_ERROR_CODE,
+        `Thinking effort "${effort ?? value}" is not supported by the selected model${hint}. Provide a supported effort or correct its default.`,
+        { details: { thinkingReason: 'unsupported', thinkingEffort: effort ?? value, supportedEfforts } });
+    }
+    return effort;
+  };
+  if (requested !== undefined) return { effort: validate(requested), source: 'requested' };
+  if (model?.preferredThinkingEffort !== undefined) return { effort: validate(model.preferredThinkingEffort), source: model.preferredThinkingEffortSource ?? 'model_override' };
+  if (model?.overrides?.defaultEffort !== undefined) return { effort: validate(model.overrides.defaultEffort), source: 'model_override' };
+  if (model?.defaultEffort !== undefined) return { effort: validate(model.defaultEffort), source: 'model_default' };
+  if (model?.capabilities !== undefined && model.thinkingCapabilityKnown !== false && !modelSupportsThinking(model) && supportedEfforts.length === 0) {
+    return { effort: 'off', source: 'non_thinking' };
+  }
   const globalEffort = normalizeRequestedThinkingEffort(defaults?.effort);
-  return globalEffort !== undefined && efforts.includes(globalEffort) ? globalEffort : middleOf(efforts);
+  if (defaults?.enabled === true && globalEffort !== undefined && supportedEfforts.includes(globalEffort)
+    && (globalEffort !== 'off' || model?.alwaysThinking !== true)) {
+    return { effort: globalEffort, source: 'global_default' };
+  }
+  const reason = model === undefined || supportedEfforts.length === 0 ? 'unknown_support'
+    : defaults?.enabled === false ? 'global_disabled'
+      : defaults?.enabled !== true || globalEffort === undefined ? 'global_unset' : 'global_unsupported';
+  const choices = supportedEfforts.length === 0 ? 'Specify a supported effort or configure a model default.'
+    : `Choose ${supportedEfforts.join(' or ')} or configure a model default.`;
+  const explanation = reason === 'unknown_support' ? 'The model does not declare supported thinking levels.'
+    : reason === 'global_disabled' ? 'The global thinking default is disabled.'
+      : reason === 'global_unsupported' ? `The model does not support the global thinking default "${globalEffort}".`
+        : 'No global thinking default is configured.';
+  throw new Error2(CONFIG_INVALID_ERROR_CODE,
+    `The selected model${label} has no resolvable default thinking effort. ${explanation} ${choices}`,
+    { details: { requiredParameter: 'effort', thinkingReason: reason, thinkingEffort: globalEffort, supportedEfforts } });
 }
 
 export function defaultThinkingEffortForModel(
@@ -185,27 +215,7 @@ export function resolveThinkingEffortForModel(
   requireModelDefault = false,
   modelLabel?: string,
 ): ThinkingEffort {
-  if (requireModelDefault) {
-    const effort = normalizeRequestedThinkingEffort(requested)
-      ?? normalizeRequestedThinkingEffort(model?.preferredThinkingEffort)
-      ?? normalizeRequestedThinkingEffort(model?.overrides?.defaultEffort)
-      ?? normalizeRequestedThinkingEffort(model?.defaultEffort)
-      ?? (model?.capabilities !== undefined && !modelSupportsThinking(model) ? 'off' : undefined);
-    if (effort === undefined) {
-      throw new Error2(CONFIG_INVALID_ERROR_CODE,
-        `The selected model${modelLabel === undefined ? '' : ` "${modelLabel}"`} has no resolvable default thinking effort. Provide effort explicitly or configure a model default.`,
-        { details: { requiredParameter: 'effort' } });
-    }
-    const efforts = effortsFor(model);
-    if (model === undefined || effort === 'off' && model.alwaysThinking === true
-      || effort !== 'off' && (efforts.length > 0 ? !efforts.includes(effort) : !modelSupportsThinking(model))) {
-      const supportedHint = efforts.length > 0 ? ` (supported: ${efforts.join(', ')})` : '';
-      throw new Error2(CONFIG_INVALID_ERROR_CODE,
-        `Thinking effort "${effort}" is not supported by the selected model${supportedHint}. Provide a supported effort or correct its default.`,
-        { details: { thinkingEffort: effort, supportedEfforts: [...efforts] } });
-    }
-    return effort;
-  }
+  if (requireModelDefault) return resolveBindingThinkingEffort(requested, defaults, model, modelLabel).effort;
   const modelDefault = normalizeRequestedThinkingEffort(model?.preferredThinkingEffort)
     ?? normalizeRequestedThinkingEffort(model?.overrides?.defaultEffort);
   const configured = modelDefault

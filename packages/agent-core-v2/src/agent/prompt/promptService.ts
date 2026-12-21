@@ -1,3 +1,4 @@
+import type { ModelSwitchPreflightInput, ModelSwitchThinkingPreview } from '@kiki/protocol';
 /* oxlint-disable typescript-eslint/no-unsafe-declaration-merging, eslint-plugin-import/namespace -- Event2 class+payload-interface declaration merging is the sanctioned event-declaration idiom. */
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -95,7 +96,7 @@ import {
   type PromptTerminalResult,
   type SteerPayload,
 } from './prompt';
-import { IAgentModelSwitchService, type ModelSwitchInput, type ModelSwitchReceipt } from '#/agent/modelSwitch/modelSwitch';
+import { IAgentModelSwitchService, sameSwitchThinking, type ModelSwitchInput, type ModelSwitchReceipt } from '#/agent/modelSwitch/modelSwitch';
 import { ModelSwitchQueued, ModelSwitchQueueStatus, modelSwitchQueueKey } from './modelSwitchQueueOps';
 import { matchesPromptIdentity, promptFingerprint, promptRequestFingerprint, updatePromptRequestFingerprint, PromptOutcomeCommitted, type PromptIdentity, type PromptLookup } from './promptReplay';
 import { promptMetadataTextFromContentParts } from './promptMetadataText';
@@ -1115,6 +1116,12 @@ export class AgentPromptService implements IAgentPromptService {
     }));
   }
 
+  async preflightModelSwitch(input: ModelSwitchPreflightInput): Promise<ModelSwitchThinkingPreview> {
+    const result = await this.profile.validateModelSwitchTarget(input.model, input.thinking);
+    if (result === undefined) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Model switch preflight requires a native agent.');
+    return result;
+  }
+
   switchModel(input: ModelSwitchInput): Promise<ModelSwitchReceipt> {
     return this.workAdmission.run('model-switch', () => this.switchModelAdmitted(input));
   }
@@ -1129,13 +1136,13 @@ export class AgentPromptService implements IAgentPromptService {
       }
       const existing = this.states.get(modelSwitchQueueKey).get(input.operationId);
       if (existing !== undefined) {
-        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.intent !== input.intent) {
+        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.intent !== input.intent || !sameSwitchThinking(existing.input.expectedThinking, input.expectedThinking)) {
           throw new Error2(ErrorCodes.REQUEST_INVALID, 'This operationId already belongs to another model switch.');
         }
         await this.wire.flush();
         return;
       }
-      await this.profile.validateModelSwitchTarget(input.model, input.thinking);
+      await this.profile.validateModelSwitchTarget(input.model, input.thinking, input.expectedThinking);
       const placement = input.intent === 'setting' && this.queueOrder.length === 0 ? 'setting' as const : undefined;
       if (placement === 'setting') {
         for (const entry of this.states.get(modelSwitchQueueKey).values()) {
@@ -1201,7 +1208,7 @@ export class AgentPromptService implements IAgentPromptService {
       throw new Error2(ErrorCodes.REQUEST_INVALID, 'Only an unchanged pending model switch can be edited.');
     }
     if (!input.model.trim() || !['direct', 'compact', 'fresh'].includes(input.mode)) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Invalid model switch target or mode.');
-    await this.profile.validateModelSwitchTarget(input.model, input.thinking);
+    await this.profile.validateModelSwitchTarget(input.model, input.thinking, input.expectedThinking);
     const receipt = { ...entry.receipt, toModel: input.model, mode: input.mode };
     const placement = input.mode === 'direct' ? entry.placement : undefined;
     await this.dispatcher.dispatch(new ModelSwitchQueued({ entry: { ...entry, input: { ...input, intent: input.mode === 'direct' ? input.intent : undefined }, placement, receipt, revision: entry.revision + 1 }, queueIndex: Math.max(0, this.queueOrder.indexOf(modelSwitchQueueId(input.operationId))) }));
@@ -1285,7 +1292,7 @@ export class AgentPromptService implements IAgentPromptService {
         return;
       }
       if (current.state === 'cancelled') throw new Error2(ErrorCodes.REQUEST_INVALID, 'A cancelled switch requires a new operationId.');
-      await this.profile.validateModelSwitchTarget(entry.input.model, entry.input.thinking);
+      if (current.state !== 'preparing') await this.profile.validateModelSwitchTarget(entry.input.model, entry.input.thinking, entry.input.expectedThinking);
       const input = changedMode ? { ...entry.input, mode: mode!, intent: undefined } : entry.input;
       const receipt: ModelSwitchReceipt = { ...current, mode: input.mode, state: current.state === 'preparing' ? 'preparing' : 'pending', error: undefined };
       const oldIndex = this.queueOrder.indexOf(modelSwitchQueueId(operationId));
@@ -4435,16 +4442,15 @@ export class AgentPromptService implements IAgentPromptService {
       return;
     }
 
-    const nextBinding: import('#/agent/profile/profileOps').ProfileModelBinding = {
-      kind: 'alias',
-      ref: resolved.aliasName,
-      revision: resolved.revision,
-      requestedEffort: binding.requestedEffort ?? null,
-      effortSource: resolved.effortSource,
-    };
     if (resolved.concreteModel === currentProfile.modelAlias) {
       const revisionChanged = resolved.revision !== binding.revision;
-      const effortChanged = resolved.thinkingEffort !== (currentProfile.effectiveThinkingLevel ?? currentProfile.thinkingLevel);
+      const mayUpdateEffort = binding.effortSource !== 'default' || resolved.routedThinkingEffort !== undefined;
+      const effortChanged = mayUpdateEffort && resolved.thinkingEffort !== currentProfile.thinkingLevel;
+      const nextBinding: import('#/agent/profile/profileOps').ProfileModelBinding = {
+        ...binding,
+        revision: resolved.revision,
+        effortSource: mayUpdateEffort ? resolved.effortSource : binding.effortSource,
+      };
       if (revisionChanged || effortChanged) {
         if (effortChanged) {
           this.profile.assertBindingConstraints(resolved.concreteModel, resolved.thinkingEffort, resolved.aliasName);
@@ -4506,8 +4512,7 @@ export class AgentPromptService implements IAgentPromptService {
       );
     }
 
-    const requestedThinking = binding.effortSource === 'explicit' ? (binding.requestedEffort ?? undefined) : undefined;
-    const prepared = await this.profile.prepareModelSwitchBinding(resolved.aliasName, requestedThinking, {
+    const prepared = await this.profile.prepareModelSwitchBinding(resolved.aliasName, undefined, {
       resolvedAlias: resolved,
     });
     const receipt = await this.switchEngine.execute(

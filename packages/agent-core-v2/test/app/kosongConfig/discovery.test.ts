@@ -114,6 +114,27 @@ describe('manual provider discovery', () => {
     } finally { await host.dispose(); }
   });
 
+  it('projects only supported declared defaults through the probe and refresh', async () => {
+    const support_efforts = ['low', 'high'];
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [
+      { id: 'declared', support_efforts, default_effort: 'low' },
+      { id: 'unset', support_efforts },
+      { id: 'unsupported', support_efforts, default_effort: 'medium' },
+    ] })));
+    const { host, discovery } = await createHost(sections);
+    try {
+      const expected = [
+        { remote_id: 'declared', support_efforts, default_effort: 'low' },
+        { remote_id: 'unset', support_efforts },
+        { remote_id: 'unsupported', support_efforts },
+      ];
+      const probe = await discovery.probeProviderModels({ type: 'openai', base_url: connection.baseUrl, api_key: connection.apiKey });
+      expect(probe).toEqual({ ok: true, models: ['declared', 'unset', 'unsupported'], details: expected });
+      const refreshed = await discovery.refreshProviderModels({ providerId: 'gateway' });
+      expect(refreshed.discovered?.[0]?.models).toEqual(expected);
+    } finally { await host.dispose(); }
+  });
+
   it('refreshes with an explicit runtime variable through the service without copying it into config', async () => {
     vi.stubEnv('EXAMPLE_PROVIDER_KEY', 'runtime-fixture');
     const fetchMock = vi.fn(async () => catalogResponse('remote-new'));

@@ -127,6 +127,7 @@ function createHarness(entries: readonly QueuedModelSwitch[]) {
       fromModel: 'example/old', toModel: 'example/new', mode: 'direct' as const,
     })),
     recoverAgentModelSwitch: vi.fn(),
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel: vi.fn(),
     getConfig: vi.fn(async () => ({})),
     patchConfig: vi.fn(async () => ({ providers: {} })),

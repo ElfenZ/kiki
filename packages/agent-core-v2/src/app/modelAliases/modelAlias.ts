@@ -45,6 +45,7 @@ export interface ResolvedModelAlias {
   readonly concreteModel: string;
   readonly thinkingEffort: ThinkingEffort;
   readonly targetThinkingEffort?: string;
+  readonly routedThinkingEffort?: string;
   readonly requestedEffort?: string | null;
   readonly effortSource: ModelBindingEffortSource;
   readonly reason?: string;

@@ -5,6 +5,7 @@ import { resolveModelProfileEntry } from '@kiki/agent-profiles/modelProfileOverl
 
 import type { IAgentExecutorRegistry } from '#/app/agentExecutor/agentExecutor';
 import type { IConfigService } from '#/app/config/config';
+import { modelWithUsage } from '#/kosong/model/parameters';
 import type { IModelCatalog } from '#/kosong/model/catalog';
 import type { IModelService } from '#/kosong/model/model';
 import { resolveThinkingEffortForModel, resolveForcedThinkingEffort, drivesThinkingThroughTraits, type ThinkingConfig } from '#/kosong/model/thinking';
@@ -38,6 +39,7 @@ export function autoModelCandidates(
   thinkingEffort: string | undefined,
   services: AutoModelServices,
   current?: { readonly model?: string; readonly thinking: string },
+  position: 'independent' | 'sub' = 'sub',
 ): readonly AutoModelCandidate[] {
   const { config, models, modelCatalog, executors } = services;
   const native = (profile.executor ?? 'native') === 'native';
@@ -59,8 +61,8 @@ export function autoModelCandidates(
       let model = resolver.resolveId(binding.model) ?? binding.model;
       let thinking: string;
       if (native) {
-        const metadata = modelCatalog.get(model);
-        thinking = resolveThinkingEffortForModel(binding.thinking, undefined, metadata, false, true);
+        const metadata = modelWithUsage(modelCatalog.get(model), position);
+        thinking = resolveThinkingEffortForModel(binding.thinking, config.get<ThinkingConfig>(THINKING_SECTION), metadata, false, true);
         const forced = resolveForcedThinkingEffort(config.get<ThinkingConfig>(THINKING_SECTION)?.forcedEffort,
           thinking as import('#/kosong/contract/provider').ThinkingEffort, drivesThinkingThroughTraits(metadata?.providerType));
         if (forced !== undefined) {

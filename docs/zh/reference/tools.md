@@ -356,7 +356,7 @@ Kiki 桌面端和 `kiki` CLI/TUI 会给主 `agent` profile 始终提供 `AgentRu
 
 `tools` 和 `disallowed_tools` 都省略时，新建子 Agent 使用配置默认，`resume` 保留已保存的覆盖。两者都要求原生 executor；不支持它们的外部 executor 会在子 Agent 启动前报错。
 
-**模型与档位。** 不显式指定具体模型或 `"auto"` 时，新建子 Agent 使用[静态选模或已配置的自动选模](./model-vocabulary.md#绑定规则)。思考强度按工具 `effort` → route 上锁定的 effort（route 未锁定时改用 caller lease 的）→ 匹配的 `model_profiles` 档位 → 所绑定模型与 profile pin 匹配时的 `thinking_effort` → 所绑定模型自身的默认档位解析。未声明档位时，能力明确不支持思考的模型使用 `off`；思考模型没有可解析默认档位时仍需显式选择。未知能力不视为 `off`。完整规则见[绑定解析](../customization/agents-and-subagents.md#具名-profile-route-实验功能)。
+**模型与档位。** 不显式指定具体模型或 `"auto"` 时，新建子 Agent 使用[静态选模或已配置的自动选模](./model-vocabulary.md#绑定规则)。思考强度按工具 `effort` → route 上锁定的 effort（route 未锁定时改用 caller lease 的）→ 匹配的 `model_profiles` 档位 → 所绑定模型与 profile pin 匹配时的 `thinking_effort` → 模型身份覆盖（`usage.main` / `usage.independent` 的 `thinking_effort`）或模型级覆盖（`overrides.default_effort`、`parameters.thinking_effort` 等生成参数）→ 所绑定模型的 `default_effort` → 兼容的全局默认思考强度（`[thinking].enabled = true` 且目标模型支持）解析。能力明确不支持思考的模型使用 `off`；缺省且全局不可用（未知能力、全局停用或未设、全局档位不受支持）时按配置错误说明原因并列出可选档位，不猜测中间档，也不静默降档。未知能力不视为 `off`。完整规则见[绑定解析](../customization/agents-and-subagents.md#具名-profile-route-实验功能)。
 
 `preferred_models`、`discouraged_models`、`preferred_efforts` 是建议，选到列表之外的模型仍然能跑。`allowed_models`、`deny_models`、`allowed_efforts` 是硬限制：绑定、人工切换与恢复都会拒绝违规，机器级 deny 与不可用能力同样如此。
 

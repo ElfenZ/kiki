@@ -30,7 +30,7 @@ import { AccountConnectionPanel } from './AccountConnectionPanel';
 import { NewProviderWizard, ProviderEditor } from './ProviderFields';
 import { ConnectionsTab } from './settings/ProvidersSection';
 import { SettingsCardMountContext } from './settings/SectionCard';
-import { pickValue } from './settings/testControls';
+import { pickValue, selectText } from './settings/testControls';
 import { RouterDirtyGuard } from './settings/testDirtyGuard';
 
 const listDiscoveredModels = vi.fn(async () => ({ items: [] as Array<{ provider_id: string; fetched_at: number | null; attempted_at: number; models: Array<{ remote_id: string }> }> }));
@@ -45,6 +45,7 @@ const createModel = vi.fn();
 const deleteModel = vi.fn();
 const deleteProviderEntity = vi.fn();
 const createProvider = vi.fn();
+const getConfig = vi.fn();
 const listProviders = vi.fn();
 const listModels = vi.fn();
 const getAuth = vi.fn();
@@ -85,6 +86,7 @@ vi.mock('../state/connection', () => {
       deleteModel,
       deleteProviderEntity,
       createProvider,
+      getConfig,
       listProviders,
       listModels,
       getAuth,
@@ -220,6 +222,7 @@ beforeEach(() => {
   deleteModel.mockReset().mockResolvedValue(undefined);
   deleteProviderEntity.mockReset().mockResolvedValue(undefined);
   createProvider.mockReset().mockImplementation(async (body) => ({ ...body, revision: 'created-rev' }));
+  getConfig.mockReset().mockResolvedValue({});
   listProviders.mockReset().mockResolvedValue({ items: [COLON_PROVIDER, MANAGED_PROVIDER] });
   listModels.mockReset().mockResolvedValue({ items: [...FAST_MODELS, ...MANAGED_MODELS] });
   getAuth.mockReset().mockResolvedValue({ ready: true, providers_count: 2 });
@@ -982,6 +985,55 @@ describe('ProviderEditor save channel', () => {
     expect(updateProvider).not.toHaveBeenCalled();
   });
 
+  it('shows the authored model default rather than its catalog preview and discards unsaved edits', async () => {
+    const model = { ...FAST_MODELS[0]!, capabilities: ['thinking'], support_efforts: ['low', 'high'], default_effort: 'high' };
+    listModels.mockResolvedValue({ items: [model] });
+    getConfig.mockResolvedValue({ thinking: { enabled: true, effort: 'high' } });
+    getModel.mockResolvedValue({ ...model, default_effort: undefined, usage: { main: { thinking_effort: 'low' } },
+      effective_parameters: {}, parameter_sources: {}, provider_source: 'provider', revision: 'rev', issues: [] });
+    const { container } = await renderSurface(<ConnectionsTab />);
+    let dialog = await manageConnection(container, COLON_PROVIDER.id);
+    await openSelectedModel(dialog, 'Fast');
+    expect(selectText(dialog.querySelector('[data-model-default-effort]')!)).toBe('Unspecified');
+    expect(dialog.textContent).toContain('Can use the global default: High.');
+    expect(dialog.textContent).toContain('Per-agent overrides: Main agent: Low.');
+    expect(dialog.querySelector('[data-model-default-effort] [aria-invalid]')).toBeNull();
+    await pickValue(dialog.querySelector('[data-model-default-effort]')!, '', 'low');
+    expect(selectText(dialog.querySelector('[data-model-default-effort]')!)).toBe('Low');
+    await act(async () => { buttonByText(dialog, 'Cancel').click(); });
+    await act(async () => { buttonByText(document.body, 'Discard and leave').click(); });
+    expect(updateModel).not.toHaveBeenCalled();
+    dialog = await manageConnection(container, COLON_PROVIDER.id);
+    await openSelectedModel(dialog, 'Fast');
+    expect(selectText(dialog.querySelector('[data-model-default-effort]')!)).toBe('Unspecified');
+  });
+
+  it('keeps hand-picked effort through a specs refresh and validates a removed support level before clearing it', async () => {
+    const model = { ...FAST_MODELS[0]!, capabilities: ['thinking'], support_efforts: ['low', 'high'], default_effort: 'high' };
+    listModels.mockResolvedValue({ items: [model] });
+    discoverProviderDraft.mockResolvedValue([{ remote_id: model.remote_id, support_efforts: ['high'], default_effort: 'high' }]);
+    const container = await renderEditor(COLON_PROVIDER, [model], false, vi.fn());
+    await openSelectedModel(container, 'Fast');
+    const effort = () => container.querySelector('[data-model-default-effort]')!;
+    await pickValue(effort(), '', 'low');
+    const fetch = container.querySelector<HTMLButtonElement>('[data-connection-test]')!;
+    await act(async () => { fetch.click(); });
+    expect(discoverProviderDraft).toHaveBeenCalledTimes(1);
+    expect(selectText(effort())).toBe('Low');
+    const support = container.querySelector('[role="group"][aria-label="Model 1 efforts"]')!;
+    const low = [...support.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Low')!;
+    await act(async () => { low.click(); });
+    const trigger = effort().querySelector('button')!;
+    expect(trigger.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(trigger.getAttribute('aria-describedby')!)?.getAttribute('role')).toBe('alert');
+    await act(async () => { buttonByText(container, 'Save').click(); });
+    expect(updateModel).not.toHaveBeenCalled();
+    await pickValue(effort(), '', '');
+    expect(effort().querySelector('[aria-invalid]')).toBeNull();
+    await act(async () => { buttonByText(container, 'Save').click(); });
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith('fast', { default_effort: null, support_efforts: ['high'], base_revision: 'fast-rev-1' });
+  });
+
   it('confirms saved model removal and only deletes under its read revision', async () => {
     const { container } = await renderSurface(<ConnectionsTab />);
     const editor = await manageConnection(container, COLON_PROVIDER.id);
@@ -1087,8 +1139,10 @@ describe('ProviderEditor save channel', () => {
     });
   });
 
-  it('probes only on request and creates a discovered model only after selecting and saving', async () => {
-    discoverProviderDraft.mockResolvedValue([{ remote_id: 'remote-suggested', max_context_size: 123456 }]);
+  it('probes only on request and saves the provider default ahead of the global fallback', async () => {
+    discoverProviderDraft.mockResolvedValue([{ remote_id: 'remote-suggested', max_context_size: 123456,
+      support_efforts: ['low', 'high'], default_effort: 'low' }]);
+    getConfig.mockResolvedValue({ thinking: { enabled: true, effort: 'high' } });
     const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
     expect(discoverProviderDraft).not.toHaveBeenCalled();
     const fetch = (container.querySelector<HTMLButtonElement>('button[data-connection-test]')!);
@@ -1097,7 +1151,31 @@ describe('ProviderEditor save channel', () => {
     await act(async () => { choice.querySelector('input')!.click(); });
     expect(createModel).not.toHaveBeenCalled();
     await act(async () => { buttonByText(container, 'Save').click(); });
-    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'remote-suggested', max_context_size: 123456 }));
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'remote-suggested', max_context_size: 123456,
+      support_efforts: ['low', 'high'], default_effort: 'low' }));
+  });
+
+  it('keeps a cleared suggestion default through refresh and a new model ID', async () => {
+    discoverProviderDraft.mockResolvedValue([
+      { remote_id: 'example-first', support_efforts: ['low', 'high'], default_effort: 'low' },
+      { remote_id: 'example-second', support_efforts: ['low', 'high'], default_effort: 'high' },
+    ]);
+    const container = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    const fetch = container.querySelector<HTMLButtonElement>('button[data-connection-test]')!;
+    await act(async () => { fetch.click(); });
+    const choice = [...container.querySelectorAll('label')].find((item) => item.textContent === 'example-first')!;
+    await act(async () => { choice.querySelector('input')!.click(); });
+    await openSelectedModel(container, 'example-first');
+    const field = () => container.querySelector('[data-model-default-effort]')!;
+    expect(selectText(field())).toBe('Low');
+    await pickValue(field(), '', '');
+    await act(async () => { fetch.click(); });
+    const id = container.querySelector<HTMLInputElement>('[data-provider-focus="modelId"]')!;
+    await act(async () => { setInputValue(id, 'example-second'); });
+    await act(async () => { buttonByText(container, 'Use this ID').click(); });
+    expect(selectText(field())).toBe('Unspecified');
+    await act(async () => { buttonByText(container, 'Save').click(); });
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: 'example-second', default_effort: undefined }));
   });
 });
 

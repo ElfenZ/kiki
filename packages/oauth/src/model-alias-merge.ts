@@ -54,9 +54,17 @@ export function mergeRefreshedModelAlias(
       ? (current['overrides'] as ManagedKimiModelAliasOverrides)
       : undefined,
   );
-  return {
+  const merged = {
     ...userExtras(current, remoteOwnedFields),
     ...remote,
     ...(overrides !== undefined ? { overrides } : {}),
   };
+  // An authored pair (including a cleared default) is not upstream metadata.
+  if (current['thinkingEffortsConfigured'] === true) {
+    if (Array.isArray(current['supportEfforts'])) merged.supportEfforts = current['supportEfforts'];
+    else delete merged.supportEfforts;
+    if (typeof current['defaultEffort'] === 'string') merged.defaultEffort = current['defaultEffort'];
+    else delete merged.defaultEffort;
+  }
+  return merged;
 }

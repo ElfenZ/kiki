@@ -100,6 +100,7 @@ export interface ModelRecord extends ModelParameterDefaults {
   defaultEffort?: string;
   offEffort?: string;
 
+  thinkingEffortsConfigured?: boolean;
   overrides?: ModelOverride;
   parameters?: GenerationParameters;
   usage?: ModelUsagePolicy;

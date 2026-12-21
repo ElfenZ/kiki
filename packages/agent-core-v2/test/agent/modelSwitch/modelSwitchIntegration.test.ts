@@ -83,20 +83,43 @@ afterEach(async () => {
 });
 
 describe('model switch integration with current prompt projections', () => {
-  it('derives an automatic effort from the target model without recording a user selection', async () => {
+  it('previews and applies a supported global default without persisting it as an explicit choice', async () => {
     const { ctx, profile } = await createHost();
-    ctx.kimiConfig = { ...ctx.kimiConfig, thinking: { effort: 'unsupported' }, models: { ...ctx.kimiConfig.models,
-      [NEW]: { ...ctx.kimiConfig.models![NEW]!, capabilities: ['thinking'], supportEfforts: ['low', 'medium', 'high', 'xhigh', 'max'], defaultEffort: undefined },
+    ctx.kimiConfig = { ...ctx.kimiConfig, thinking: { enabled: true, effort: 'high' }, models: { ...ctx.kimiConfig.models,
+      [NEW]: { ...ctx.kimiConfig.models![NEW]!, capabilities: ['thinking'], supportEfforts: ['low', 'medium', 'high'], defaultEffort: undefined },
     } };
-    const prepared = await profile.prepareModelSwitchBinding(NEW);
-    expect(prepared.thinking).toBe('high');
-    expect(prepared.config.thinkingEffortExplicit).not.toBe(true);
-    const preparedReset = await profile.prepareModelSwitchBinding(NEW, null);
-    expect(preparedReset.thinking).toBe('high');
-    expect(preparedReset.config.thinkingEffortExplicit).toBe(false);
-    const receipt = await ctx.get(IAgentModelSwitchService).execute({ operationId: 'automatic-target-effort', model: NEW, mode: 'direct' });
+    const prompts = ctx.get(IAgentPromptService);
+    const before = profile.data();
+    await ctx.get(IWireService).flush();
+    const wire = (await journal(ctx)).filter((record) => record.type !== 'metadata');
+    const expectedThinking = await prompts.preflightModelSwitch({ model: NEW, thinking: null });
+    expect(expectedThinking).toEqual({ model: NEW, thinking: 'high', source: 'global_default' });
+    expect(await prompts.preflightModelSwitch({ model: NEW, thinking: 'medium' }))
+      .toEqual({ model: NEW, thinking: 'medium', source: 'explicit' });
+    expect(profile.data()).toEqual(before);
+    expect((await journal(ctx)).filter((record) => record.type !== 'metadata')).toEqual(wire);
+    expect(ctx.llmCalls).toHaveLength(0);
+    expect((await profile.prepareResumeBinding({ modelAlias: NEW, allowModelChange: true })).thinking).toBe('high');
+    expect((await profile.prepareModelSwitchBinding(NEW, null)).config.thinkingEffortExplicit).toBe(false);
+    const receipt = await prompts.switchModel({ operationId: 'automatic-target-effort', model: NEW, thinking: null, mode: 'direct', expectedThinking });
     expect(receipt).toMatchObject({ state: 'completed', binding: { model: NEW, thinking: 'high' } });
+    expect(ctx.llmCalls).toHaveLength(0);
     expect(profile.getEffectiveThinkingLevel()).toBe('high');
+  });
+
+  it('does not queue, compact or replace the original binding after a preflight changes', async () => {
+    const { ctx, profile } = await createHost();
+    const prompts = ctx.get(IAgentPromptService);
+    const expectedThinking = await prompts.preflightModelSwitch({ model: NEW, thinking: null });
+    expect(expectedThinking).toEqual({ model: NEW, thinking: 'off', source: 'model_default' });
+    ctx.kimiConfig = { ...ctx.kimiConfig, models: { ...ctx.kimiConfig.models,
+      [NEW]: { ...ctx.kimiConfig.models![NEW]!, defaultEffort: 'low', capabilities: ['thinking'], supportEfforts: ['low', 'high'] },
+    } };
+    const input = { operationId: 'stale-effort', model: NEW, mode: 'compact' as const, thinking: null, expectedThinking };
+    await expect(prompts.switchModel(input)).rejects.toMatchObject({ details: { thinkingReason: 'preflight_changed' } });
+    expect(prompts.listModelSwitches()).toEqual([]);
+    expect(profile.getModel()).toBe(OLD);
+    expect(ctx.llmCalls).toHaveLength(0);
   });
 
   it.each([
@@ -556,6 +579,32 @@ describe('failed switch mode recovery', () => {
       expect(await service.recoverModelSwitch('unaccepted-mode', 'keep_original')).toMatchObject({ state: 'cancelled', mode: 'compact' });
       expect((await journal(ctx)).filter((record) => record.type === 'agent.model_switch')).toHaveLength(0);
       expect(ctx.llmCalls).toHaveLength(0);
+    } finally {
+      await lease?.dispose();
+    }
+  });
+
+  it('retains a queued preflight across cold recovery and refuses to compact with a changed default', async () => {
+    const { ctx } = await createHost();
+    const service = ctx.get(IAgentPromptService);
+    const lease = ctx.get(IAgentLoopService).tryAcquireQuiescence();
+    expect(lease).toBeDefined();
+    try {
+      const expectedThinking = await service.preflightModelSwitch({ model: NEW, thinking: null });
+      const input = { operationId: 'cold-guarded-switch', model: NEW, mode: 'compact' as const, thinking: null, expectedThinking };
+      expect(await service.switchModel(input)).toMatchObject({ state: 'pending' });
+      const restored = await createHost();
+      restored.ctx.kimiConfig = { ...restored.ctx.kimiConfig, models: { ...restored.ctx.kimiConfig.models,
+        [NEW]: { ...restored.ctx.kimiConfig.models![NEW]!, capabilities: ['thinking'], supportEfforts: ['low', 'high'], defaultEffort: 'low' },
+      } };
+      await restored.ctx.restore(await journal(ctx));
+      const recovered = restored.ctx.get(IAgentPromptService);
+      expect(recovered.listModelSwitches()).toMatchObject([{ input: { expectedThinking } }]);
+      expect(await recovered.recoverModelSwitch(input.operationId, 'retry')).toMatchObject({
+        state: 'failed', error: { code: ErrorCodes.REQUEST_INVALID, message: expect.stringContaining('confirm again') },
+      });
+      expect(restored.profile.getModel()).toBe(OLD);
+      expect(restored.ctx.llmCalls).toHaveLength(0);
     } finally {
       await lease?.dispose();
     }

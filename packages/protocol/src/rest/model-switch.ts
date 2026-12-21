@@ -2,12 +2,27 @@ import { z } from 'zod';
 
 import { modelSwitchModeSchema } from './config';
 
+export const modelSwitchThinkingPreviewSchema = /* @__PURE__ */ z.object({
+  model: z.string(),
+  thinking: z.string(),
+  source: z.enum(['explicit', 'profile', 'route', 'persona', 'alias_target', 'retained', 'model_usage',
+    'model_override', 'model_default', 'non_thinking', 'global_default', 'forced']),
+});
+export type ModelSwitchThinkingPreview = z.infer<typeof modelSwitchThinkingPreviewSchema>;
+
+export const modelSwitchPreflightInputSchema = /* @__PURE__ */ z.object({
+  model: z.string().min(1),
+  thinking: z.string().nullable().optional(),
+});
+export type ModelSwitchPreflightInput = z.infer<typeof modelSwitchPreflightInputSchema>;
+
 export const modelSwitchInputSchema = /* @__PURE__ */ z.object({
   operationId: z.string().min(1),
   model: z.string().min(1),
   mode: modelSwitchModeSchema,
   thinking: z.string().nullable().optional(),
   selectedFromModel: z.string().optional(),
+  expectedThinking: modelSwitchThinkingPreviewSchema.optional(),
 });
 
 export const modelSwitchReceiptSchema = /* @__PURE__ */ z.object({

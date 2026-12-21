@@ -339,6 +339,12 @@ function assertTokenBudget(field: string, value: number): void {
   }
 }
 
+function assertModelDefaultEffort(effort: string | undefined, supported: readonly string[] | undefined): void {
+  if (effort !== undefined && supported !== undefined && !supported.includes(effort)) {
+    throw new Error2(CONFIG_INVALID_ERROR_CODE, 'Model default effort must be one of its supported efforts. Choose a supported effort or clear the model default.');
+  }
+}
+
 function setCleared(target: object, key: string): void {
   (target as Record<string, unknown>)[key] = undefined;
 }
@@ -413,6 +419,7 @@ function applyModelPatch(record: ModelRecord, patch: PatchModelRequest): ModelRe
   setOrClear('capabilities', patch.capabilities);
   setOrClear('supportEfforts', patch.support_efforts);
   setOrClear('defaultEffort', patch.default_effort);
+  if (patch.default_effort !== undefined || patch.support_efforts !== undefined) next['thinkingEffortsConfigured'] = true;
   setOrClear('adaptiveThinking', patch.adaptive_thinking);
   setOrClear('serviceTier', patch.service_tier);
   setOrClear('aliases', patch.aliases);
@@ -782,6 +789,8 @@ export class ModelCatalogMutationService
         record.supportEfforts = [...request.support_efforts];
       }
       if (request.default_effort !== undefined) record.defaultEffort = request.default_effort;
+      assertModelDefaultEffort(record.defaultEffort, record.supportEfforts);
+      if (request.default_effort !== undefined || request.support_efforts !== undefined) record.thinkingEffortsConfigured = true;
       if (request.adaptive_thinking !== undefined) {
         record.adaptiveThinking = request.adaptive_thinking;
       }
@@ -821,6 +830,11 @@ export class ModelCatalogMutationService
         });
       }
       if (deepEqual(next, local)) return this.readModel(id);
+      const effort = request.default_effort === undefined ? record.defaultEffort : request.default_effort ?? undefined;
+      const supported = request.support_efforts === undefined ? record.supportEfforts : request.support_efforts ?? undefined;
+      if (effort !== record.defaultEffort || !deepEqual(supported, record.supportEfforts)) {
+        assertModelDefaultEffort(effort, supported);
+      }
       if (typeof request.recipe === 'string' && request.recipe !== 'off') {
         if (this.recipes === undefined) throw new Error2(ErrorCodes.VALIDATION_FAILED, 'Recipe service is unavailable');
         await this.recipes.resolve(resolveModelRecipeReference(request.recipe, id, this.config, this.bootstrap, true));
@@ -930,6 +944,8 @@ export class ModelCatalogMutationService
           record.supportEfforts = [...entry.support_efforts];
         }
         if (entry.default_effort !== undefined) record.defaultEffort = entry.default_effort;
+        assertModelDefaultEffort(record.defaultEffort, record.supportEfforts);
+        if (entry.default_effort !== undefined || entry.support_efforts !== undefined) record.thinkingEffortsConfigured = true;
         if (entry.adaptive_thinking !== undefined) {
           record.adaptiveThinking = entry.adaptive_thinking;
         }

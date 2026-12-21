@@ -586,6 +586,78 @@ describe('server-v2 /api prompts', () => {
     }
   });
 
+  it('checks model-switch effort read-only over HTTP and rejects a stale confirmation before a provider request', async () => {
+    const requests: Record<string, unknown>[] = [];
+    const provider = createHttpServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => { body += String(chunk); });
+      request.on('end', () => {
+        requests.push(JSON.parse(body));
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(`data: ${JSON.stringify({ id: 'preflight-response', choices: [{ index: 0, delta: { content: 'Done.' }, finish_reason: 'stop' }] })}
+
+data: [DONE]
+
+`);
+      });
+    });
+    await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+    const address = provider.address();
+    if (address === null || typeof address === 'string') throw new Error('provider did not bind');
+    const server = fixture.server!;
+    const client = new KikiClient({ baseUrl: fixture.base, token: bearerToken(server) });
+    try {
+      const config = server.core.accessor.get(IConfigService);
+      const configText = PROMPT_TOML.replace('http://127.0.0.1:9999', `http://127.0.0.1:${address.port}/v1`)
+        .replaceAll('max_context_size = 1000', 'max_context_size = 100000')
+        .replace(/(\[models\.stub-alt\][\s\S]*?)default_effort = "high"/, '$1');
+      await writeConfigToml(fixture.home!, `${configText}
+[thinking]
+enabled = true
+effort = "high"
+`);
+      await config.reload();
+      const id = await createSession(fixture.home as string);
+      const agent = client.klient.session(id).agent('main');
+      await createMainAgent(id);
+      const live = getLiveSessionById(server.core.accessor, id)!;
+      const main = live.accessor.get(IAgentLifecycleService).get('main')!;
+      const profile = main.accessor.get(IAgentProfileService);
+      await profile.bind({ profile: 'agent', model: 'stub', thinking: 'low' });
+      const input = { model: 'stub-alt', thinking: null };
+      const expectedThinking = await client.preflightAgentModelSwitch(id, 'main', input);
+      expect(expectedThinking).toEqual({ model: 'stub-alt', thinking: 'high', source: 'global_default' });
+      expect(requests).toEqual([]);
+      expect(profile.getModel()).toBe('stub');
+      await writeConfigToml(fixture.home!, `${configText}
+[thinking]
+enabled = true
+effort = "low"
+`);
+      await config.reload();
+      await expect(agent.switchModel({ ...input, operationId: 'stale-choice', mode: 'compact', expectedThinking }))
+        .rejects.toMatchObject({ details: { thinkingReason: 'preflight_changed' } });
+      expect(await agent.listModelSwitches()).toEqual([]);
+      expect(requests).toEqual([]);
+      const current = await agent.preflightModelSwitch(input);
+      expect(current).toEqual({ model: 'stub-alt', thinking: 'low', source: 'global_default' });
+      expect(await agent.switchModel({ ...input, operationId: 'new-choice', mode: 'direct', expectedThinking: current }))
+        .toMatchObject({ state: 'completed', binding: { model: 'stub-alt', thinking: 'low' } });
+      await client.submitPrompt(id, { prompt_id: 'after-model-preflight', content: [{ type: 'text', text: 'Say done.' }] });
+      await main.accessor.get(IAgentLoopService).settled();
+      expect(requests).toEqual([expect.objectContaining({ model: 'stub-alt', reasoning_effort: 'low' })]);
+      await closeSessionById(server.core.accessor, id);
+      expect(getLiveSessionById(server.core.accessor, id)).toBeUndefined();
+      expect(await agent.preflightModelSwitch({ model: 'stub', thinking: null }))
+        .toEqual({ model: 'stub', thinking: 'high', source: 'model_default' });
+      expect(getLiveSessionById(server.core.accessor, id)).toBeUndefined();
+      expect(requests).toHaveLength(1);
+    } finally {
+      await client.klient.close();
+      await new Promise<void>((resolve, reject) => provider.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('validates recover mode only for retry actions', () => {
     expect(modelSwitchActionSchema.parse({ action: 'retry', mode: 'fresh' })).toEqual({ action: 'retry', mode: 'fresh' });
     expect(modelSwitchActionSchema.parse({ action: 'keep_original' })).toEqual({ action: 'keep_original' });

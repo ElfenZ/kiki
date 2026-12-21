@@ -270,6 +270,7 @@ PROCEDURE agentProfileService.setThinking
 PROCEDURE agentPromptService.cancelModelSwitch
 PROCEDURE agentPromptService.getModelSwitch
 PROCEDURE agentPromptService.listModelSwitches
+PROCEDURE agentPromptService.preflightModelSwitch
 PROCEDURE agentPromptService.recoverModelSwitch
 PROCEDURE agentPromptService.resumeRecoveredQueue
 PROCEDURE agentPromptService.submit

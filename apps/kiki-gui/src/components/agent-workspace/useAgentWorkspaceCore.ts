@@ -1024,6 +1024,8 @@ export function useAgentWorkspaceCore(
     initialEffort: modelSwitchFlow.dialogEffort?.effort,
     defaultEffort: modelSwitchFlow.dialogEffort?.defaultEffort,
     effortAdjustedFrom: modelSwitchFlow.dialogEffort?.adjustedFrom,
+    preflight: modelSwitchFlow.dialog?.aliasRepoint === undefined ? modelSwitchFlow.checkThinking : undefined,
+    preflightRevision: modelSwitchFlow.preflightRevision,
     onConfirm: (choice) => {
       const dialog = modelSwitchFlow.dialog;
       if (dialog === undefined) return;
@@ -1033,6 +1035,7 @@ export function useAgentWorkspaceCore(
         mode: choice.mode,
         remember: choice.remember,
         effort: choice.effort,
+        expectedThinking: choice.expectedThinking,
         matchedRuleId: dialog.matchedRuleId,
         editingOperationId: dialog.editingOperationId,
         editingRevision: dialog.editingRevision,
@@ -1045,6 +1048,8 @@ export function useAgentWorkspaceCore(
     modelSwitchFlow.dialog,
     modelSwitchFlow.submitting,
     modelSwitchFlow.dialogEffort,
+    modelSwitchFlow.checkThinking,
+    modelSwitchFlow.preflightRevision,
     modelSwitchFlow.submit,
     modelSwitchFlow.setDialog,
     execution.busy,

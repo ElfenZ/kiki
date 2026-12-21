@@ -308,6 +308,7 @@ export class ModelAliasService extends Disposable implements IModelAliasService 
       concreteModel,
       thinkingEffort,
       targetThinkingEffort: scriptEffort ?? targetEffort,
+      routedThinkingEffort: scriptEffort,
       requestedEffort: explicitEffort ?? options?.requestedEffort ?? null,
       effortSource,
       ...(reason !== undefined ? { reason } : {}),

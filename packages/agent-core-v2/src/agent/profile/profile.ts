@@ -348,15 +348,11 @@ export interface IAgentProfileService {
     thinking?: string | null,
     options?: {
       readonly resolvedAlias?: import('#/app/modelAliases/modelAlias').ResolvedModelAlias;
+      readonly expected?: import('@kiki/protocol').ModelSwitchThinkingPreview;
     },
   ): Promise<PreparedModelSwitchBinding>;
-  /**
-   * Validates that the model/thinking target of a model switch can be resolved against the
-   * current configuration without preparing a binding: unknown or misconfigured models,
-   * subagent-denied models, and unsupported thinking efforts reject with their natural
-   * configuration error. External-executor agents have an opaque model space and validate nothing.
-   */
-  validateModelSwitchTarget(model: string, thinking?: string | null): Promise<void>;
+  /** Reads the native switch selection without changing the binding or preparing its prompt. */
+  validateModelSwitchTarget(model: string, thinking?: string | null, expected?: import('@kiki/protocol').ModelSwitchThinkingPreview): Promise<import('@kiki/protocol').ModelSwitchThinkingPreview | undefined>;
   setEffort(level: string): ProfileSetEffortResult;
   setThinking(level: string): void;
   /** Drops a user effort pin and stores the profile or model default. An execution binding clears through that binding instead. */

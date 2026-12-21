@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useLocation } from 'react-router-dom';
@@ -20,7 +20,6 @@ import type {
 import { errorText, issueText, type I18nKey } from '@kiki/session-core/i18n';
 import {
   DEFAULT_MODEL_CAPABILITIES,
-  DEFAULT_MODEL_SUPPORT_EFFORTS,
   KNOWN_CAPABILITIES,
   KNOWN_EFFORTS,
   modelPatchBody,
@@ -31,6 +30,7 @@ import {
   sessionTitleModelPatch,
   sortThinkingEffortsForDisplay,
   validateImagePolicyDraft,
+  validateModelDefaultEffort,
   validateRequestIdentityLayerDraft,
   writeSettings,
   type ProviderModelDraft,
@@ -41,6 +41,7 @@ import { asRecord } from '../../lib/record';
 import { useI18n } from '../../i18n';
 import { useConnection } from '../../state/connection';
 import { ChipSelect } from '../ChipSelect';
+import { discoveredDefaultEffort } from '../providerModelSpecs';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { FeedbackLine, Hint, InlineError, SaveStatus, SavedTick, Toggle, type Feedback } from '../controls';
 import { useDirtyReporter } from '../dirtyGuard';
@@ -49,6 +50,8 @@ import {
   CapabilityMarks,
   ContextStepper,
   ImagePolicyEditor,
+  ModelDefaultEffortField,
+  readGlobalThinking,
   SavedGenerationParametersEditor,
 } from '../ProviderFields';
 import { GlobalCompactionCard, ModelContextFields, CompactPointTrack, useModelCompactionTrack } from './ContextWindowSettings';
@@ -60,10 +63,10 @@ import { ModelPicker } from '../ModelPicker';
 import { useRequestGovernance } from '../../lib/useRequestGovernance';
 import { LocalHeavyTasksSettings } from './LocalHeavyTasksSettings';
 import { ConcurrencyRulesEditor } from '../usage/ConcurrencyRulesEditor';
-import { DANGER_GHOST_BUTTON, INPUT, PRIMARY_BUTTON, SECONDARY_BUTTON, SMALL_INPUT } from '../ui';
+import { DANGER_GHOST_BUTTON, INPUT, PRIMARY_BUTTON, SECONDARY_BUTTON } from '../ui';
 import { SectionCard } from './SectionCard';
 import { DecisionJudgeRows } from './DecisionSources';
-import { FORM_LABEL, SettingsDraftFooter, SettingsSegmented, SettingsSelect } from './SettingsPrimitives';
+import { FieldIssue, FORM_LABEL, SettingsDraftFooter, SettingsSegmented, SettingsSelect } from './SettingsPrimitives';
 import { ModelBillingField } from './ModelBillingField';
 import { effortLabel } from './profileEditor/profileDraft';
 import { SettingField } from './fields';
@@ -135,7 +138,6 @@ import { selectGlobalDefaultModel } from './defaultModelSelection';
 import { OriginBadge } from './spaces/OriginBadge';
 import { DetailBack, DetailRailGroup, DetailRailItem, DetailSplit, useDetailParam } from '../overlays';
 import { LIST_ROW_HEIGHT, ListBody, type ListDensity } from './list';
-import { isImeKeyEvent } from '../../lib/shortcuts';
 import { getPickerScaleConfig } from '../../lib/subagentScaleConfig';
 
 const EMPTY_CATALOG_MODELS: readonly ModelCatalogItem[] = [];
@@ -849,57 +851,43 @@ export function ThinkingCard() {
   const { t, locale } = useI18n();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const [thinkingEnabled, setThinkingEnabled] = useState(true);
-  const [effort, setEffort] = useState('');
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [tick, ping] = useSavedTick();
-
+  const statusId = useId();
   const modelsQuery = useQuery({ queryKey: ['models'], queryFn: () => client.listModels(), staleTime: 60_000 });
   const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), staleTime: 60_000 });
   const defaultModel = configQuery.data?.default_model;
-  const defaultItem = useMemo(
-    () => (modelsQuery.data?.items ?? EMPTY_CATALOG_MODELS).find((item) => item.id === defaultModel),
-    [modelsQuery.data, defaultModel],
-  );
-  const effortChoices = useMemo(
-    () => (defaultItem?.support_efforts === undefined
-      ? []
-      : sortThinkingEffortsForDisplay(defaultItem.support_efforts).map((level) => ({ value: level, label: effortLabel(level, t) }))),
-    [defaultItem?.support_efforts, t],
-  );
+  const defaultItem = modelsQuery.data?.items.find((item) => item.id === defaultModel);
+  const alias = defaultItem === undefined ? modelsQuery.data?.aliases?.find((item) => item.name === defaultModel) : undefined;
+  const choicesFor = (model: Pick<ModelCatalogItem, 'support_efforts' | 'capabilities'>) =>
+    model.support_efforts?.filter((effort) => effort !== 'off' || !model.capabilities?.includes('always_thinking'));
+  const aliasTargets = alias?.strategy === 'off' ? alias.targets.slice(0, 1) : alias?.targets;
+  const aliasSupports = aliasTargets?.map((target) => target.resolved ? choicesFor(target) : undefined);
+  const supported = defaultItem !== undefined ? choicesFor(defaultItem)
+    : aliasSupports?.every((levels) => levels !== undefined) === true
+      ? aliasSupports[0]?.filter((effort) => aliasSupports.every((levels) => levels?.includes(effort)))
+      : undefined;
+  const choices = sortThinkingEffortsForDisplay(supported ?? []).map((level) => ({ value: level, label: effortLabel(level, t) }));
   const thinking = asRecord(configQuery.data?.thinking);
+  const { enabled, effort } = readGlobalThinking(thinking);
+  const incompatible = effort !== undefined && supported !== undefined && !supported.includes(effort);
+  const modelPreview = defaultItem?.default_effort ?? alias?.effective_effort;
+  const preview = effort === undefined && modelPreview !== undefined ? effortLabel(modelPreview, t) : undefined;
+  const status = incompatible ? t(choices.length > 0 ? 'st.thinking.incompatible' : 'st.thinking.incompatibleNoChoices', { effort: effortLabel(effort, t) })
+    : effort === undefined
+      ? (preview === undefined ? t('st.thinking.notConfigured') : t('st.thinking.preview', { effort: preview }))
+      : (supported === undefined ? t('st.thinking.unknown', { effort: effortLabel(effort, t) }) : undefined);
 
-  const syncThinking = useCallback(() => {
-    const configured = thinking?.['effort'];
-    setThinkingEnabled(thinking?.['enabled'] !== false);
-    setEffort(typeof configured === 'string' ? configured : (defaultItem?.default_effort ?? ''));
-  }, [defaultItem?.default_effort, thinking]);
-
-  useEffect(() => { syncThinking(); }, [syncThinking]);
-
-  const saveThinking = async (enabled: boolean, nextEffort: string) => {
-    setThinkingEnabled(enabled);
-    setEffort(nextEffort);
-    if (enabled && nextEffort.trim() === '') {
-      setFeedback({ tone: 'error', text: t('st.thinking.emptyError') });
-      syncThinking();
-      return;
-    }
+  const saveThinking = async (patch: { enabled?: boolean; effort?: string | null }) => {
     setBusy(true);
     setFeedback(null);
     try {
-      const echoed = await client.patchConfig({ thinking: { enabled, effort: nextEffort.trim() || undefined } });
+      const echoed = await client.patchConfig({ thinking: patch });
       queryClient.setQueryData(['config'], echoed);
-      const echoedThinking = asRecord(echoed.thinking);
-      const echoedEnabled = echoedThinking?.['enabled'] !== false;
-      const echoedEffort = typeof echoedThinking?.['effort'] === 'string' ? echoedThinking['effort'] : nextEffort.trim();
-      setThinkingEnabled(echoedEnabled);
-      setEffort(echoedEffort);
-      writeSettings({ defaultEffort: echoedEffort || undefined });
+      if (patch.effort !== undefined) writeSettings({ defaultEffort: readGlobalThinking(echoed.thinking).effort });
       ping();
     } catch (error) {
       setFeedback({ tone: 'error', text: errorText(locale, error) });
-      syncThinking();
     } finally {
       setBusy(false);
     }
@@ -909,33 +897,28 @@ export function ThinkingCard() {
     <SectionCard id="st-card-thinking" title={t('st.thinking.title')}>
       <div className="space-y-3">
         <div className="flex flex-wrap items-center gap-3">
-          <Toggle label={t('st.thinking.enable')} checked={thinkingEnabled} disabled={busy} onChange={(checked) => void saveThinking(checked, effort)} />
-          {effortChoices.length > 0 ? (
+          <Toggle label={t('st.thinking.enable')} checked={enabled === true} disabled={busy || configQuery.data === undefined}
+            onChange={(checked) => void saveThinking({ enabled: checked })} />
+          {choices.length > 0 ? (
             <SettingsSegmented
               ariaLabel={t('st.thinking.title')}
-              value={effort}
-              disabled={!thinkingEnabled || busy}
-              onChange={(value) => void saveThinking(thinkingEnabled, value)}
-              choices={effortChoices}
+              ariaDescribedBy={status === undefined ? undefined : statusId}
+              ariaInvalid={incompatible || undefined}
+              value={effort ?? ''}
+              disabled={!enabled || busy || configQuery.data === undefined}
+              onChange={(value) => void saveThinking({ effort: value })}
+              choices={choices}
             />
-          ) : (
-            <input
-              aria-label={t('st.thinking.title')}
-              className={`${SMALL_INPUT} w-32`}
-              value={effort}
-              disabled={!thinkingEnabled || busy}
-              onChange={(event) => { setEffort(event.target.value); }}
-              onBlur={() => void saveThinking(thinkingEnabled, effort)}
-              onKeyDown={(event) => {
-                if (isImeKeyEvent(event)) return;
-                if (event.key === 'Enter') void saveThinking(thinkingEnabled, effort);
-              }}
-              placeholder={t('st.thinking.placeholder')}
-            />
-          )}
+          ) : null}
+          {effort === undefined ? null : <button className={SECONDARY_BUTTON} type="button" disabled={busy}
+            onClick={() => void saveThinking({ effort: null })}>{t('st.thinking.clear')}</button>}
           <SavedTick show={tick} />
         </div>
+        {incompatible ? <FieldIssue id={statusId} text={status ?? null} /> : status === undefined ? null
+          : <p id={statusId} className="text-[13px] text-ink-soft" data-global-thinking-status>{status}</p>}
+        {choices.length === 0 ? <Hint>{t('st.thinking.noChoices')}</Hint> : null}
         <Hint>{t('st.thinking.hint')}</Hint>
+        {configQuery.isError ? <InlineError error={configQuery.error} /> : null}
         <FeedbackLine feedback={feedback} />
         <ThinkingKeepField stored={typeof thinking?.['keep'] === 'string' ? thinking['keep'] : undefined} />
       </div>
@@ -1017,9 +1000,9 @@ export function CatalogRefreshCard() {
   const [alias, setAlias] = useState('');
   const [context, setContext] = useState(250000);
   const [capabilities, setCapabilities] = useState<string[]>([...DEFAULT_MODEL_CAPABILITIES]);
-  // Efforts are seeded, never imposed: a discovery that reports its own set
-  // wins, and only a model that reports none starts from the low/high pair.
-  const [efforts, setEfforts] = useState<string[]>([...DEFAULT_MODEL_SUPPORT_EFFORTS]);
+  const [efforts, setEfforts] = useState<string[]>([]);
+  const [defaultEffort, setDefaultEffort] = useState<string>();
+  const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), staleTime: 60_000 });
   const [protocol, setProtocol] = useState<ModelProtocolChoice>('inherit');
   const discovered = useQuery({
     queryKey: ['discovered-models'],
@@ -1049,6 +1032,7 @@ export function CatalogRefreshCard() {
     }));
   }, [choices, t]);
   const choice = choiceByValue.get(selected);
+  const effortDraft = choice === undefined ? undefined : { id: alias, remoteId: choice.model.remote_id, capabilities, supportEfforts: efforts, defaultEffort };
   useDirtyReporter('discovered-model-draft', choice !== undefined);
 
   const fetchModels = async () => {
@@ -1072,7 +1056,12 @@ export function CatalogRefreshCard() {
   };
 
   const save = async () => {
-    if (choice === undefined) return;
+    if (choice === undefined || effortDraft === undefined) return;
+    const effortIssue = validateModelDefaultEffort(effortDraft);
+    if (effortIssue !== null) {
+      setFeedback({ tone: 'error', text: issueText(locale, effortIssue) });
+      return;
+    }
     setBusy(true);
     setFeedback(null);
     try {
@@ -1084,8 +1073,8 @@ export function CatalogRefreshCard() {
         max_context_size: context,
         max_output_size: choice.model.max_output_size,
         capabilities,
-        support_efforts: efforts,
-        default_effort: choice.model.default_effort,
+        support_efforts: efforts.length > 0 ? efforts : choice.model.support_efforts === undefined ? undefined : [],
+        default_effort: defaultEffort,
         ...protocolCreateField(protocol),
       });
       setSelected('');
@@ -1107,14 +1096,14 @@ export function CatalogRefreshCard() {
           value={selected}
           options={suggestedOptions}
           onChange={(value) => {
+            if (value === selected) return;
             setSelected(value);
             const item = choiceByValue.get(value);
             setAlias(item === undefined ? '' : `${item.providerId}/${item.model.remote_id}`);
             setContext(item?.model.max_context_size ?? 250000);
             setCapabilities(defaultCapabilitiesFor(item?.model.capabilities));
-            setEfforts(item?.model.support_efforts !== undefined && item.model.support_efforts.length > 0
-              ? sortEfforts(item.model.support_efforts)
-              : [...DEFAULT_MODEL_SUPPORT_EFFORTS]);
+            setEfforts(sortEfforts(item?.model.support_efforts ?? []));
+            setDefaultEffort(discoveredDefaultEffort(item?.model));
             setProtocol('inherit');
           }}
           ariaLabel={t('st.providers.catalogGroupSuggested')}
@@ -1122,7 +1111,7 @@ export function CatalogRefreshCard() {
           emptyText={t('st.catalogRefresh.empty')}
           disabled={busy}
         />
-        {choice !== undefined ? (
+        {choice !== undefined && effortDraft !== undefined ? (
           <div className="space-y-3 pt-3" data-catalog-refresh-form>
             <Hint>{t('st.catalogRefresh.saveHint')}</Hint>
             <label className={FORM_LABEL}>{t('st.catalogRefresh.alias')}
@@ -1156,6 +1145,8 @@ export function CatalogRefreshCard() {
                 disabled={busy}
               />
             </div>
+            <ModelDefaultEffortField model={effortDraft} onChange={setDefaultEffort} disabled={busy}
+              thinking={configQuery.data === undefined ? undefined : readGlobalThinking(configQuery.data.thinking)} />
             <ModelProtocolField model={choice.model.remote_id} value={protocol} onChange={setProtocol} disabled={busy} />
             <div className="flex flex-wrap gap-2">
               <button type="button" className={PRIMARY_BUTTON} disabled={busy} onClick={() => void save()}>{t('common.save')}</button>
@@ -2034,6 +2025,11 @@ function ModelCatalogRowEditor({
       refuse(issueText(locale, { key: 'val.modelIdEmpty' }));
       return;
     }
+    const effortIssue = validateModelDefaultEffort(draft, baseline);
+    if (effortIssue !== null) {
+      refuse(issueText(locale, effortIssue));
+      return;
+    }
     const imageIssue = validateImagePolicyDraft(draft, inheritedImageTypes);
     if (imageIssue !== null) {
       refuse(issueText(locale, imageIssue));
@@ -2484,6 +2480,9 @@ function ModelCatalogRowEditor({
               removeLabel={(value) => t('st.chips.removeAria', { value })}
             />
           </div>
+          <ModelDefaultEffortField model={draft} baseline={baseline} saved={entity} disabled={saving}
+            thinking={configQuery.data === undefined ? undefined : readGlobalThinking(configQuery.data.thinking)}
+            onChange={(defaultEffort) => setDraft({ ...draft, defaultEffort })} />
           <div className="space-y-1.5" data-model-capabilities={entity.id}>
             <p className={FORM_LABEL}>{t('st.chips.capabilities')}</p>
             <ChipSelect

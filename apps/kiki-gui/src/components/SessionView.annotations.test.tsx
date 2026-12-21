@@ -60,6 +60,7 @@ vi.mock('../state/connection', () => {
     listModels: () => Promise.resolve({ items: [] }),
     listEphemeralSessions: () => new Promise(() => {}),
     updateSessionProfile,
+    preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
     switchAgentModel,
     listAgentModelSwitches: () => Promise.resolve(queueStub.switches),
     cancelAgentModelSwitch: (_sessionId: string, _agentId: string, operationId: string) => {

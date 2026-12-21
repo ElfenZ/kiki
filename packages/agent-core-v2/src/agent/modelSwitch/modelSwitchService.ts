@@ -43,6 +43,7 @@ import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sess
 import { directChildAgents } from '#/session/agentCollaboration/directChildren';
 import { ErrorCodes, Error2, isError2 } from '#/errors';
 import { IAgentModelSwitchService, type ModelSwitchInput, type ModelSwitchExecuteOptions, type ModelSwitchMode, type ModelSwitchReceipt } from './modelSwitch';
+import { sameSwitchThinking } from './modelSwitch';
 import { AgentModelSwitch, modelSwitchCompletionsKey, modelSwitchContinuityKey } from './modelSwitchOps';
 import { buildFreshPackage, type FreshPackageInput } from './freshPackage';
 
@@ -135,7 +136,7 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
   }
 
   private assertSameInput(previous: ModelSwitchInput, input: ModelSwitchInput): void {
-    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.intent !== input.intent) {
+    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.intent !== input.intent || !sameSwitchThinking(previous.expectedThinking, input.expectedThinking)) {
       throw new Error2(ErrorCodes.REQUEST_INVALID, 'This model switch operationId already belongs to a different model, mode or effort.');
     }
   }
@@ -147,7 +148,8 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
       const revision = this.states.get(contextRevisionKey);
       const history = this.context.get();
       const oldEpoch = this.states.get(contextWindowEpochKey);
-      const binding = options.binding ?? await this.profile.prepareModelSwitchBinding(active.input.model, active.input.thinking);
+      const binding = options.binding ?? await this.profile.prepareModelSwitchBinding(active.input.model, active.input.thinking,
+        active.input.expectedThinking === undefined ? undefined : { expected: active.input.expectedThinking });
       active.binding = binding;
       active.receipt = { ...active.receipt, toModel: binding.model };
       this.changes.fire(active.receipt);
@@ -199,6 +201,11 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
           if (budget <= 0) throw new Error2(ErrorCodes.CONTEXT_OVERFLOW, 'The target model cannot fit its system prompt, tools and reserved output space.');
         }
       }
+      if (active.input.expectedThinking !== undefined) {
+        await this.profile.validateModelSwitchTarget(active.input.model, active.input.thinking, active.input.expectedThinking);
+        binding.assertCurrent();
+        signal.throwIfAborted();
+      }
       const summary = effectiveMode === 'compact'
         ? typeof this.compaction.prepareSummary === 'function'
           ? await this.compaction.prepareSummary({
@@ -240,6 +247,9 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
         }
         contextTokens = overhead + this.tokens.estimateMessages(messages);
         if (contextTokens + reservedTokens > maxContextTokens) throw new Error2(ErrorCodes.CONTEXT_OVERFLOW, 'The prepared model switch context exceeds the target model capacity.');
+      }
+      if (active.input.expectedThinking !== undefined && effectiveMode !== 'direct') {
+        await this.profile.validateModelSwitchTarget(active.input.model, active.input.thinking, active.input.expectedThinking);
       }
       signal.throwIfAborted();
       binding.assertCurrent();

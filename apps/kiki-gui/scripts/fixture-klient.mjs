@@ -438,6 +438,7 @@ function revisionOfValue(value) {
 }
 
 const MODEL_SWITCH_METHODS = new Set([
+  'preflightModelSwitch',
   'listModelSwitches', 'switchModel', 'getModelSwitch', 'updateModelSwitch',
   'cancelModelSwitch', 'recoverModelSwitch',
 ]);
@@ -845,7 +846,7 @@ export class FixtureKlient {
     const args = Array.isArray(input) ? input : [];
     const modelItems = () => structuredClone(server.models.length > 0 || server.modelsDeclared ? server.models : [
       { id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', display_name: 'Kiki Pro', max_context_size: 262144, support_efforts: ['low', 'high'], default_effort: 'high' },
-      { id: 'fixture/kiki-lite', provider_id: 'fixture', remote_id: 'kiki-lite', display_name: 'Kiki Lite', max_context_size: 131072 },
+      { id: 'fixture/kiki-lite', provider_id: 'fixture', remote_id: 'kiki-lite', display_name: 'Kiki Lite', max_context_size: 131072, support_efforts: ['low', 'medium'] },
     ]);
     const providerItems = () => structuredClone(server.providers);
     const timestamp = (value) => {
@@ -942,6 +943,16 @@ export class FixtureKlient {
         if (session === undefined) throw invalid('session not found', 40401);
         const store = modelSwitchStore(server, session, procedure.agentId);
         return structuredClone(store.get(args[0])?.receipt ?? null);
+      }
+      case 'agentPromptService.preflightModelSwitch': {
+        if (!server.sessions.has(procedure.sessionId)) throw invalid('session not found', 40401);
+        const input = args[0];
+        if (input.model === 'fixture/kiki-lite' && input.thinking == null) {
+          throw Object.assign(invalid('The requested model does not support the global default.'), {
+            details: { thinkingReason: 'global_unsupported', thinkingEffort: 'high', supportedEfforts: ['low', 'medium'] },
+          });
+        }
+        return { model: input.model, thinking: input.thinking ?? 'high', source: input.thinking == null ? 'global_default' : 'explicit' };
       }
       case 'agentPromptService.switchModel': {
         const session = server.sessions.get(procedure.sessionId);

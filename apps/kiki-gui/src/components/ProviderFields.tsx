@@ -47,6 +47,7 @@ import {
   msUnitFor,
   modelCreateBody,
   modelPatchBody,
+  sortThinkingEffortsForDisplay,
   PROVIDER_WIRE_TYPES,
   providerCreateBody,
   providerDraftFromCatalog,
@@ -55,6 +56,7 @@ import {
   validateNewProviderDraft,
   validateProviderDraft,
   validateImagePolicyDraft,
+  validateModelDefaultEffort,
   type DecisionConnectionPreset,
   type ImagePolicyDraft,
   type MsUnit,
@@ -62,6 +64,7 @@ import {
   type ProviderModelDraft,
 } from '@kiki/session-core/settings';
 import { useI18n } from '../i18n';
+import { asRecord } from '../lib/record';
 import { useModelSpecs, type ModelSpec } from '../lib/useModelSpecs';
 import { DisclosureChevron, Icon } from './icons';
 import { useConnection } from '../state/connection';
@@ -91,7 +94,7 @@ import { formatThinkingEffortWord } from '../lib/thinkingEffort';
 import { ModelBillingField } from './settings/ModelBillingField';
 import { ModelSpecComparison } from './ModelSpecComparison';
 import { providerCapabilityLabel, providerModelMessages } from './providerModelMessages';
-import { applyModelSpec, emptyModelSpecField, matchModelSpec, resetAutomaticModelSpec, SPEC_FIELDS, type FieldOrigins, type SpecField } from './providerModelSpecs';
+import { applyModelSpec, discoveredDefaultEffort, emptyModelSpecField, matchModelSpec, resetAutomaticModelSpec, SPEC_FIELDS, type FieldOrigins, type SpecField } from './providerModelSpecs';
 import { FieldIssue, FORM_LABEL, FORM_SELECT_TRIGGER, SettingsSelect } from './settings/SettingsPrimitives';
 import { SecretField, type SecretDraft } from './settings/SecretField';
 import { ProviderConnectionExtras } from './settings/ProviderConnectionExtras';
@@ -127,7 +130,6 @@ interface ProviderModelCatalogChoice {
   /** `0` means the source reports no context size for this model. */
   readonly maxContextSize: number;
   readonly maxOutputSize?: number;
-  readonly defaultEffort?: string;
   readonly capabilities: readonly string[];
   readonly supportEfforts: readonly string[];
   /**
@@ -154,7 +156,6 @@ function configuredCatalogChoice(model: ModelCatalogItem): ProviderModelCatalogC
     remoteId: model.remote_id,
     name: model.display_name,
     maxContextSize: model.max_context_size,
-    defaultEffort: model.default_effort,
     capabilities: model.capabilities ?? [],
     supportEfforts: model.support_efforts ?? [],
     protocol: model.protocol,
@@ -187,7 +188,6 @@ function discoveredCatalogChoice(model: DiscoveredModel): ProviderModelCatalogCh
     name: model.display_name,
     maxContextSize: model.max_context_size ?? 0,
     maxOutputSize: model.max_output_size,
-    defaultEffort: model.default_effort,
     capabilities: model.capabilities ?? [],
     supportEfforts: model.support_efforts ?? [],
     discovery: model,
@@ -218,7 +218,6 @@ export function mergeModelCatalogChoices(
               maxContextSize:
                 existing.maxContextSize > 0 ? existing.maxContextSize : choice.maxContextSize,
               maxOutputSize: existing.maxOutputSize ?? choice.maxOutputSize,
-              defaultEffort: existing.defaultEffort ?? choice.defaultEffort,
               capabilities:
                 existing.capabilities.length > 0 ? existing.capabilities : choice.capabilities,
               supportEfforts:
@@ -609,9 +608,77 @@ type ModelIdIssue = 'duplicate' | 'reservedId';
 
 const MODEL_DETAIL_TAB = 'min-h-8 rounded px-3 text-xs text-ink-soft hover:text-ink aria-selected:bg-selected aria-selected:text-selected-ink aria-selected:font-medium focus-visible:outline-2 focus-visible:outline-selected-ink pointer-coarse:min-h-11';
 
+export function readGlobalThinking(value: unknown) {
+  const thinking = asRecord(value);
+  const effort = typeof thinking?.['effort'] === 'string' ? thinking['effort'].trim() || undefined : undefined;
+  const enabled = typeof thinking?.['enabled'] === 'boolean' ? thinking['enabled'] : undefined;
+  return { enabled, effort };
+}
+
+export function ModelDefaultEffortField({ model, baseline, saved, thinking, onChange, disabled }: {
+  model: Pick<ProviderModelDraft, 'id' | 'remoteId' | 'defaultEffort' | 'supportEfforts' | 'capabilities'>;
+  baseline?: Pick<ProviderModelDraft, 'defaultEffort' | 'supportEfforts'>;
+  saved?: GetModelResponse;
+  /** Absent until the global settings have been read. */
+  thinking?: ReturnType<typeof readGlobalThinking>;
+  onChange: (value: string | undefined) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useI18n();
+  const id = useId();
+  const levels = sortThinkingEffortsForDisplay(model.supportEfforts);
+  const levelLabel = (value: string) => formatThinkingEffortWord(value, t);
+  const unspecified = t('st.thinking.unspecified');
+  const value = model.defaultEffort ?? '';
+  const label = t('st.providers.modelDefaultEffort');
+  const issue = validateModelDefaultEffort(model, baseline);
+  const stale = issue === null && value !== '' && levels.length > 0 && !levels.includes(value);
+  const noThinking = levels.length === 0 && saved?.capabilities !== undefined && saved.adaptive_thinking !== true
+    && !model.capabilities.some((capability) => capability === 'thinking' || capability === 'always_thinking');
+  const fallback = value !== '' ? undefined
+    : noThinking ? t('st.providers.modelGlobalNoThinking')
+    : thinking === undefined ? t('st.providers.modelGlobalUnavailable')
+    : thinking.enabled === false ? t('st.providers.modelGlobalOff')
+    : thinking.enabled !== true || thinking.effort === undefined ? t('st.providers.modelGlobalUnset')
+    : levels.length === 0 ? t('st.providers.modelGlobalUnknown')
+    : levels.includes(thinking.effort) && (thinking.effort !== 'off' || !model.capabilities.includes('always_thinking'))
+      ? t('st.providers.modelGlobalAvailable', { effort: levelLabel(thinking.effort) })
+      : t('st.providers.modelGlobalUnsupported', { effort: levelLabel(thinking.effort) });
+  const identities = (['main', 'independent'] as const).flatMap((position) => {
+    const effort = saved?.usage?.[position]?.thinking_effort;
+    return effort === undefined ? [] : [t('st.providers.modelEffortIdentityEntry', { identity: t(`st.providers.modelEffortIdentity.${position}`), effort: levelLabel(effort) })];
+  });
+  const parameterSource = saved?.parameter_sources?.['thinking_effort'];
+  const parameterValue = saved?.effective_parameters?.thinking_effort;
+  const generationSource = parameterSource === '[models.*.parameters]' ? t('st.providers.modelGenerationParameters')
+    : parameterSource === '[models.*.overrides] legacy generation fields' ? t('st.providers.modelGenerationLegacy')
+    : parameterSource === '[providers.*.defaults]' ? t('st.providers.modelGenerationProvider') : parameterSource;
+  const generationOverride = generationSource !== undefined && parameterValue !== undefined && parameterSource !== '[models.*] legacy generation fields'
+    ? t('st.providers.modelGenerationSource', { effort: levelLabel(parameterValue), source: generationSource }) : undefined;
+  const hint = issue !== null ? t('st.providers.modelDefaultEffortConflict')
+    : stale ? t('st.providers.modelDefaultEffortStale') : generationOverride ?? fallback;
+  const describedBy = [hint === undefined ? undefined : `${id}-hint`, identities.length === 0 ? undefined : `${id}-identities`].filter(Boolean).join(' ') || undefined;
+  return (
+    <div className="min-w-0 space-y-1" data-model-default-effort>
+      <label htmlFor={id} className={FORM_LABEL}>{label}</label>
+      <SettingsSelect id={id} value={value} ariaLabel={label} variant="form" onChange={(next) => onChange(next || undefined)}
+        ariaInvalid={issue !== null || undefined} ariaDescribedBy={describedBy} disabled={disabled}
+        emptyText={value === '' ? unspecified : levelLabel(value)} triggerData={{ 'data-provider-focus': 'modelEffort' }}
+        choices={[{ value: '', label: unspecified }, ...levels.map((level) => ({ value: level, label: levelLabel(level) })),
+          ...(value !== '' && !levels.includes(value) ? [{ value, label: levelLabel(value), disabled: true }] : [])]} />
+      {hint === undefined ? null : issue !== null ? <FieldIssue id={`${id}-hint`} text={hint} />
+        : <p id={`${id}-hint`} className="text-xs text-ink-soft" data-model-effort-hint>{hint}</p>}
+      {identities.length === 0 ? null : <p id={`${id}-identities`} className="text-xs text-ink-soft">{t('st.providers.modelIdentityEffortSource', { efforts: identities.join(' · ') })}</p>}
+    </div>
+  );
+}
+
 function ModelDraftDetail({
   model, index, isDefault, selectedChoice, protocol, specs, origins, modelIdIssue,
   onProtocolChange, onChange, onChangeId, onApply, onClose, onSetDefault, modelToggle, savedSettings, focusDetails,
+  effortBaseline,
+  savedModel,
+  thinking,
 }: {
   model: ProviderModelDraft;
   index: number;
@@ -630,6 +697,9 @@ function ModelDraftDetail({
   modelToggle?: React.ReactNode;
   savedSettings?: React.ReactNode;
   focusDetails?: ProviderFocus;
+  effortBaseline?: ProviderModelDraft;
+  savedModel?: GetModelResponse;
+  thinking?: ReturnType<typeof readGlobalThinking>;
 }) {
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
@@ -653,9 +723,8 @@ function ModelDraftDetail({
   const canChangeId = changedId && idIssue === undefined;
   // A stored override must not be presented as the provider's default format.
   const resolved = selectedChoice?.protocol === undefined ? selectedChoice?.effectiveProtocol : undefined;
-  const needsSavedChoice = model.id !== '' && (SPEC_FIELDS.some((field) =>
-    origins[field] === undefined && !emptyModelSpecField(model, field, origins))
-    || (origins.defaultEffort === undefined && model.defaultEffort !== undefined));
+  const needsSavedChoice = model.id !== '' && SPEC_FIELDS.some((field) =>
+    origins[field] === undefined && !emptyModelSpecField(model, field, origins));
   const showSavedChoice = canChangeId && needsSavedChoice;
   const commitId = () => { if (canChangeId && !needsSavedChoice) onChangeId(nextId); };
 
@@ -733,10 +802,12 @@ function ModelDraftDetail({
               removeLabel={(value) => t('st.chips.removeAria', { value })} />
           </div>
           <div className="space-y-1">
-            <p className={FORM_LABEL}>{copy.efforts}</p>
+            <p className={FORM_LABEL}>{t('st.providers.modelSupportedEfforts')}</p>
             <ChipSelect values={model.supportEfforts} knownOptions={KNOWN_EFFORTS} labelOf={(value) => formatThinkingEffortWord(value, t)} onChange={(supportEfforts) => onChange({ supportEfforts })}
               ariaLabel={t('st.providers.modelEffortsAria', { n })} addPlaceholder={copy.customItem}
               removeLabel={(value) => t('st.chips.removeAria', { value })} />
+            <ModelDefaultEffortField model={model} baseline={effortBaseline} saved={savedModel} thinking={thinking}
+              onChange={(defaultEffort) => onChange({ defaultEffort })} />
           </div>
           </div>
         </Tabs.Panel>
@@ -778,7 +849,7 @@ function withProviderSecret(draft: ProviderDraft, next: SecretDraft, baselineApi
 
 type ProviderFocus = {
   tab: ProviderTab;
-  field: 'modelList' | 'modelHeading' | 'id' | 'baseUrl' | 'protocol' | 'key' | 'identity' | 'images' | 'conversion' | 'modelId' | 'modelContext' | 'modelInput' | 'modelDefault';
+  field: 'modelList' | 'modelHeading' | 'id' | 'baseUrl' | 'protocol' | 'key' | 'identity' | 'images' | 'conversion' | 'modelId' | 'modelContext' | 'modelInput' | 'modelDefault' | 'modelEffort';
   modelIndex?: number;
 };
 
@@ -819,6 +890,7 @@ function validationFocus(issue: ValidationIssue, draft: ProviderDraft, baseline?
     }
     case 'val.modelIdEmpty': return { tab: 'models', field: 'modelId', modelIndex: draft.models.findIndex((row) => !row.remoteId.trim()) };
     case 'val.defaultModelInModels': return { tab: 'models', field: 'modelDefault', modelIndex: 0 };
+    case 'val.modelDefaultEffort': return { tab: 'models', field: 'modelEffort', modelIndex: draft.models.findIndex((row) => (row.id || row.remoteId) === issue.params?.['model']) };
     case 'val.modelContextSize': case 'val.modelInputSize': case 'val.modelDuplicate': case 'val.modelRequestIdentity': {
       const field = issue.key === 'val.modelContextSize' ? 'modelContext' : issue.key === 'val.modelInputSize' ? 'modelInput'
         : issue.key === 'val.modelRequestIdentity' ? 'identity' : 'modelId';
@@ -864,6 +936,7 @@ export function ProviderFields({
   initialModelId,
   renderModelToggle,
   renderSavedModelSettings,
+  savedModelsById,
   onDefaultTouched,
 }: {
   draft: ProviderDraft;
@@ -904,12 +977,15 @@ export function ProviderFields({
   initialModelId?: string;
   renderModelToggle?: (id: string) => React.ReactNode;
   renderSavedModelSettings?: (id: string) => React.ReactNode;
+  savedModelsById?: ReadonlyMap<string, GetModelResponse>;
   onDefaultTouched?: () => void;
 }) {
   const { t, locale } = useI18n();
   const copy = providerModelMessages(locale);
   const { client } = useConnection();
   const queryClient = useQueryClient();
+  const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), enabled: typeof client.getConfig === 'function', staleTime: 60_000 });
+  const thinking = configQuery.data === undefined ? undefined : readGlobalThinking(configQuery.data.thinking);
   const accountRefresh = managed || oauthRefresh;
   const { specs } = useModelSpecs(false);
   const customProfiles = useCustomIdentityChoices();
@@ -1018,10 +1094,8 @@ export function ProviderFields({
     const next = { ...model };
     const sources = { ...origins };
     const discovered = serviceModels.get(model.remoteId);
-    const setService = <K extends SpecField | 'defaultEffort'>(field: K, value: ProviderModelDraft[K] | undefined) => {
-      if (value === undefined || sources[field] === 'manual') return;
-      if (field !== 'defaultEffort' && !emptyModelSpecField(next, field, sources)) return;
-      if (field === 'defaultEffort' && next.defaultEffort !== undefined) return;
+    const setService = <K extends SpecField>(field: K, value: ProviderModelDraft[K] | undefined) => {
+      if (value === undefined || !emptyModelSpecField(next, field, sources)) return;
       next[field] = value;
       sources[field] = 'service';
     };
@@ -1029,9 +1103,14 @@ export function ProviderFields({
     setService('maxContextSize', discovered?.max_context_size);
     setService('maxInputSize', discovered?.max_input_size);
     setService('maxOutputSize', discovered?.max_output_size);
-    setService('defaultEffort', discovered?.default_effort);
     setService('capabilities', discovered?.capabilities?.slice());
     setService('supportEfforts', discovered?.support_efforts?.slice());
+    const defaultEffort = discoveredDefaultEffort(discovered);
+    if (model.id === '' && sources.defaultEffort !== 'manual' && next.defaultEffort === undefined
+      && defaultEffort !== undefined && next.supportEfforts.includes(defaultEffort)) {
+      next.defaultEffort = defaultEffort;
+      sources.defaultEffort = 'service';
+    }
     const match = matchModelSpec(specs, model.remoteId);
     return match === undefined ? [next, sources] : applyModelSpec(next, sources, match);
   };
@@ -1047,6 +1126,7 @@ export function ProviderFields({
   const updateModel = (entry: SelectedProviderModel, patch: Partial<ProviderModelDraft>) => {
     const origins = { ...rowMetadata.current.get(entry.model)?.origins };
     for (const field of SPEC_FIELDS) if (field in patch) origins[field] = 'manual';
+    if ('defaultEffort' in patch) origins.defaultEffort = 'manual';
     replaceModel(entry, { ...entry.model, ...patch }, origins);
   };
   // The create route derives the local ID from this provider and the remote ID.
@@ -1290,6 +1370,8 @@ export function ProviderFields({
           <div key={key} className="space-y-3">
             <ModelDraftDetail modelToggle={model.id ? renderModelToggle?.(model.id) : undefined}
               savedSettings={model.id ? renderSavedModelSettings?.(model.id) : undefined}
+              effortBaseline={model.id ? baseline.models.find((row) => row.id === model.id) : undefined}
+              savedModel={savedModelsById?.get(model.id)} thinking={thinking}
               focusDetails={key === activeKey && focus?.tab === 'models' ? focus : undefined}
               model={model} index={index} modelIdIssue={(id) => modelIdIssue(model, id)} specs={specs} origins={origins}
               isDefault={(model.id || model.remoteId) === draft.defaultModel}
@@ -1885,7 +1967,7 @@ export function ProviderEditor({
             revealKey={savedProvider.has_api_key || savedProvider.api_key_env !== undefined ? revealKey : undefined}
             initialModelId={initialModelId}
             baseline={baseline} navigation={navigation} modelsDirty={protocolDirty || availability.size > 0}
-            connectionExtra={connectionStatus}
+            connectionExtra={connectionStatus} savedModelsById={savedModelsById}
             renderSavedModelSettings={(id) => {
               const model = savedModelsById.get(id);
               if (model === undefined) return null;

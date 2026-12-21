@@ -13,7 +13,7 @@ Kiki keeps three things separate when selecting models: the model keys in your c
 - **Configured model key**: the key of an entry under `[models]` in `config.toml`. Resolution results use it as the canonical runtime identifier.
 - **`model_alias`**: the model selector used by `AgentRun` calls, agent files, and profile routes. `AgentRun` accepts a concrete configured model name or `auto`; only subagent profiles, routes, and caller leases can use `inherit`.
 - **Wire model identifier**: the `model` value actually sent to the provider endpoint. It does not have to equal the configured key — the same provider model can be registered under several purpose-specific keys.
-- **Thinking effort**: the dispatch parameter `effort`, or `thinking_effort` on a profile or route. It resolves independently from `model_alias`, except that explicit model inheritance also follows the caller's effective effort unless an applicable effort pin wins.
+- **Thinking effort**: the dispatch parameter `effort`, or `thinking_effort` on a profile or route. It resolves independently from `model_alias`, except that explicit model inheritance also follows the caller's effective effort unless an applicable effort pin wins. When unset, it resolves through model usage overrides, model overrides or generation parameters, the model default, and a compatible global default thinking effort.
 
 ## Binding rules
 
@@ -31,17 +31,17 @@ A route-declared `model_alias` is a soft default, and `preferred_models`, `disco
 
 ## Settings by identity
 
-A model carries one set of shared settings: its default thinking effort, service tier, automatic compaction point, context budget and generated-token ceiling. An identity can override a few of those, and only those — every field it leaves unset keeps the shared value, so an override is a difference rather than a second copy of the settings.
+A model carries one set of shared settings: its model default thinking effort, service tier, automatic compaction point, context budget and generated-token ceiling. An identity can override a few of those, and only those — every field it leaves unset keeps the shared value, so an override is a difference rather than a second copy of the settings.
 
 - **Shared**: the model's own values. Every use of the model starts from them, and subagents always use them.
-- **Main agent**: applies when the model is used as the main agent, whichever profile happens to hold it. An unset field inherits.
-- **Externally delegated agent**: applies to agents delegated in from an external host. An unset field inherits.
+- **Main agent**: applies when the model is used as the main agent, whichever profile happens to hold it. An unset field inherits. An explicit `thinking_effort` takes precedence over the model default and the global default thinking effort.
+- **Externally delegated agent**: applies to agents delegated in from an external host. An unset field inherits. An explicit `thinking_effort` likewise takes precedence over the model default and the global default.
 
 Identity is who the model is serving, not which profile is selected, so switching profiles does not drop this layer. Overriding a prompt or cognition field is a different mechanism: those replace a whole group of values, while a setting here changes one field at a time. Clearing an override returns the field to the shared value. `usage_effective` and `usage_sources` report the value each identity resolves to and where it was read from; they describe the model's own resolution, and do not include a profile pin or a session override.
 
 The context budget and the generated-token ceiling are caps, not preferences: the effective value is the lower of the shared cap and any identity value, so an identity can tighten them but never raise them past what the model allows.
 
-In **[Settings → Models & agents → Models → Connections](../guides/settings.md#connections)**, expand a connection, open its Models list, and click a model row to open the side-panel editor. It opens on the shared values; switch to Main agent to see and edit only that identity's differences, and the editor shows what each field inherits and what it resolves to.
+In the model editor under **[Settings → Models & agents → Models → Connections](../guides/settings.md#connections)**, open the **Basics** tab: **Context & capabilities** holds the model's **Supported effort levels** and **Model default effort**, while **Per agent** on each row of **Usage** sets thinking effort overrides for the Main agent and the Delegated agent. Shared values are edited directly in Usage; an identity override stores only its differing fields, inherited choices show the shared value, and the resolved value and source are shown too.
 
 ## Model ID resolution
 

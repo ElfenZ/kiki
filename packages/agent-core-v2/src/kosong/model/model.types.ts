@@ -39,5 +39,7 @@ export interface ModelThinkingMetadata {
   readonly supportEfforts?: readonly string[];
   readonly defaultEffort?: string;
   readonly preferredThinkingEffort?: string;
+  readonly preferredThinkingEffortSource?: 'model_usage' | 'model_override';
+  readonly thinkingCapabilityKnown?: boolean;
   readonly overrides?: { readonly defaultEffort?: string };
 }

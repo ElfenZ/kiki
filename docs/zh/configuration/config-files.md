@@ -361,8 +361,8 @@ KIMI_BASE_URL = "https://api.moonshot.ai/v1"
 | `max_input_size` | `integer` | 否 | 模型声明的单次请求输入上限（当低于总窗口时，如 gpt-5 的 400k 窗口 / 272k 输入）。压缩、上下文溢出检查和用量比率优先使用它；补全预算仍使用总窗口。解析时会被钳制到不超过 `max_context_size` |
 | `max_output_size` | `integer` | 否 | 单次请求的输出 token 上限（对应 `max_tokens`）。目前仅 `anthropic` 供应商读取。为 Claude 模型设置后，这个显式值会覆盖内置的服务端最大值 |
 | `capabilities` | `array<string>` | 否 | 显式追加的能力标签：`thinking`、`always_thinking`、`image_in`、`video_in`、`audio_in`、`tool_use`。与供应商自动识别的能力取并集，只能追加不能移除 |
-| `support_efforts` | `array<string>` | 否 | 模型接受的 Thinking 档位。对 `kimi` 而言，在运行时选择列表外的值会报错；模型解析时若配置值或之前的值不受目标模型支持，会回落到目标模型的 `default_effort`，并将该有效值同步给 UI。支持 Thinking 但没有此字段的 Kimi 模型使用布尔 `on` / `off`。其他 provider 在协议提供原生 effort 字段时会原样传递具体值；协议仅提供等级或 token budget 时，只做必要的格式转换。managed 和 open-platform 刷新可能会改写该字段；如需手动固定，请改用 `[models."<alias>".overrides] support_efforts` |
-| `default_effort` | `string` | 否 | 模型的默认 Thinking 档位。managed 和 open-platform 刷新可能会改写该字段；如需手动固定，请改用 `[models."<alias>".overrides] default_effort` |
+| `support_efforts` | `array<string>` | 否 | 模型接受的思考强度档位。设置页的**支持的思考强度**多选会写入这里。需要解析默认档位时，不在支持列表中的模型默认或全局默认会报错并列出可选档位，不猜测中间档或降档。支持 Thinking 但没有此字段的 Kimi 模型使用布尔 `on` / `off`。其他 provider 在协议提供原生 effort 字段时会原样传递具体值；协议仅提供等级或 token budget 时，只做必要的格式转换。通过设置页或 API 保存这一项后，托管和 open-platform 刷新会保留手选值；直接在配置文件中固定时，仍可写 `[models."<alias>".overrides] support_efforts` |
+| `default_effort` | `string` | 否 | 模型默认思考强度。设置页的**模型默认强度**单选对应这里，留空或无值即未指定；缺省时按顺序解析兼容的全局默认思考强度（见 [`thinking`](#thinking)）。它与按身份设置的 `usage.main` / `usage.independent` 覆盖分开，身份覆盖优先。保存时会校验默认值属于支持的档位。通过设置页或 API 保存这一项后，托管和 open-platform 刷新会保留手选值；直接在配置文件中固定时，仍可写 `[models."<alias>".overrides] default_effort` |
 | `service_tier` | `string` | 否 | 使用此模型的每个请求采用的服务档位：`auto`、`default`、`flex` 或 `priority`。优先于 profile、route 和单次请求的档位，对主 Agent 和子 Agent 均生效。只有 `openai_responses` 会编码此字段，其他协议忽略它；省略时保留 profile 或单次请求的档位 |
 | `request_params` | `table` | 否 | 合并进该模型每次请求的额外请求参数（如 `temperature`、`top_p`）；取值可为字符串、数字或布尔值。跨层时按键合并 |
 | `context_budget` | `integer` | 否 | 该模型有效上下文窗口的 token 上限；不会超过模型真实容量。跨层取最小值 |
@@ -487,7 +487,7 @@ await klient.global.kosong.updateModel(baseline.id, {
 
 `main` 与 `independent` 的 patch 各自对应所在分支。该分支被省略或为 `"same"` 时，第一次保存提示词编辑会把当时生效的整组——包括未改的文件引用和节奏——复制进该分支，再替换被编辑的槽。此后该分支是自己的对象：之后对共享组的编辑不再流入它，已有的自定义对象或 `"off"` 也不会再从共享组补齐。`steering_sources` 的 `inherit` 沿用当前选中身份上、用户消息已经在用的 steering 正文和节奏。它用的是这份已保存的 steering，不是用户消息的原文。身份成为自己的对象之后，读的是该对象上的 steering。
 
-`main` 与 `independent` 上的用量差异不是这种整组复制。`thinking_effort`、`service_tier`、`max_completion_tokens`、`auto_compact` 和 `context_budget` 按字段继承模型的共享值。保存时只发送改过的字段，放在 `usage.main` 或 `usage.independent` 下。把某个字段写成 `null` 会恢复该字段的继承；省略该字段不会。共享的 `context_budget` 或 `max_completion_tokens` 已经设置时，身份上更高的值不会抬高它，更低的值会收紧。`thinking_effort`、`service_tier` 和 `auto_compact` 按该身份上的值覆盖。
+`main` 与 `independent` 上的用量差异不是这种整组复制。`thinking_effort`、`service_tier`、`max_completion_tokens`、`auto_compact` 和 `context_budget` 按字段继承模型的共享值。保存时只发送改过的字段，放在 `usage.main` 或 `usage.independent` 下。把某个字段写成 `null` 会恢复该字段的继承；省略该字段不会。共享的 `context_budget` 或 `max_completion_tokens` 已经设置时，身份上更高的值不会抬高它，更低的值会收紧。`thinking_effort`、`service_tier` 和 `auto_compact` 按该身份上的值覆盖；身份显式设置的 `thinking_effort` 优先于模型默认与全局默认思考强度。
 
 `cognition_bodies.branches.<scope>.steering_sources.<source>` 也返回已保存的 custom 草稿，即使当前模式为 off 或 inherit。`cognition_bodies` 返回共享、main、independent 已保存的手调正文与来源，不是 Recipe 或 profile 覆盖后的最终合成提示词。文件槽按声明顺序返回每个引用文件的完整原文，以及运行时裁去首尾空白、以空行拼接的正文。`source_read_only: true` 保护作者文件，不妨碍另存为模型正文；读取失败或该槽文件超过 2 MiB 编辑读取上限时，槽会返回错误及 `writable: false`，不会冒充空正文。
 
@@ -558,7 +558,7 @@ Router: classify this task (build or fix) now, then adopt the matching style —
 子 Agent 按此顺序选模型：具体的 `AgentRun` 参数 `model_alias` → 生效 profile、route、caller lease 上的 pin → 显式配置的 `[subagent].default_model`。
 调用方模型与主 Agent 的 `default_model` 都不是静默回退来源；这些来源都不存在时，派发会以 `model.not_configured` 失败，不会创建子 Agent。在 subagent profile、route 或 caller lease 中写 `model_alias: inherit`，才会绑定调用方当前已解析的模型。`AgentRun` 拒绝 `model_alias: "inherit"`：请写具体的已配置模型名，或省略参数以使用目标默认模型。main agent 没有调用方，其 profile 不可使用 `inherit`。
 
-thinking effort 可以留空。使用 `model_alias: inherit` 时，它会跟随调用方的有效思考强度；工具显式 `effort`，或 profile、route、caller lease、匹配的 `model_profiles` 条目上适用的 effort pin 优先。其他情况下按工具 `effort` → 匹配的 `model_profiles` 档位 → 所选模型与 profile pin 匹配时的 `thinking_effort` → 所绑定模型的 `overrides.default_effort` → 模型的 `default_effort` → 全局 [`[thinking].effort`](#thinking) → 模型能力兜底档位解析。
+thinking effort 可以留空。使用 `model_alias: inherit` 时，它会跟随调用方的有效思考强度；工具显式 `effort`，或 profile、route、caller lease、匹配的 `model_profiles` 条目上适用的 effort pin 优先。其他情况下按工具 `effort` → route 上锁定的 effort（route 未锁定时改用 caller lease 的）→ 匹配的 `model_profiles` 档位 → 所选模型与 profile pin 匹配时的 `thinking_effort` → 模型身份覆盖（`usage.main` / `usage.independent` 的 `thinking_effort`）或模型级覆盖（`overrides.default_effort`、`parameters.thinking_effort` 等生成参数）→ 模型的 `default_effort` → 兼容的全局 [`[thinking].effort`](#thinking) 解析。模型明确声明不使用思考时使用 `off`。仍无法解析时（能力未知、全局停用或未设、全局档位不受支持，或显式值非法）按配置错误失败并列出可选档位，不猜测中间档，也不静默降档；完整顺序见[模型与 effort 解析](./overrides.md#模型与-effort-解析)。
 
 ## `model_switch`
 
@@ -590,12 +590,12 @@ confirm = false
 
 ## `thinking`
 
-`thinking` 设置 Thinking 模式的全局默认行为。
+`thinking` 设置 Thinking 模式的全局默认行为，以及新建原生绑定在缺省时使用的全局默认思考强度。
 
 | 字段 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `enabled` | `boolean` | `true` | 新会话是否默认开启 Thinking；设为 `false` 时，未固定的 effort 会关闭，但显式请求与模型覆盖项仍生效 |
-| `effort` | `string` | — | 模型的 `default_effort` 和 `overrides.default_effort` 之后的全局兜底档位（例如 `low`、`medium`、`high`、`xhigh`、`max`）。非 Kimi provider 在上游协议接受具体 effort 值时不会改写该值；如果上游拒绝，请改成该模型支持的档位。协议仅提供等级或 token budget 时，仍需做格式转换。对于带 `support_efforts` 的 Kimi 模型，若该配置值不在列表中，会回落到模型默认档位；没有该列表的 Kimi 模型会把任意开启值视为布尔 `on` |
+| `enabled` | `boolean` | — | 全局默认思考开关。设为 `true` 时启用；`false` 或未设置时，新建原生 profile 绑定不把 `effort` 当作缺省兜底，并报告全局默认已关闭或未设置，不会复用之前保存的档位。普通会话和旧路径保持原有解析：未设置 `enabled` 时，已配置的 `effort` 仍按原顺序生效；`enabled = false` 会把未固定的 effort 解析为 `off`，显式请求与模型覆盖项仍然优先 |
+| `effort` | `string` | — | 全局默认思考强度（例如 `low`、`medium`、`high`、`xhigh`、`max`）。原生 profile 绑定在显式值、角色与模型覆盖、模型默认都未指定时，仅当 `enabled = true`、档位明确、目标模型声明支持且该档位在 `support_efforts` 中时使用；全局档位不在支持列表、模型未声明能力、全局停用或未设置都会报错并列出可选档位，不猜测或降档。普通会话和旧路径仍按原有解析处理；上游拒绝具体 effort 值时请改成该模型支持的档位。协议仅提供等级或 token budget 时，仍需做格式转换 |
 | `keep` | `string` | `"all"` | 保留思考透传。在 `kimi` 上以 `thinking.keep` 发送；在 `anthropic`（Claude 以及 Kimi 的 Anthropic 兼容模式）上以 `context_management` 的 `clear_thinking_20251015` 编辑发送（开启 keep 会让 Anthropic 请求走 beta Messages API；关值可禁用 keep 并回到标准端点）。`"all"` 会保留历史轮次的思考内容（`reasoning_content` / Anthropic thinking blocks）；传入关值（`false`/`0`/`no`/`off`/`none`/`null`）可禁用。可被 `KIKI_MODEL_THINKING_KEEP` 覆盖；仅在 Thinking 开启时注入 |
 
 ### 已废弃字段
@@ -603,7 +603,7 @@ confirm = false
 | 字段 | 废弃版本 | 描述 |
 | --- | --- | --- |
 | `default_thinking` | 0.21.0 | 顶层布尔值，由 `[thinking] enabled` 取代。将 `default_thinking = true` 迁移为 `enabled = true`，`default_thinking = false` 迁移为 `enabled = false`。 |
-| `thinking.mode` | 0.21.0 | 可选值 `auto` / `on` / `off`，由 `[thinking] enabled` 取代。`mode = "off"` 改为 `enabled = false`；`mode = "on"` 和 `mode = "auto"` 等价于 `enabled = true`（默认值），可删除该行。 |
+| `thinking.mode` | 0.21.0 | 可选值 `auto` / `on` / `off`，由 `[thinking] enabled` 取代。`mode = "off"` 改为 `enabled = false`；`mode = "on"` 和 `mode = "auto"` 等价于 `enabled = true`，改写为 `enabled = true`。 |
 
 ## `loop_control`
 

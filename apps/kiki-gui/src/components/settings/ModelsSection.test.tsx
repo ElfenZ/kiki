@@ -26,7 +26,7 @@ import { DecisionConnectionEditor } from './DecisionConnections';
 import { CatalogRefreshCard, GlobalDefaultsCard, ThinkingCard } from './ModelsSection';
 import { ProviderModelsHarness } from './testProviderModels';
 import { ModelSwitchCard } from './ModelSwitchCard';
-import { optionLabels, pickValue } from './testControls';
+import { optionLabels, pickValue, selectText } from './testControls';
 import { RouterDirtyGuard } from './testDirtyGuard';
 
 const listDiscoveredModels = vi.fn();
@@ -327,8 +327,8 @@ describe('ProviderModelList row editor', () => {
     expect(current.querySelector('[data-default-model-name]')?.textContent).toContain('Kimi K2');
   });
 
-  it('fetches suggestions only on click and saves the selected suggestion as a model', async () => {
-    const items = [{ provider_id: 'gateway', fetched_at: 100, attempted_at: 100, models: [{ remote_id: 'remote-suggested' }] }];
+  it('fetches suggestions only on click and saves a model without importing a suggested default', async () => {
+    const items = [{ provider_id: 'gateway', fetched_at: 100, attempted_at: 100, models: [{ remote_id: 'remote-suggested', default_effort: 'high' }] }];
     refreshAllProviders.mockImplementation(async () => {
       listDiscoveredModels.mockResolvedValue({ items });
       return { changed: [], unchanged: ['gateway'], failed: [], discovered: items };
@@ -348,7 +348,7 @@ describe('ProviderModelList row editor', () => {
     expect(capabilities.querySelector('button[aria-pressed="true"]')?.textContent).toBe('thinking');
     expect([...capabilities.querySelectorAll('button[aria-pressed="true"]')].map((button) => button.textContent)).toEqual(['thinking', 'tool_use']);
     await act(async () => { [...container.querySelectorAll('button')].find((button) => button.textContent === 'Save')!.click(); });
-    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ id: 'gateway/remote-suggested', provider_id: 'gateway', remote_id: 'remote-suggested', max_context_size: 250000, capabilities: ['thinking', 'tool_use'] }));
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ id: 'gateway/remote-suggested', provider_id: 'gateway', remote_id: 'remote-suggested', max_context_size: 250000, capabilities: ['thinking', 'tool_use'], support_efforts: undefined, default_effort: undefined }));
     expect(setDefaultModel).not.toHaveBeenCalled();
     expect(patchConfig).not.toHaveBeenCalled();
   });
@@ -568,8 +568,9 @@ describe('ProviderModelList row editor', () => {
     });
   });
 
-  it('saves a chosen request format for a suggested model', async () => {
-    const items = [{ provider_id: 'gateway', fetched_at: 100, attempted_at: 100, models: [{ remote_id: 'remote-suggested' }] }];
+  it('saves the provider default and chosen request format for a suggested model', async () => {
+    const items = [{ provider_id: 'gateway', fetched_at: 100, attempted_at: 100, models: [{ remote_id: 'remote-suggested', support_efforts: ['low', 'high'], default_effort: 'low' }] }];
+    getConfig.mockResolvedValue({ thinking: { enabled: true, effort: 'high' } });
     refreshAllProviders.mockImplementation(async () => {
       listDiscoveredModels.mockResolvedValue({ items });
       return { changed: [], unchanged: ['gateway'], failed: [], discovered: items };
@@ -582,11 +583,34 @@ describe('ProviderModelList row editor', () => {
     await act(async () => { option.click(); });
 
     await pickValue(container.querySelector('[data-model-protocol-field]')!, 'data-model-protocol', 'anthropic');
+    expect(selectText(container.querySelector('[data-model-default-effort]')!)).toBe('Low');
     await act(async () => { [...container.querySelectorAll('button')].find((button) => button.textContent === 'Save')!.click(); });
 
     expect(createModel).toHaveBeenCalledWith(expect.objectContaining({
-      id: 'gateway/remote-suggested', protocol: 'anthropic',
+      id: 'gateway/remote-suggested', protocol: 'anthropic', support_efforts: ['low', 'high'], default_effort: 'low',
     }));
+  });
+
+  it('keeps a cleared suggested default when refreshing and picking the same row again', async () => {
+    const id = 'remote-suggested';
+    const items = (defaultEffort: string) => [{ provider_id: 'gateway', fetched_at: 100, attempted_at: 100,
+      models: [{ remote_id: id, support_efforts: ['low', 'high'], default_effort: defaultEffort }] }];
+    listDiscoveredModels.mockResolvedValue({ items: items('low') });
+    refreshAllProviders.mockImplementation(async () => {
+      listDiscoveredModels.mockResolvedValue({ items: items('high') });
+      return { changed: [], unchanged: ['gateway'], failed: [], discovered: items('high') };
+    });
+    const container = await renderCard();
+    const choose = () => pickValue(container.querySelector('button[aria-label="Suggestions — not configured yet"]')!, '', JSON.stringify(['gateway', id]));
+    const field = () => container.querySelector('[data-model-default-effort]')!;
+    await choose();
+    expect(selectText(field())).toBe('Low');
+    await pickValue(field(), '', '');
+    await act(async () => { [...container.querySelectorAll('button')].find((button) => button.textContent === 'Get models')!.click(); });
+    await choose();
+    expect(selectText(field())).toBe('Unspecified');
+    await act(async () => { [...container.querySelectorAll('button')].find((button) => button.textContent === 'Save')!.click(); });
+    expect(createModel).toHaveBeenCalledWith(expect.objectContaining({ remote_id: id, support_efforts: ['low', 'high'], default_effort: undefined }));
   });
 
   it('edits the remote id and image policy while leaving model inheritance explicit', async () => {
@@ -994,7 +1018,7 @@ describe('ThinkingCard display order', () => {
   it('sorts the default model efforts without changing the configured selection or saving', async () => {
     const support_efforts = ['high', 'max', 'low', 'medium', 'xhigh', 'Vendor-ULTRA'];
     listModels.mockResolvedValue({ items: [{ ...MODELS[0], support_efforts, default_effort: 'max' }] });
-    getConfig.mockResolvedValue({ default_model: 'kimi-code/kimi-k2', thinking: { effort: 'high' } });
+    getConfig.mockResolvedValue({ default_model: 'kimi-code/kimi-k2', thinking: { enabled: true, effort: 'high' } });
     const container = document.createElement('div');
     document.body.append(container);
     containers.push(container);
@@ -1010,6 +1034,52 @@ describe('ThinkingCard display order', () => {
     expect(choices.filter((node) => node.getAttribute('aria-pressed') === 'true').map((node) => node.textContent)).toEqual(['High']);
     expect(support_efforts).toEqual(['high', 'max', 'low', 'medium', 'xhigh', 'Vendor-ULTRA']);
     expect(patchConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe('ThinkingCard stored values', () => {
+  it('does not save preview effort and preserves an incompatible stored effort after changing the default model', async () => {
+    const model = { ...MODELS[0]!, support_efforts: ['low', 'high'], default_effort: 'high' };
+    const next = { ...model, id: 'example/low-only', support_efforts: ['low'] };
+    listModels.mockResolvedValue({ items: [model, next] });
+    getConfig.mockResolvedValue({ default_model: model.id });
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><I18nProvider><ThinkingCard /></I18nProvider></QueryClientProvider>);
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(container.textContent).toContain('No global effort is configured. The new-session model currently defaults to High.');
+    expect(container.querySelector('[role="group"] [aria-pressed="true"]')).toBeNull();
+    patchConfig.mockResolvedValue({ default_model: model.id, thinking: { enabled: true } });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[role="switch"]')!.click(); });
+    expect(patchConfig).toHaveBeenCalledExactlyOnceWith({ thinking: { enabled: true } });
+    patchConfig.mockClear();
+    await act(async () => { client.setQueryData(['config'], { default_model: next.id, thinking: { enabled: true, effort: 'high' } }); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const group = container.querySelector('[role="group"]')!;
+    expect(group.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(group.getAttribute('aria-describedby')!)?.textContent).toContain('Stored effort: High.');
+    expect(patchConfig).not.toHaveBeenCalled();
+    patchConfig.mockResolvedValue({ default_model: next.id, thinking: { enabled: true, effort: 'low' } });
+    await act(async () => { group.querySelector('button')!.click(); });
+    expect(patchConfig).toHaveBeenCalledExactlyOnceWith({ thinking: { effort: 'low' } });
+    expect(group.hasAttribute('aria-invalid')).toBe(false);
+
+    await act(async () => {
+      client.setQueryData(['models'], { items: [model, next], aliases: [{ name: 'example-alias', strategy: 'off', targets: [
+        { model: model.id, resolved: true, support_efforts: model.support_efforts },
+        { model: next.id, resolved: true, support_efforts: next.support_efforts },
+      ] }] });
+      client.setQueryData(['config'], { default_model: 'example-alias', thinking: { enabled: true, effort: 'high' } });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector('[role="group"] [aria-pressed="true"]')?.textContent).toBe('High');
+    expect(patchConfig).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1689,7 +1759,8 @@ describe('ModelCatalogRowEditor usage policy', () => {
     expect(await optionLabels(shared('thinking_effort'))).toEqual(['Not set', 'Low', 'Medium', 'High', 'Off']);
     // The support set and the default are two settings and read as two.
     expect(document.body.textContent).toContain('Supported effort levels');
-    expect(document.body.textContent).toContain('Default thinking effort');
+    expect(document.body.textContent).toContain('Thinking effort override');
+    expect(document.body.textContent).toContain('Model default effort');
   });
 
   it('writes the same shared parameters patch when the default effort is picked in Basics', async () => {

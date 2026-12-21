@@ -180,6 +180,7 @@ interface AgentModelSwitchPayload {
     thinking?: string;
     selectedFromModel?: string;
     intent?: 'setting';
+    expectedThinking?: import('@kiki/protocol').ModelSwitchThinkingPreview;
   };
   agentId: string;
   fromModel: string;
@@ -1266,6 +1267,7 @@ interface PromptModelSwitchQueuedPayload {
       thinking?: string | null;
       selectedFromModel?: string;
       intent?: 'setting';
+      expectedThinking?: import('@kiki/protocol').ModelSwitchThinkingPreview;
     };
     receipt: {
       operationId: string;

@@ -470,7 +470,8 @@ function toDiscoveredModel(model: OAuthDiscoveredModel): DiscoveredModel {
     max_context_size: model.maxContextSize,
     max_input_size: model.maxInputSize,
     max_output_size: model.maxOutputSize,
-    default_effort: model.defaultEffort,
+    default_effort: model.defaultEffort !== undefined && model.supportEfforts?.includes(model.defaultEffort)
+      ? model.defaultEffort : undefined,
     capabilities: model.capabilities === undefined ? undefined : [...model.capabilities],
     support_efforts: model.supportEfforts === undefined ? undefined : [...model.supportEfforts],
   };

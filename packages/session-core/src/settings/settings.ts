@@ -1712,7 +1712,8 @@ export function providerModelDraftFromCatalog(
     pricingModel: model.pricing_model ?? '',
     capabilities: configured === undefined ? [...DEFAULT_MODEL_CAPABILITIES] : [...configured],
     supportEfforts: [...(model.support_efforts ?? [])],
-    defaultEffort: model.default_effort,
+    // List items project an effective effort; only the revisioned entity owns the stored field.
+    defaultEffort: 'revision' in model ? model.default_effort : undefined,
     behavior: model.behavior,
     ...requestIdentityLayerDraftFromPolicy(model.request_identity),
     ...imagePolicyDraftFromWire(model.images),
@@ -1816,6 +1817,8 @@ export function validateProviderDraft(
     ) {
       return { key: 'val.modelInputSize', params: { model: label } };
     }
+    const effortIssue = validateModelDefaultEffort(model, previous);
+    if (effortIssue !== null) return effortIssue;
     if (requestIdentityDraftChanged(model, previous)) {
       const issue = validateRequestIdentityLayerDraft(model);
       if (issue !== null) return { key: 'val.modelRequestIdentity', params: { model: label } };
@@ -1899,6 +1902,17 @@ function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+/** A stored legacy mismatch can be viewed and left alone; editing either field must resolve it. */
+export function validateModelDefaultEffort(
+  model: Pick<ProviderModelDraft, 'id' | 'remoteId' | 'defaultEffort' | 'supportEfforts'>,
+  baseline?: Pick<ProviderModelDraft, 'defaultEffort' | 'supportEfforts'>,
+): ValidationIssue | null {
+  if (model.defaultEffort === undefined || model.supportEfforts.includes(model.defaultEffort)) return null;
+  if (baseline !== undefined && model.defaultEffort === baseline.defaultEffort
+    && stringArraysEqual(model.supportEfforts, baseline.supportEfforts)) return null;
+  return { key: 'val.modelDefaultEffort', params: { model: model.id || model.remoteId } };
+}
+
 function nullableStringArraysEqual(
   a: readonly string[] | null,
   b: readonly string[] | null,
@@ -1963,11 +1977,6 @@ export function isProviderDraftDirty(draft: ProviderDraft, initial: ProviderDraf
  * names the upstream half of the starred row, which is what the create
  * contract expects.
  */
-function keptDefaultEffort(model: Pick<ProviderModelDraft, 'defaultEffort' | 'supportEfforts'>): string | undefined {
-  const effort = model.defaultEffort;
-  return effort !== undefined && (model.supportEfforts.length === 0 || model.supportEfforts.includes(effort)) ? effort : undefined;
-}
-
 export function providerCreateBody(draft: ProviderDraft): CreateProviderRequest {
   const requestIdentity = requestIdentityPolicyFromDraft(draft);
   const images = imagePolicyFromDraft(draft);
@@ -1994,7 +2003,7 @@ export function providerCreateBody(draft: ProviderDraft): CreateProviderRequest 
         display_name: model.displayName || undefined,
         capabilities: model.capabilities.length > 0 ? [...model.capabilities] : undefined,
         support_efforts: model.supportEfforts.length > 0 ? [...model.supportEfforts] : undefined,
-        default_effort: keptDefaultEffort(model),
+        default_effort: model.defaultEffort,
         request_identity: modelIdentity,
         behavior: model.behavior,
         images: modelImages,
@@ -2105,7 +2114,7 @@ export function modelCreateBody(
     switch_mode: row.switchMode,
     capabilities: row.capabilities.length > 0 ? [...row.capabilities] : undefined,
     support_efforts: row.supportEfforts.length > 0 ? [...row.supportEfforts] : undefined,
-    default_effort: keptDefaultEffort(row),
+    default_effort: row.defaultEffort,
     behavior: row.behavior,
     request_identity: requestIdentity,
     images,

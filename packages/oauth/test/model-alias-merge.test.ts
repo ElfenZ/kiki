@@ -7,6 +7,17 @@ import {
 } from '../src/model-alias-merge';
 
 describe('mergeRefreshedModelAlias', () => {
+  it.each(['low', undefined])('keeps catalog-authored efforts and the stored default %s across refresh', (defaultEffort) => {
+    const remote = { provider: 'example', model: 'chat', maxContextSize: 262144, supportEfforts: ['high'], defaultEffort: 'high' };
+    const merged = mergeRefreshedModelAlias({
+      provider: 'example', model: 'chat', maxContextSize: 131072,
+      thinkingEffortsConfigured: true, supportEfforts: ['low'], defaultEffort,
+    }, remote, MANAGED_KIMI_MODEL_FIELDS);
+    expect(merged.maxContextSize).toBe(262144);
+    expect(merged.supportEfforts).toEqual(['low']);
+    expect(merged.defaultEffort).toBe(defaultEffort);
+    if (defaultEffort === undefined) expect(merged).not.toHaveProperty('defaultEffort');
+  });
   it('preserves overrides while refreshing managed fields', () => {
     const merged = mergeRefreshedModelAlias(
       {

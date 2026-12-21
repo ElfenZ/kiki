@@ -52,7 +52,9 @@ import {
 import { IModelAliasService } from '#/app/modelAliases/modelAlias';
 import { IModelCatalog } from '#/kosong/model/catalog';
 import { IModelService } from '#/kosong/model/model';
-import { resolveThinkingEffortForModel } from '#/kosong/model/thinking';
+import { modelWithUsage } from '#/kosong/model/parameters';
+import { THINKING_SECTION } from '#/app/kosongConfig/configSection';
+import { resolveBindingThinkingEffort, resolveThinkingEffortForModel, type ThinkingConfig } from '#/kosong/model/thinking';
 import { ILogService } from '#/_base/log/log';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import {
@@ -1096,6 +1098,7 @@ export class SessionDispatchService implements ISessionDispatchService {
       description: input.description, prompt: input.message, signal: input.signal,
       requesterAgentId: input.requesterAgentId, selectorCall: input.selectorCall,
       workDir: () => input.workDir, researchReadonly,
+      position: input.delegator.kind === 'external' ? 'independent' : 'sub',
     });
     return {
       model: chosen.alias,
@@ -1118,13 +1121,14 @@ export class SessionDispatchService implements ISessionDispatchService {
     readonly workDir: () => string;
     readonly researchReadonly?: boolean;
     readonly current?: { readonly model?: string; readonly thinking: string };
+    readonly position?: 'independent' | 'sub';
   }): Promise<import('#/session/subagent/autoModel').AutoModelCandidate> {
     const readConfig = () => this.config.get<SubagentConfig>(SUBAGENT_SECTION)?.autoModel;
     const config = readConfig();
     const candidatesForRequest = () => {
       const candidates = autoModelCandidates(input.profile, input.thinkingEffort, {
         config: this.config, models: this.models, modelCatalog: this.modelCatalog, executors: this.executors,
-      }, input.current);
+      }, input.current, input.position);
       if (candidates.length === 0) {
         throw new Error2(ErrorCodes.MODEL_NOT_CONFIGURED, 'Automatic model selection found no model and effort that satisfy this dispatch.');
       }
@@ -1183,11 +1187,13 @@ export class SessionDispatchService implements ISessionDispatchService {
     }
     const native = (profile.executor ?? 'native') === 'native';
     const resolver = modelAliasResolverForExecutor(profile.executor, this.models);
+    const position = input.delegator.kind === 'external' ? 'independent' : 'sub';
+    const bindingModel = (model: string) => modelWithUsage(this.modelCatalog.get(model), position);
     if (input.resolvedBinding !== undefined) {
       if (input.resolvedBinding.model === undefined) throw new Error2(ErrorCodes.MODEL_NOT_CONFIGURED, 'A role profile requires a configured model');
       const model = resolver.resolveId(input.resolvedBinding.model) ?? input.resolvedBinding.model;
       const thinking = native
-        ? resolveThinkingEffortForModel(input.resolvedBinding.thinking, undefined, this.modelCatalog.get(model), false, true)
+        ? resolveThinkingEffortForModel(input.resolvedBinding.thinking, this.config.get<ThinkingConfig>(THINKING_SECTION), bindingModel(model), false, true)
         : input.resolvedBinding.thinking;
       return {
         model,
@@ -1246,12 +1252,17 @@ export class SessionDispatchService implements ISessionDispatchService {
           : selection.route?.lockedThinkingEffort !== undefined ? 'route-default' as const
             : target.lease?.thinkingEffort !== undefined ? 'caller-lease-default' as const
               : requestedThinking !== undefined ? 'profile-default' as const : 'model-default' as const;
+        const thinking = input.thinkingEffort !== undefined
+          ? resolveBindingThinkingEffort(input.thinkingEffort, undefined, bindingModel(resolvedAlias.concreteModel), resolvedAlias.concreteModel).effort
+          : requestedThinking === undefined && resolvedAlias.targetThinkingEffort === undefined
+            ? resolveThinkingEffortForModel(undefined, this.config.get<ThinkingConfig>(THINKING_SECTION), bindingModel(resolvedAlias.concreteModel), false, true)
+            : resolvedAlias.thinkingEffort;
         for (const layer of constraintLayers) {
           assertRoleBindingConstraints({
             model: resolvedAlias.concreteModel,
             aliasRef: candidateAliasName,
             requestedModel: candidateAliasName,
-            thinking: resolvedAlias.thinkingEffort,
+            thinking,
             requestedThinking,
             constraints: layer.constraints,
             models: this.models,
@@ -1273,7 +1284,7 @@ export class SessionDispatchService implements ISessionDispatchService {
                 ? 'target'
                 : 'default',
           },
-          thinking: resolvedAlias.thinkingEffort,
+          thinking,
           selection: {
             model: { source: modelSource, requestedValue: candidateAliasName },
             thinking: { source: thinkingSource, requestedValue: requestedThinking },
@@ -1296,12 +1307,18 @@ export class SessionDispatchService implements ISessionDispatchService {
     );
     const binding = native ? canonicalizeSubagentBinding(resolved, this.models) : resolved;
     const thinking = native
-      ? resolveThinkingEffortForModel(binding.thinking, undefined, this.modelCatalog.get(binding.model), false, true)
+      ? resolveThinkingEffortForModel(binding.thinking, this.config.get<ThinkingConfig>(THINKING_SECTION), bindingModel(binding.model), false, true)
       : binding.thinking;
     const modelSource = input.modelAlias !== undefined ? 'dispatch-explicit' as const
       : selection.route?.lockedModelAlias !== undefined ? 'route-default' as const
         : target.lease?.modelAlias !== undefined ? 'caller-lease-default' as const
           : profile.modelAlias !== undefined ? 'profile-default' as const : 'config-default' as const;
+    if (native && binding.thinking === undefined) {
+      for (const layer of constraintLayers) {
+        assertRoleBindingConstraints({ model: binding.model, thinking, constraints: layer.constraints,
+          models: this.models, ruleSource: layer.ruleSource, modelValueSource: modelSource });
+      }
+    }
     const profileThinking = resolveRoleThinkingDefault(
       roleConstraints,
       binding.model,

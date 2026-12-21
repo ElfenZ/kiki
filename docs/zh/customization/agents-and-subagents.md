@@ -77,7 +77,7 @@ subagent 由 main agent 自行判断何时派发，你也可以直接指定："�
 
 恢复前先检查原轮次与已保存改动，再用新提示词唤回同一个子 Agent，要求它完成工作并报告结果。SDK 调用方须使用新的 prompt ID；重复已结束的 ID 只会重放保存的结果。Kiki 不为这两类失败自动重试，也不改写旧任务记录。
 
-新建子 Agent 默认静态选模：具体 `model_alias` → 生效 profile / route / caller lease 的 pin → 显式配置的 `[subagent].default_model`。三者都没有时，普通职责派发以 `model.not_configured` 失败；裸引擎按上文的厂商默认顺序处理。要从合格候选中选择一次，可传 `model_alias: "auto"`，也可[设为默认选模方式](../configuration/config-files.md#自动选模)。选中的具体模型随子 Agent 保存，并通过 `actual_model` 返回。思考强度单独解析，优先用工具调用的 `effort`；见[完整顺序](#具名-profile-route-实验功能)。
+新建子 Agent 默认静态选模：具体 `model_alias` → 生效 profile / route / caller lease 的 pin → 显式配置的 `[subagent].default_model`。三者都没有时，普通职责派发以 `model.not_configured` 失败；裸引擎按上文的厂商默认顺序处理。要从合格候选中选择一次，可传 `model_alias: "auto"`，也可[设为默认选模方式](../configuration/config-files.md#自动选模)。选中的具体模型随子 Agent 保存，并通过 `actual_model` 返回。思考强度单独解析，优先用工具调用的 `effort`，缺省时按角色、模型覆盖、模型默认与兼容的全局默认解析；见[完整顺序](#具名-profile-route-实验功能)。
 
 `preferred_models`、`discouraged_models`、`preferred_efforts` 以及 route / caller lease 的 pin 都是软建议：满足硬规则的覆盖会带着结构化 advisory 继续执行。`allowed_models`、`deny_models`、`allowed_efforts` 在任何作用域都是硬规则。机器级 `[subagent].deny_models`、不受支持的模型能力、route 身份、缺少换模确认以及 executor / thread 限制都是硬错误；外部 executor 无法修改恢复的 thread 绑定时会报错，不会重建 thread 或 executor。
 
@@ -338,7 +338,7 @@ disallowedTools:
 | `model_selection` | 否 | `auto` 或 `static`。新建子 Agent 时，若 `AgentRun` 省略 `model_alias`，本字段覆盖全局默认方式。不影响主 Agent 绑定或普通恢复。见[自动选模](../configuration/config-files.md#自动选模) |
 | `endpoint` / flat endpoint 字段 | 否 | 仅供原生引擎使用的评测端点。需要请求参数或能力设置时使用结构化 `endpoint` mapping；也可用 flat `base_url` / `provider_type` / `model` / `api_key_env` / `api_key` 简写，但两种写法不能混用 |
 | `restrict_models_to_menu` | 否 | 布尔值，默认 `false`，仅放 profile 顶层。`true` 从作者原始默认 `model_alias` 与 `model_profiles[].alias` 派生一道**硬**模型上限，在 route / lease 改写前捕获并随绑定冻结。其他硬允许域继续求交，禁止项仍生效；显式 pin 与恢复不能绕过。见 [模型菜单与硬边界](./agent-profiles.md#模型菜单与硬边界) |
-| `thinking_effort` | 否 | 该 profile 作为新 subagent 启动时请求的思考强度。使用 `model_alias: inherit` 时，适用的显式档位 pin 优先于调用方的有效思考强度 |
+| `thinking_effort` | 否 | 该 profile 作为新 subagent 启动时请求的思考强度。使用 `model_alias: inherit` 时，适用的显式档位 pin 优先于调用方的有效思考强度；未设置时按模型身份覆盖、模型默认与兼容的全局默认思考强度解析 |
 | `executor` | 否 | `agent-executors.toml` 中的 executor id；省略时使用原生引擎。进程内派发与外部委派表面都会为具名子 Agent 使用这份绑定。外部委派中，harness 的审批请求通过该 root 的 `interactions` / `respond` 操作暴露，并且只覆盖它自己的直属子 Agent。示例 profile 位于仓库中的 `docs/examples/agent-profiles/external-harnesses/` 目录 |
 | `allow_kiki_subagents` | 否 | 为外部 main agent 开启委派工具，main 未声明时保持关闭。兼容的子 Agent 在各层未作选择时继承获准的原生委派工具。明确的 `false` 关闭该 Agent 自己的 `AgentRun`、`AgentList`、`AgentSend`，并拒绝父级 AgentSend 且不保存。省略该值或 harness 默认不拦截这封入站邮件。不关闭 `AgentNotify`。需要会话级 stdio MCP 与原生派发权限。见 [外部 main agent 的委派](#外部-main-agent-的委派) |
 | `kiki_context` | 否 | `memory`、`board`、`cron`、`threads`、`history`、`hooks` 的列表。main 未声明时保持关闭；兼容子 Agent 继承获准的原生上下文工具。明确的 `[]` 关闭上下文组，不影响无关原生工具。见 [外部 main agent 的 Kiki 上下文](#外部-main-agent-的-kiki-上下文) |
@@ -536,11 +536,11 @@ Route 的 `tools` 与 `disallowedTools` 替换基础对应字段，`allowed_suba
 
 恢复时不会重新选择或切换 route：journal 保存规范基础 role、route id 以及渲染后的提示词、工具策略、denylist、子 Agent 限制、模型与 effort 锁、service tier 和请求参数，因此即便之后关闭 flag 或 sidecar 变化，已有 routed Agent 仍从快照恢复，变化只影响新派发。
 
-新子 Agent 的选模顺序是：具体的 `model_alias` 参数 → 生效 profile / route / caller lease 的 pin → 显式配置的 `[subagent].default_model`；都没有则以 `model.not_configured` 失败且不创建子 Agent，调用方模型不是静默回退。在 profile、route 或 caller lease 中写 `model_alias: inherit` 才是显式跟随调用方已解析的模型，而 `AgentRun` 本身拒绝 `model_alias: "inherit"`，请写具体模型名或省略参数。配置为继承时思考强度也跟随调用方，除非工具 `effort` 或适用的 `thinking_effort` pin 优先；否则按工具 `effort` → route 上锁定的 effort（route 未锁定时改用 caller lease 的）→ 匹配的 `model_profiles` 档位 → 绑定模型与 profile pin 一致时的 `thinking_effort` → 绑定模型默认档位解析。都不提供时，能力明确不支持思考的模型使用 `off`；思考模型没有可解析默认档位时仍需显式选择。未知能力不视为 `off`，未知 alias 一律报错。
+新子 Agent 的选模顺序是：具体的 `model_alias` 参数 → 生效 profile / route / caller lease 的 pin → 显式配置的 `[subagent].default_model`；都没有则以 `model.not_configured` 失败且不创建子 Agent，调用方模型不是静默回退。在 profile、route 或 caller lease 中写 `model_alias: inherit` 才是显式跟随调用方已解析的模型，而 `AgentRun` 本身拒绝 `model_alias: "inherit"`，请写具体模型名或省略参数。配置为继承时思考强度也跟随调用方，除非工具 `effort` 或适用的 `thinking_effort` pin 优先；否则按工具 `effort` → route 上锁定的 effort（route 未锁定时改用 caller lease 的）→ 匹配的 `model_profiles` 档位 → 绑定模型与 profile pin 一致时的 `thinking_effort` → 模型身份覆盖（`usage.main` / `usage.independent` 的 `thinking_effort`）或模型级覆盖（`overrides.default_effort`、`parameters.thinking_effort` 等生成参数）→ 绑定模型的 `default_effort` → 兼容的全局默认思考强度（`[thinking].enabled = true` 且目标模型支持）解析。能力明确不支持思考的模型使用 `off`；缺省且全局不可用（未知能力、全局停用或未设、全局档位不受支持）时，按配置错误说明具体原因并列出可选档位，不猜测中间档，也不静默降档。未知能力不视为 `off`，未知 alias 一律报错。
 
-`resume` 时省略 `model_alias` 和 `effort` 保留已保存绑定，解析到同一规范模型的 alias 不产生变化；只改 `effort` 在下次空闲运行生效；换到不同规范模型需要显式选择 `context_mode`，或用旧参数 `allow_model_change: true` / `new_window: true` 确认，此时省略 `effort` 会重新解析目标模型默认值而不沿用旧值。恢复准入会检查 profile、lease、model-profile 与继承的硬规则，拒绝时已保存绑定保持不变；provider 无法执行的 effort、机器级模型禁止和 executor thread 绑定限制同样是硬错误。
+`resume` 时省略 `model_alias` 和 `effort` 保留已保存绑定，解析到同一规范模型的 alias 不产生变化、也不重算已保存的思考强度；只改 `effort` 在下次空闲运行生效；换到不同规范模型需要显式选择 `context_mode`，或用旧参数 `allow_model_change: true` / `new_window: true` 确认，此时省略 `effort` 会重新解析目标模型默认值（包含兼容的全局默认）而不沿用旧值。恢复准入会检查 profile、lease、model-profile 与继承的硬规则，拒绝时已保存绑定保持不变；provider 无法执行的 effort、机器级模型禁止和 executor thread 绑定限制同样是硬错误。
 
-新建子 Agent 时省略 `model_alias` 和 `effort` 即使用目标默认值。模型目录按硬规则过滤，并单独标明来自有效 profile、lease、route 和 model-profile 的推荐；出现在其他目标下的模型在这里既不算推荐也不算允许。把 `preferred_models` 与默认 `model_alias` 一起声明可以发布推荐模型池，`model_profiles` 用来提供逐模型默认值和指引。route 的档位覆盖（包括 `service_tier: null`）不会清除模型级档位配置。
+新建子 Agent 时省略 `model_alias` 和 `effort` 即使用目标默认值；目标没有自身默认时，必要时回落到兼容的全局默认，否则以可操作的错误失败并给出可选档位。模型目录按硬规则过滤，并单独标明来自有效 profile、lease、route 和 model-profile 的推荐；出现在其他目标下的模型在这里既不算推荐也不算允许。把 `preferred_models` 与默认 `model_alias` 一起声明可以发布推荐模型池，`model_profiles` 用来提供逐模型默认值和指引。route 的档位覆盖（包括 `service_tier: null`）不会清除模型级档位配置。
 
 原生模型治理先解析 `[models]` alias，再按规范模型身份比较；外部 executor 使用实际生效模型 ID。`allowed_models`、`deny_models`、`allowed_efforts` 在任何作用域都是硬规则；`preferred_models`、`discouraged_models`、`preferred_efforts`、route 默认值和 caller lease pin 是软建议，偏离会保留在绑定中并在父侧 `AgentRun` 结果里摘要。字段与校验规则见[配置参考](../configuration/config-files.md#subagent)。
 

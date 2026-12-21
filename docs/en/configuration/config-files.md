@@ -361,8 +361,8 @@ Each entry in the `models` table defines a model alias (the name used in `defaul
 | `max_input_size` | `integer` | No | Declared per-request input limit when it sits below the total window (e.g. gpt-5: 400k window, 272k input). Compaction, context-overflow checks, and usage ratios prefer it; completion budgeting keeps the total window. Resolution clamps it to `max_context_size` |
 | `max_output_size` | `integer` | No | Per-request output token cap (maps to `max_tokens`). Currently only the `anthropic` provider honors it. When set for a Claude model, this explicit value overrides the built-in server-side maximum |
 | `capabilities` | `array<string>` | No | Capability tags to add explicitly: `thinking`, `always_thinking`, `image_in`, `video_in`, `audio_in`, `tool_use`. Unioned with the capabilities auto-detected by the provider — entries can only be added, never removed |
-| `support_efforts` | `array<string>` | No | Thinking effort levels the model accepts. For `kimi`, selecting another value at runtime fails; when model resolution carries an unsupported configured or previous value, the session falls back to the target model's `default_effort` and reports that effective value to the UI. A Thinking-capable Kimi model without this field uses boolean `on` / `off`. Other providers pass concrete values unchanged when their protocol has a native effort field; protocols that expose only levels or token budgets perform the required format conversion. Managed and open-platform refreshes may rewrite this field; to pin it manually, set `[models."<alias>".overrides] support_efforts` instead |
-| `default_effort` | `string` | No | Default thinking effort for the model. Managed and open-platform refreshes may rewrite this field; to pin it manually, set `[models."<alias>".overrides] default_effort` instead |
+| `support_efforts` | `array<string>` | No | Thinking effort levels the model accepts. The **Supported thinking efforts** multi-select in Settings writes here. When a default level is resolved, a model default or global default outside this list fails with the allowed levels instead of guessing or downgrading. A Thinking-capable Kimi model without this field uses boolean `on` / `off`. Other providers pass concrete values unchanged when their protocol has a native effort field; protocols that expose only levels or token budgets perform the required format conversion. After this field is saved through Settings or the API, managed and open-platform refreshes keep the hand-picked value; to pin it in the config file instead, set `[models."<alias>".overrides] support_efforts` |
+| `default_effort` | `string` | No | Model default thinking effort. It corresponds to the **Model default effort** single select in Settings; empty or unset means unspecified, and the compatible global default thinking effort is resolved next (see [`thinking`](#thinking)). It is separate from the per-identity `usage.main` / `usage.independent` overrides, which take precedence. Saving checks that the default is one of the supported efforts. After this field is saved through Settings or the API, managed and open-platform refreshes keep the hand-picked value; to pin it in the config file instead, set `[models."<alias>".overrides] default_effort` |
 | `service_tier` | `string` | No | Service tier for every request using this model: `auto`, `default`, `flex`, or `priority`. Overrides profile, route, and per-request tiers, including main-agent and subagent requests. Only `openai_responses` encodes it; other protocols ignore it. Omit to retain the requesting profile or request's tier |
 | `request_params` | `table` | No | Extra request parameters merged into every request for this model (for example `temperature`, `top_p`); values may be strings, numbers, or booleans. Layered values merge by key |
 | `context_budget` | `integer` | No | Upper bound (tokens) applied to the model's effective context window; never above the model's real capacity. Layered values take the smallest |
@@ -489,7 +489,7 @@ Writes to `cognition` or `prompt_overrides`, including clearing them with `null`
 
 `main` and `independent` patches address their own branches. While that branch is omitted or `"same"`, the first saved prompt edit copies the complete effective group — file references and timing included — into the branch, then replaces the edited slot. The branch is then its own object: later shared edits do not flow into it, and an existing custom object or `"off"` is not refilled from the shared group. A `steering_sources` mode of `inherit` follows the steering body and timing already in effect for user messages on the selected identity. It uses that saved steering, not the text of the user message. Once the identity is its own object, inherit reads the steering on that object.
 
-Usage differences on `main` and `independent` are not that copy. `thinking_effort`, `service_tier`, `max_completion_tokens`, `auto_compact`, and `context_budget` inherit field by field from the shared model values. A save sends only the fields you changed, under `usage.main` or `usage.independent`. Writing `null` for one field restores that field; omitting the field does not. When a shared `context_budget` or `max_completion_tokens` is already set, a higher value on the identity does not raise it, and a lower value tightens it. `thinking_effort`, `service_tier`, and `auto_compact` take the identity's value.
+Usage differences on `main` and `independent` are not that copy. `thinking_effort`, `service_tier`, `max_completion_tokens`, `auto_compact`, and `context_budget` inherit field by field from the shared model values. A save sends only the fields you changed, under `usage.main` or `usage.independent`. Writing `null` for one field restores that field; omitting the field does not. When a shared `context_budget` or `max_completion_tokens` is already set, a higher value on the identity does not raise it, and a lower value tightens it. `thinking_effort`, `service_tier`, and `auto_compact` take the identity's value; an explicit identity `thinking_effort` takes precedence over the model default and the global default thinking effort.
 
 `cognition_bodies.branches.<scope>.steering_sources.<source>` also returns saved custom drafts, even when their mode is off or inherit. `cognition_bodies` returns the saved manual bodies and their sources for common, main, and independent; it is not the final combined prompt after Recipe or profile overrides. File-backed slots include each referenced file's complete text in declaration order, plus the runtime's trimmed, blank-line-joined body. `source_read_only: true` protects the author files, not the ability to save a model-local body; if reading fails or a slot's files exceed the 2 MiB editor-read limit, the slot reports an error and `writable: false` rather than an empty body.
 
@@ -570,9 +570,19 @@ main-agent profile cannot use `inherit` because it has no caller.
 Thinking effort may stay unset. With `model_alias: inherit`, it follows the
 caller's effective thinking effort unless an explicit tool `effort` or an
 applicable profile, route, caller-lease, or matching `model_profiles` effort pin
-wins. Otherwise, effort resolves as tool `effort` → matching `model_profiles`
-effort → profile `thinking_effort` when the selected model matches its pin →
-the bound model's `overrides.default_effort` → its `default_effort` → global [`[thinking].effort`](#thinking) → the model's capability fallback.
+wins. Otherwise, effort resolves as tool `effort` → the route's locked effort,
+or the caller lease's when the route pins none → a matching `model_profiles`
+effort → profile `thinking_effort` when the selected model matches its pin → a
+model usage override (`usage.main` / `usage.independent` `thinking_effort`) or
+model-level override (`overrides.default_effort`, `parameters.thinking_effort`,
+and similar generation parameters) → the model's `default_effort` → the
+compatible global [`[thinking].effort`](#thinking). A model that explicitly
+declares it does not use thinking resolves to `off`. When no value can be
+resolved (unknown support, a disabled or unset global default, a global effort
+the model does not support, or an invalid explicit value), the bind fails as a
+configuration error listing the allowed efforts; it never guesses an
+intermediate level or silently downgrades. See [Model and effort
+resolution](./overrides.md#model-and-effort-resolution) for the full order.
 
 ## `model_switch`
 
@@ -604,12 +614,12 @@ A partial update changes only the fields you send. `POST /api/config` with `{ "m
 
 ## `thinking`
 
-`thinking` sets the global default behavior for Thinking mode.
+`thinking` sets the global default behavior for Thinking mode and the global default thinking effort new native bindings use when nothing else specifies one.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `enabled` | `boolean` | `true` | Whether Thinking is enabled by default for new sessions; `false` turns off an unpinned effort, but explicit requests and model overrides still apply |
-| `effort` | `string` | — | Global fallback after the selected model's `default_effort` and `overrides.default_effort` (for example `low`, `medium`, `high`, `xhigh`, `max`). Non-Kimi providers do not remap concrete effort values when the upstream protocol accepts them; if the provider rejects the value, choose one that the model supports. Protocols that expose only levels or token budgets still require format conversion. Kimi models with `support_efforts` fall back to their model default when this configured value is not listed; Kimi models without that list treat every enabled value as boolean `on` |
+| `enabled` | `boolean` | — | Global thinking default switch. Set to `true` to enable it; when `false` or unset, a new native profile binding does not use `effort` as a default fallback and reports that the global default is disabled or unset, rather than reusing a previously stored effort. Ordinary sessions and older paths keep their existing resolution: with `enabled` unset, a configured `effort` still applies in its usual place; `enabled = false` resolves an unpinned effort to `off`, while explicit requests and model overrides still take precedence |
+| `effort` | `string` | — | Global default thinking effort (for example `low`, `medium`, `high`, `xhigh`, `max`). A native profile binding uses it only when the explicit value, role and model overrides, and model default all leave effort unspecified, and only when `enabled = true`, the effort is set, the target model declares support, and the effort is in `support_efforts`. An unsupported global effort, undeclared model capability, disabled global default, or unset global value fails with the allowed efforts instead of guessing or downgrading. Ordinary sessions and older paths keep their existing resolution; if the provider rejects a concrete effort value, choose one that the model supports. Protocols that expose only levels or token budgets still require format conversion |
 | `keep` | `string` | `"all"` | Preserved Thinking passthrough. On `kimi` it is sent as `thinking.keep`; on `anthropic` (Claude and Kimi's Anthropic-compatible mode) it is sent as a `context_management` `clear_thinking_20251015` edit (enabling keep routes Anthropic requests to the beta Messages API; an off-value disables keep and returns to the standard endpoint). `"all"` preserves prior turns' reasoning (`reasoning_content` / Anthropic thinking blocks); set to an off-value (`false`/`0`/`no`/`off`/`none`/`null`) to disable. Overridden by `KIKI_MODEL_THINKING_KEEP`; only injected while Thinking is on |
 
 ### Deprecated fields
@@ -617,7 +627,7 @@ A partial update changes only the fields you send. `POST /api/config` with `{ "m
 | Field | Deprecated in | Description |
 | --- | --- | --- |
 | `default_thinking` | 0.21.0 | Top-level boolean, replaced by `[thinking] enabled`. Migrate `default_thinking = true` to `enabled = true`, and `default_thinking = false` to `enabled = false`. |
-| `thinking.mode` | 0.21.0 | One of `auto` / `on` / `off`, replaced by `[thinking] enabled`. `mode = "off"` becomes `enabled = false`; `mode = "on"` and `mode = "auto"` are equivalent to `enabled = true` (the default) and can be removed. |
+| `thinking.mode` | 0.21.0 | One of `auto` / `on` / `off`, replaced by `[thinking] enabled`. `mode = "off"` becomes `enabled = false`; `mode = "on"` and `mode = "auto"` are equivalent to `enabled = true` — write `enabled = true`. |
 
 ## `loop_control`
 

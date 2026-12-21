@@ -90,19 +90,20 @@ api_key_env = "YOUR_PROVIDER_KEY"
 
 先确定本次派发使用的模型，再解析该模型的 thinking effort。Route 与 caller lease 上的 pin 是可以被覆盖的默认值；`allowed_models`、`deny_models`、`allowed_efforts` 在每个 profile、lease、树策略与匹配 `model_profiles` 作用域都是硬限制——对 subagent 而言，越界会拒绝绑定、人工切换与恢复；在主会话中则以你的选择为准，越界只警示。模型本身不支持的值则无论哪种情况都会报错。
 
-profile 绑定时——新建主会话、新建 subagent、切换模型，或原生 `AgentRun` 派发——先从该角色自身的来源取出请求的 effort，再对照所绑定的模型解析：
+profile 绑定时——新建主会话、新建 subagent、切换模型，或原生 `AgentRun` 派发——先从该角色自身的来源取出请求的 effort，再按以下顺序对照所绑定的模型解析：
 
 1. 调用时显式传入的 `effort`。
 2. 主会话中取 persona 或 route 上锁定的 effort；subagent 中取 route 上锁定的 effort，route 未锁定时改用 caller lease 的。两者其后都是匹配的 `model_profiles` 条目，再后是 profile 顶层的 `thinking_effort`。
-3. 所绑定模型的首选 effort。
-4. `[models."<alias>"].overrides.default_effort`。
-5. 模型自身的 `default_effort`。
+3. 模型身份覆盖或模型级覆盖：`usage.main` / `usage.independent` 的 `thinking_effort`、`overrides.default_effort` 与 `parameters.thinking_effort` 等生成参数。
+4. 模型自身的 `default_effort`。
+5. 模型明确声明不使用思考时解析为 `off`。
+6. 以上都没有指定时，仅当全局默认思考强度已开启（`[thinking].enabled = true`）、档位明确、目标模型声明支持且该档位在支持列表中，并且原有权限校验通过时，使用全局 `[thinking].effort`。
 
-如果以上都取不到值，或解析出的 effort 不被该模型支持，绑定会以配置错误失败，而不是悄悄替你挑一个。完全没有配置模型时，绑定会同时要求提供模型和 effort。只要 route、lease、profile pin 或模型默认里已经有可用值，就不必每次都传 effort；只有全都取不到时才需要，此时配置相应的 pin 或在本次调用里提供 `effort`。
+如果以上都取不到兼容值，绑定会以配置错误失败，并说明是能力未知、全局停用、全局未设，还是该模型不支持全局档位，同时列出可选档位；策略禁止则按上文的硬限制报错。解析不会猜测中间档，也不会静默降档；显式传入的非法值不会被当作未指定。完全没有配置模型时，绑定会同时要求提供模型和 effort。只要 route、lease、profile pin、模型默认或兼容的全局默认里已有可用值，就不必每次都传 effort；只有全都取不到时才需要，此时配置相应的 pin、在本次调用里提供 `effort`，或设置全局默认思考强度。
 
-这些规则只作用于 profile 绑定。保留既有有效绑定的普通 resume 不会重新计算，因此早先保存的 effort 继续有效。只修改 `effort` 时保留已保存的模型；resume 时切换模型需要显式选择 [`context_mode`](../customization/agents-and-subagents.md#具名子-agent)，或用旧参数 `allow_model_change: true` / `new_window: true` 确认。
+这些规则只作用于 profile 绑定。保留既有有效绑定的普通 resume 不会重新计算，因此早先保存的 effort 继续有效；resume 时仅在切换到不同模型时重新解析，包含兼容的全局默认。只修改 `effort` 时保留已保存的模型；resume 时切换模型需要显式选择 [`context_mode`](../customization/agents-and-subagents.md#具名子-agent)，或用旧参数 `allow_model_change: true` / `new_window: true` 确认。
 
-不经过 profile 绑定的路径保持原样：全局 `[thinking]` 仍提供兜底，`[thinking].enabled = false` 在这些路径上仍会把未固定的 effort 解析为 Off。
+普通会话与其他不新建原生 profile 绑定的路径沿用原有解析：全局 `[thinking]` 继续提供兜底，`[thinking].enabled = false` 在这些路径上仍会把未固定的 effort 解析为 Off。全局默认思考强度只在上面的原生 profile 绑定中作为缺省兜底；关闭或未启用时，已保存的档位不会被新绑定取用，修改全局默认也不会改写已有会话或触发迁移。
 
 ## 提示词字段优先级
 

@@ -26,18 +26,22 @@ import { readPersistedExecutionControl } from '@kiki/agent-core-v2/session/execu
 import { PersistedContextRebuildReader } from '@kiki/agent-core-v2/agent/contextRebuild/contextRebuildRead';
 import { ISessionInteractionService } from '@kiki/agent-core-v2/session/interaction/interaction';
 import { IEventBus } from '@kiki/agent-core-v2/app/event/eventBus';
-import { ISessionMetadata, type SessionMeta } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
+import { ISessionMetadata, isExternalClientMain, type SessionMeta } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import { ISessionContext, makeSessionContext } from '@kiki/agent-core-v2/session/sessionContext/sessionContext';
 import { ISessionIndex } from '@kiki/agent-core-v2/app/sessionIndex/sessionIndex';
 import { IBootstrapService } from '@kiki/agent-core-v2/app/bootstrap/bootstrap';
 import { IAtomicDocumentStore } from '@kiki/agent-core-v2/persistence/interface/atomicDocumentStore';
 import { IMcpRegistryService } from '@kiki/agent-core-v2/app/mcpRegistry/mcpRegistry';
 import { join } from 'node:path';
+import { preflightPersistedModelSwitch } from '@kiki/agent-core-v2/agent/profile/modelSwitchPreflight';
+import { ISessionAgentProfileCatalog } from '@kiki/agent-core-v2/session/sessionAgentProfileCatalog/sessionAgentProfileCatalog';
+import { createUnscopedAgentProfileCatalog } from '@kiki/agent-core-v2/workspace/workspaceAgentProfileLoader/unscopedAgentProfileCatalog';
 import { IAppendLogStore } from '@kiki/agent-core-v2/persistence/interface/appendLogStore';
 import { IHostFileSystem } from '@kiki/agent-core-v2/os/interface/hostFileSystem';
 import { readPersistedPlan } from '@kiki/agent-core-v2/features/plan/planRead';
 import { IFileSystemStorageService } from '@kiki/agent-core-v2/persistence/interface/storage';
 import { ICpuWorkerService } from '@kiki/agent-core-v2/app/cpuWorker/cpuWorkerService';
+import { IAgentPromptService } from '@kiki/agent-core-v2/agent/prompt/prompt';
 import { PersistedModelSwitchReader, ModelSwitchQueuePreparingError } from '@kiki/agent-core-v2/agent/prompt/modelSwitchQueueRead';
 import {
   readPersistedSessionMcpCapabilities,
@@ -479,6 +483,44 @@ export function createMemoryDispatcher(root: ScopeLike): MemoryDispatcher {
           throw toRPCError(error);
         } finally {
           await lease?.dispose();
+        }
+      }
+      if (service === 'agentPromptService' && method === 'preflightModelSwitch') {
+        const { sessionId, agentId, workspaceId: scopedWorkspace } = scope;
+        if (sessionId === undefined || agentId === undefined || scopedWorkspace !== undefined || !/^[a-zA-Z0-9_-]+$/.test(agentId)) {
+          throw new RPCError(REQUEST_INVALID, 'Model switch preflight requires a session and agent.');
+        }
+        const signal = options?.signal;
+        signal?.throwIfAborted();
+        const live = getLiveSessionById(root.accessor, sessionId);
+        const resident = live?.accessor.get(IAgentLifecycleService).get(agentId);
+        const input = args[0] as import('@kiki/protocol').ModelSwitchPreflightInput;
+        if (resident !== undefined) {
+          const result = await resident.accessor.get(IAgentPromptService).preflightModelSwitch(input);
+          signal?.throwIfAborted();
+          return wireClone(result);
+        }
+        const summary = live === undefined ? await root.accessor.get(ISessionIndex).get(sessionId, undefined, signal) : undefined;
+        const context = live?.accessor.get(ISessionContext);
+        const workspaceId = context?.workspaceId ?? summary?.workspaceId;
+        if (workspaceId === undefined) throw new RPCError(NOT_FOUND, 'Session not found.');
+        const sessionScope = context?.scope() ?? `sessions/${workspaceId}/${sessionId}`;
+        const metadata = live === undefined ? await root.accessor.get(IAtomicDocumentStore).get<SessionMeta>(sessionScope, 'state.json')
+          : await live.accessor.get(ISessionMetadata).read();
+        const agent = metadata?.agents !== undefined && Object.hasOwn(metadata.agents, agentId) ? metadata.agents[agentId] : undefined;
+        if (agent === undefined && agentId !== 'main') throw new RPCError(NOT_FOUND, 'Agent not found.');
+        const saved = await readPersistedAgentProfileSnapshot(root, workspaceId, sessionId, agentId, agent, signal,
+          { sessionScope, inlineByteBudget: PERSISTED_AGENT_PROFILE_INLINE_BYTE_BUDGET, skipRequestAndMcp: true });
+        const preview = live === undefined ? createUnscopedAgentProfileCatalog(root.accessor.get(IInstantiationService),
+          metadata?.worktree?.sourceRoot ?? summary?.worktree?.sourceRoot ?? metadata?.cwd ?? summary?.cwd, workspaceId, false) : undefined;
+        try {
+          return wireClone(await preflightPersistedModelSwitch(root.accessor, input, {
+            agentId, catalog: preview?.catalog ?? live!.accessor.get(ISessionAgentProfileCatalog),
+            saved, metadata: agent, personaId: agent?.personaId ?? summary?.personaId,
+            external: metadata !== undefined && isExternalClientMain(metadata, agentId), signal,
+          }));
+        } finally {
+          await preview?.dispose();
         }
       }
       const requiresLiveAgent = service === 'agentConversationUndoService' && method === 'undo'

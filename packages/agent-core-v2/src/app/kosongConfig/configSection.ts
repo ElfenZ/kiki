@@ -441,6 +441,7 @@ export const CognitionConfigSchema = CognitionContentSchema.extend({
 });
 
 export const ModelRecordSchema = ModelBaseSchema.extend({
+  thinkingEffortsConfigured: z.boolean().optional(),
   pickerEnabled: z.boolean().optional(),
   pricingModel: z.string().trim().min(1).optional(),
   serviceTier: z.enum(['auto', 'default', 'flex', 'priority']).optional(),

@@ -2137,6 +2137,21 @@ describe('AgentProfileService.bind', () => {
     expect(svc.data().thinkingLevel).toBe('high');
   });
 
+  it.each(['main', 'sub'] as const)('binds a genuinely unset native effort to the enabled compatible global default (%s)', async (delegationPosition) => {
+    const configured = resumeProfile();
+    const options = nativeResumeOptions();
+    const { defaultEffort: _discard, ...record } = options.initialConfig.models[RESUME_OLD_MODEL];
+    ctx = createTestAgent({ initialConfig: { ...options.initialConfig, thinking: { enabled: true, effort: 'high' },
+      models: { ...options.initialConfig.models, [RESUME_OLD_MODEL]: record } } },
+    hostEnvironmentServices(homeDir, hostPathClass), sessionService(ISessionAgentProfileCatalog, singleProfileCatalog(configured)));
+    const svc = ctx.get(IAgentProfileService);
+    await expect(svc.validateBind({ profile: configured.name, thinking: 'invalid', delegationPosition })).rejects.toThrow(/not supported/);
+    await svc.validateBind({ profile: configured.name, delegationPosition });
+    await svc.bind({ profile: configured.name, delegationPosition });
+    expect(svc.data()).toMatchObject({ modelAlias: RESUME_OLD_MODEL, thinkingLevel: 'high', effectiveThinkingLevel: 'high' });
+    expect(svc.data().thinkingEffortExplicit).not.toBe(true);
+  });
+
   it('rejects an unsupported routed profile effort instead of replacing the authored pin', async () => {
     const alias = 'kimi-code/kimi-for-coding';
     ctx = createTestAgent(

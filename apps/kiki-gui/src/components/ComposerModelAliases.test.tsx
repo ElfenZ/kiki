@@ -147,7 +147,11 @@ describe('ModelPicker & Composer alias experience', () => {
     expect(rows[0]!.getAttribute('data-option-value')).toBe('ds');
     expect(rows[0]!.textContent).toContain('ds → DeepSeek V4');
     expect(rows[0]!.textContent).toContain('2 targets');
-    expect(rows[1]!.getAttribute('data-option-value')).toBe('deepseek/v4');
+    const sources = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-select-source]'));
+    expect(sources[0]?.getAttribute('aria-label')).toBe('Aliases');
+    const provider = sources.find((entry) => entry.getAttribute('aria-label') === 'deepseek');
+    await act(async () => { provider!.click(); });
+    expect(openOptions(trigger).some((entry) => entry.getAttribute('data-option-value') === 'deepseek/v4')).toBe(true);
   });
 
   it('shows Follow target (<effort>) first and distinguishes Pin conversation vs Make primary everywhere', async () => {
@@ -226,6 +230,7 @@ describe('useModelSwitchFlow zero-cost alias adoption & source-model switch_mode
       binding: { model: 'ds' },
     });
     const client: ModelSwitchFlowClient = {
+      preflightAgentModelSwitch: vi.fn(async (_s: string, _a: string, input: import('@kiki/protocol').ModelSwitchPreflightInput) => ({ model: input.model, thinking: input.thinking ?? 'high', source: input.thinking === null || input.thinking === undefined ? 'model_default' as const : 'explicit' as const })),
       switchAgentModel,
       updateAgentModelSwitch: vi.fn(),
       cancelAgentModelSwitch: vi.fn(),

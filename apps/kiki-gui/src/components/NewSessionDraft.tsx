@@ -57,6 +57,7 @@ import {
   resolveCatalogModel,
   resolveEffectiveModel,
   resolveModelSource,
+  catalogModelSupportsEffort,
   resolveSelectedEffort,
   resolveSessionModelOverride,
   settingsServerSnapshot,
@@ -374,13 +375,8 @@ export function buildNewSessionCreate(input: {
   // selection is sent only when it names a different engine, so no existing
   // session's shape changes.
   const named = input.execution !== undefined && (input.execution.executor !== NATIVE_EXECUTOR || input.execution.profile === undefined);
-  // Only a bare external engine withholds the legacy controls, and it withholds
-  // them **per control**: naming `overrides.model` is a statement about the
-  // model alone and says nothing about approvals, so an engine configured with
-  // only a model and effort still keeps its own approval mode. Native keeps
-  // them all (it resolves them against Kiki's own defaults, as it always has),
-  // and an external engine *with* a profile keeps them because that profile is
-  // what supplies them.
+  // A bare external engine withholds legacy controls per field. Native effort
+  // is sent only when picked, so the server owns default resolution.
   const keep = (control: 'model' | 'thinking' | 'permission_mode', touched: boolean | undefined) =>
     sendsLegacyControl(input.execution, control, touched === true);
   // A withheld control is omitted from the key, not set to `undefined`: the
@@ -726,10 +722,13 @@ export function useNewSessionDraft({
   const supportedEfforts = catalogItem?.support_efforts;
   const profileEffort = selectedProfile !== undefined && profileExecutor(selectedProfile) === execution.executor
     ? profileThinkingDefault(selectedProfile, effectiveModel, modelsQuery.data?.items ?? []) : undefined;
+  const nativeEffort = isNativeExecutor(execution.executor);
   const inheritedEffort = persona?.definition.thinkingEffort ?? profileEffort
     ?? (selectedProfile === undefined ? effortOverride : undefined)
-    ?? resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort);
-  const effectiveEffort = effortTouched.current ? effortOverride ?? inheritedEffort : inheritedEffort;
+    ?? (nativeEffort ? catalogItem?.default_effort : resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort));
+  const explicitEffort = effortTouched.current ? effortOverride : undefined;
+  const effectiveEffort = nativeEffort && effortTouched.current ? explicitEffort : explicitEffort ?? inheritedEffort;
+  const submissionEffort = nativeEffort ? explicitEffort : effectiveEffort;
 
   useEffect(() => {
     setDraft(readDraft(draftKey));
@@ -918,7 +917,7 @@ export function useNewSessionDraft({
     || (nativeExecution && !(fromFile && execution.executor !== NATIVE_EXECUTOR) && (
       modelProjectionState === 'blocked'
       || (modelsQuery.isSuccess && modelsQuery.data?.aliasesComplete !== false && effectiveModel !== undefined && catalogItem === undefined)
-      || (effectiveEffort !== undefined && catalogItem !== undefined && !supportedEfforts?.includes(effectiveEffort))
+      || (effectiveEffort !== undefined && catalogItem !== undefined && effectiveEffort !== '' && !catalogModelSupportsEffort(catalogItem, effectiveEffort))
     ));
 
   const unresolvedPersona = selectedPersonaId !== undefined && persona?.definition.id !== selectedPersonaId;
@@ -933,7 +932,7 @@ export function useNewSessionDraft({
     workspaceId,
     effectiveWorkspace,
     modelOverride: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (modelOverrideFromProfile.current || modelOverrideFromPersona.current) ? undefined : modelOverride,
-    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effectiveEffort,
+    submissionEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : submissionEffort,
     agentProfile,
     execution,
     permissionMode: effectivePermissionMode,
@@ -951,7 +950,7 @@ export function useNewSessionDraft({
     workspaceId,
     effectiveWorkspace,
     modelOverride: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (modelOverrideFromProfile.current || modelOverrideFromPersona.current) ? undefined : modelOverride,
-    effectiveEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : effectiveEffort,
+    submissionEffort: (!agentProfilesQuery.isSuccess || agentProfileCatalogPending || persona !== undefined) && (effortOverrideFromProfile.current || effortOverrideFromPersona.current) ? undefined : submissionEffort,
     agentProfile,
     execution,
     permissionMode: effectivePermissionMode,
@@ -1108,7 +1107,7 @@ export function useNewSessionDraft({
       profile: context.agentProfile,
       execution: context.execution,
       model: context.modelOverride,
-      thinking: context.effectiveEffort,
+      thinking: context.submissionEffort,
       permissionMode: context.permissionMode,
       planMode: context.planMode,
       modelTouched: modelTouched.current,
@@ -1142,7 +1141,7 @@ export function useNewSessionDraft({
       ...handoff,
       initialPromptId: `new-session:${creationId}`,
       model: sendsLegacyControl(context.execution, 'model', modelTouched.current) ? context.modelOverride : undefined,
-      thinking: sendsLegacyControl(context.execution, 'thinking', effortTouched.current) && context.effectiveEffort !== '' ? context.effectiveEffort : undefined,
+      thinking: sendsLegacyControl(context.execution, 'thinking', effortTouched.current) && context.submissionEffort !== '' ? context.submissionEffort : undefined,
       permissionMode: sendsLegacyControl(context.execution, 'permission_mode', permissionTouched.current) ? context.permissionMode : undefined,
       planMode: context.planMode,
       goalObjective: handoff.goalObjectiveOverride ?? context.goalObjective,

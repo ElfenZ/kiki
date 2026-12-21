@@ -82,6 +82,7 @@ export function sendsLegacyControl(choice: ExecutionChoice | undefined, control:
   const parkedOnUnpublishedProfile = unpublishedNativeProfile(choice) && control !== 'permission_mode';
   if (namesLegacyControl(choice, control) && !parkedOnUnpublishedProfile) return false;
   if (touched) return true;
+  if (control === 'thinking' && (choice === undefined || isNativeExecutor(choice.executor))) return false;
   return choice === undefined || isNativeExecutor(choice.executor) || choice.profile !== undefined;
 }
 

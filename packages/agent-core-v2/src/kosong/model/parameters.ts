@@ -236,6 +236,7 @@ export function modelWithUsage(model: Model, position: ModelUsagePosition): Mode
     maxCompletionTokens: values.maxCompletionTokens,
     serviceTier: isApiDefault(values.serviceTier) ? undefined : values.serviceTier,
     preferredThinkingEffort: resolved.sources.thinkingEffort?.detail?.includes('.usage.') === true ? values.thinkingEffort : model.preferredThinkingEffort,
+    preferredThinkingEffortSource: resolved.sources.thinkingEffort?.detail?.includes('.usage.') === true ? 'model_usage' : model.preferredThinkingEffortSource,
     generationParameters: { ...model.generationParameters, thinkingEffort: values.thinkingEffort, serviceTier: values.serviceTier, maxCompletionTokens: values.maxCompletionTokens },
   };
 }

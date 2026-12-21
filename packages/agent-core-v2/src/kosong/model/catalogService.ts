@@ -1143,6 +1143,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
           sub: resolveModelUsage(generation, configuredModel, 'sub'),
           independent: resolveModelUsage(generation, configuredModel, 'independent'),
         },
+        thinkingCapabilityKnown: model.capabilities !== undefined,
         preferredThinkingEffort: generation.sources.thinkingEffort?.detail === '[models.*] legacy generation fields'
           ? undefined : generation.values.thinkingEffort,
         alwaysThinking: declared.has('always_thinking'),
@@ -1342,6 +1343,7 @@ export class ModelCatalog extends Disposable implements IModelCatalog {
           sub: resolveModelUsage(generation, configuredModel, 'sub'),
           independent: resolveModelUsage(generation, configuredModel, 'independent'),
         },
+        thinkingCapabilityKnown: model.capabilities !== undefined || explainedCapability.source.kind !== 'none',
         preferredThinkingEffort: generation.sources.thinkingEffort?.detail === '[models.*] legacy generation fields'
           ? undefined : generation.values.thinkingEffort,
         alwaysThinking: declared.has('always_thinking'),

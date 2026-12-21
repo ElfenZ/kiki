@@ -75,7 +75,7 @@ export default {
   },
   models: [
     { provider: 'fixture', model: 'fixture/kiki-pro', display_name: 'Kiki Pro', max_context_size: 262144, support_efforts: ['low', 'high'], default_effort: 'high' },
-    { provider: 'fixture', model: MODEL, display_name: 'Kiki Lite', max_context_size: 131072, support_efforts: ['low'], default_effort: 'low' },
+    { provider: 'fixture', model: MODEL, display_name: 'Kiki Lite', max_context_size: 131072, support_efforts: ['low', 'medium'] },
     { id: FROM, provider_id: 'legacy', remote_id: 'kiki-pro', display_name: 'Legacy Kiki Pro', max_context_size: 131072, support_efforts: ['high'], default_effort: 'high' },
   ],
   providers: [

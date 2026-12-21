@@ -1,3 +1,4 @@
+import { modelSwitchPreflightInputSchema, modelSwitchThinkingPreviewSchema } from '@kiki/protocol';
 /**
  * Agent-scope domain service contracts. These mirror the signatures of the
  * engine's domain Services (prompt / skill / loop / permissionMode / command /
@@ -83,6 +84,7 @@ export const agentGoalContract = {
 } satisfies ServiceContract;
 
 export const agentPromptContract = {
+  preflightModelSwitch: /* @__PURE__ */ lazyContract(() => ({ input: /* @__PURE__ */ z.tuple([modelSwitchPreflightInputSchema]), output: modelSwitchThinkingPreviewSchema }), 'input', 'output'),
   switchModel: /* @__PURE__ */ lazyContract(() => ({ input: /* @__PURE__ */ z.tuple([modelSwitchInputSchema]), output: modelSwitchReceiptSchema }), 'input', 'output'),
   getModelSwitch: /* @__PURE__ */ lazyContract(() => ({ input: /* @__PURE__ */ z.tuple([z.string()]), output: /* @__PURE__ */ maybe(modelSwitchReceiptSchema) }), 'input', 'output'),
   listModelSwitches: /* @__PURE__ */ lazyContract(() => ({ input: /* @__PURE__ */ z.tuple([z.object({ observe: z.literal(true) }).strict().optional()]), output: /* @__PURE__ */ z.array(queuedModelSwitchSchema) }), 'input', 'output'),

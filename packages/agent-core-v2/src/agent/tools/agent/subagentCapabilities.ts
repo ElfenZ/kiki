@@ -14,7 +14,9 @@ import type { IConfigService } from '#/app/config/config';
 import { Error2, ErrorCodes, isError2 } from '#/errors';
 import type { IModelCatalog } from '#/kosong/model/catalog';
 import type { IModelService } from '#/kosong/model/model';
-import { resolveThinkingEffortForModel } from '#/kosong/model/thinking';
+import { modelWithUsage } from '#/kosong/model/parameters';
+import { THINKING_SECTION } from '#/app/kosongConfig/configSection';
+import { resolveThinkingEffortForModel, type ThinkingConfig } from '#/kosong/model/thinking';
 import type { IProtocolAdapterRegistry } from '#/kosong/protocol/protocol';
 import { assertSubagentModelNotDenied, canonicalizeSubagentBinding, resolveInheritedModelAlias, resolveSubagentBinding, usesAutoModel } from '#/session/subagent/configSection';
 import { autoModelCandidates } from '#/session/subagent/autoModel';
@@ -183,8 +185,8 @@ export function projectSubagentCapabilities(
               : thinking !== undefined ? 'profile' : undefined;
       const executor = services.executors.resolve(profile.executor, profile.executorOptions);
       if (native) {
-        const model = services.modelCatalog.get(resolved.model);
-        thinking = resolveThinkingEffortForModel(thinking, undefined, model, false, true);
+        const model = modelWithUsage(services.modelCatalog.get(resolved.model), 'sub');
+        thinking = resolveThinkingEffortForModel(thinking, services.config.get<ThinkingConfig>(THINKING_SECTION), model, false, true);
         assertSubagentModelNotDenied(services.config, resolved.model, services.models);
         effortSource ??= 'model';
       } else {

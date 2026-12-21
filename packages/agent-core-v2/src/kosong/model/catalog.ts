@@ -101,6 +101,8 @@ export interface Model {
   readonly generationParameters?: GenerationParameters;
   readonly usageParameters?: Readonly<Record<ModelUsagePosition, ResolvedModelUsage>>;
   readonly preferredThinkingEffort?: string;
+  readonly preferredThinkingEffortSource?: 'model_usage' | 'model_override';
+  readonly thinkingCapabilityKnown?: boolean;
   readonly alwaysThinking: boolean;
   readonly providerType?: string;
   readonly providerName: string;
