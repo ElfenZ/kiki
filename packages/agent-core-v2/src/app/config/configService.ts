@@ -21,6 +21,7 @@ import {
   type ConfigSchema,
   type ConfigSection,
   type ConfigSectionRegisteredEvent,
+  type ConfigUserWriteCheck,
   type ConfigChangeSource,
   type EnvBinding,
   type RegisterSectionOptions,
@@ -746,6 +747,7 @@ export class ConfigService extends Disposable implements IConfigService {
     sections: Readonly<Record<string, unknown>>,
     target: ConfigTarget = ConfigTarget.User,
     expectedValues?: Readonly<Record<string, unknown>>,
+    checkUserWrite?: ConfigUserWriteCheck,
   ): Promise<void> {
     await this.ready;
     const domains = Object.keys(sections);
@@ -779,7 +781,7 @@ export class ConfigService extends Disposable implements IConfigService {
             stagedRaw[domain] = stripped;
           }
         }
-      }, true);
+      }, true, checkUserWrite);
       this.rebuildEffective('set', domains);
     });
   }
@@ -803,6 +805,23 @@ export class ConfigService extends Disposable implements IConfigService {
       merged[key] = entries;
     }
     return merged;
+  }
+
+  private userWriteCandidate(domains: readonly string[], raw: ResolvedConfig, home: ResolvedConfig): Pick<IConfigService, 'get' | 'origins'> {
+    const validated = { ...this.validated };
+    for (const domain of domains) {
+      validated[domain] = raw[domain] === undefined
+        ? this.registry.defaultValue(domain)
+        : this.validateSection(domain, raw[domain], false, this.validated[domain]);
+    }
+    const effective = { ...validated };
+    this.applySectionEnvBindings(effective, false);
+    this.applyEnvOverlay(effective, false);
+    const values = { ...effective, ...this.memory };
+    return {
+      get: <T>(domain: string) => values[domain] as T,
+      origins: (domain) => leafOrigins(values[domain], this.baseRaw[domain], home[domain], validated[domain], this.memory[domain], new Set(), this.presetRaw[domain], this.localRaw[domain]),
+    };
   }
 
   private validateLayeredWrite(domain: string, value: unknown): unknown {
@@ -1338,10 +1357,11 @@ export class ConfigService extends Disposable implements IConfigService {
     domains: readonly string[],
     rebase: (stagedRaw: ResolvedConfig, stagedRawSnake: ResolvedConfig) => void,
     replaceSecrets = false,
+    checkUserWrite?: ConfigUserWriteCheck,
   ): Promise<void> {
     this.assertPersistable();
     try {
-      await this.persistDomainsGuarded(this.documentStore, domains, rebase, replaceSecrets);
+      await this.persistDomainsGuarded(this.documentStore, domains, rebase, replaceSecrets, checkUserWrite);
     } catch (error) {
       if (error instanceof Error2 && error.details?.['reason'] === 'write_conflict') {
         this.log.warn('config write conflicted with an external edit; using latest disk values', { domains });
@@ -1357,6 +1377,7 @@ export class ConfigService extends Disposable implements IConfigService {
     domains: readonly string[],
     rebase: (stagedRaw: ResolvedConfig, stagedRawSnake: ResolvedConfig) => void,
     replaceSecrets: boolean,
+    checkUserWrite?: ConfigUserWriteCheck,
   ): Promise<void> {
     let config: ResolvedConfig = {};
     let credentials: ResolvedConfig = {};
@@ -1400,6 +1421,13 @@ export class ConfigService extends Disposable implements IConfigService {
       }
       applySectionToToml(stagedRawSnake, domain, stagedRaw[domain], this.registry);
     }
+    const layered = this.bootstrap.space !== undefined || this.bootstrap.baseConfigDocumentStore !== undefined || Object.keys(this.localSnake).length > 0;
+    const homeRaw = layered ? transformTomlData(stagedRawSnake, this.registry) : stagedRaw;
+    const rawSnake = layered
+      ? this.mergeLayers(this.mergeLayers(this.mergeLayers(this.presetSnake, this.baseSnake), stagedRawSnake), this.localSnake)
+      : stagedRawSnake;
+    const raw = layered ? transformTomlData(rawSnake, this.registry) : stagedRaw;
+    if (checkUserWrite !== undefined) await checkUserWrite(this.userWriteCandidate(domains, raw, homeRaw));
     const separated = splitConfigCredentials(stagedRawSnake);
     let writtenCredentials: string | undefined;
     try {
@@ -1425,12 +1453,9 @@ export class ConfigService extends Disposable implements IConfigService {
       throw error;
     }
     this.homeSnake = cloneRecord(stagedRawSnake);
-    const layered = this.bootstrap.space !== undefined || this.bootstrap.baseConfigDocumentStore !== undefined || Object.keys(this.localSnake).length > 0;
-    this.homeRaw = layered ? transformTomlData(this.homeSnake, this.registry) : stagedRaw;
-    this.rawSnake = layered
-      ? this.mergeLayers(this.mergeLayers(this.mergeLayers(this.presetSnake, this.baseSnake), stagedRawSnake), this.localSnake)
-      : stagedRawSnake;
-    this.raw = layered ? transformTomlData(this.rawSnake, this.registry) : stagedRaw;
+    this.homeRaw = homeRaw;
+    this.rawSnake = rawSnake;
+    this.raw = raw;
   }
 
   private async persistLocalDomains(

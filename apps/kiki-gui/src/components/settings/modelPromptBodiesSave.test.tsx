@@ -52,6 +52,7 @@ vi.mock('../../state/connection', () => ({
       updateModel, setSubagentDefaultModel, setFastModel, listRecipes, getRecipe, previewRecipe, installRecipe,
     },
     config: CONNECTION,
+    meta: { server_id: 'fixture-server', current_space_id: 'main' },
   }),
 }));
 
@@ -824,11 +825,11 @@ describe('the model page owns every Recipe reference commit', () => {
     expect(updateModel).toHaveBeenCalledTimes(1);
     const patch = updateModel.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(patch).toMatchObject({
-      recipe: 'inst-imported',
       recipe_options: { safe: true, fast: true, legacy: true },
       cognition: { overlay: { text: 'Body saved with recipe options.\n' } },
       base_revision: 'rev-7',
     });
+    expect(patch).not.toHaveProperty('recipe');
     expect(stored().recipe).toBe('inst-imported');
     expect(stored().recipe_options).toEqual({ safe: true, fast: true, legacy: true });
     expect(stored().parameters).toEqual(initial.parameters);

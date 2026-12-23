@@ -87,13 +87,13 @@ steering_interval_steps = 0
 
 包还可携带 [脚本 hooks](./hooks.md#recipe-脚本-hooks)。检查 `preview.hooks`，取得用户明确的安装同意后，才能为含脚本包发送 `consent: true`；不能根据 `consent_required` 自动同意。下例没有脚本，不增加脚本确认。
 
-要预览并绑定本地包，请按 [Recipe 安装步骤](./recipes.md#安装与选择)在模型编辑器中操作。同页也给出了 Kiki 源码仓库内使用私有 Klient 客户端的示例。
+要预览并绑定本地包，请按 [Recipe 安装步骤](./recipes.md#安装与选择)在模型编辑器的**Recipe** 标签中操作。同页也给出了 Kiki 源码仓库内使用私有 Klient 客户端的示例。
 
 模型的 `recipe` 也可引用本地文件或包目录，例如 `./focus/recipe.toml`。相对路径以声明该引用的配置为基准：继承来的引用仍按主空间配置目录解析，本地覆盖则按当前配置目录解析。绝对路径保持原含义。
 
 Profile 可引用同一已安装包，或一份本地 Recipe 文件，且不改变全局模型。在 Markdown Frontmatter 中写 `recipe: installation:<已安装 id>`（也可直接写安装 id）；id 来自 `install` 返回值。本地文件或包目录同样可用：`recipe: ./focus/recipe.toml`，或绝对路径。Profile 的相对路径按自身文件所在目录解析，并在绑定时直接读取。
 
-模型的 Recipe 可用 `recipe_options = { research = true }` 选择正文选项，profile 的 Recipe 可在 frontmatter 中用 `recipe_options:` 选择；agent 文件的 `model_profiles` 条目也可以声明 `recipe_options`，当实际绑定的模型匹配该条目时覆盖选项（适合只在特定角色+模型组合下开启某项开关，例如为审查角色上的特定模型开启 `parent_steering` 门控）。未写选择时使用选项的 `default`。选择了未知 id 时正文保持不变，只生成配置诊断。在 GUI 中，现有模型编辑器和声明了 Recipe 的 profile 现有编辑位置会把这些选项显示为复选框。
+模型的 Recipe 可用 `recipe_options = { research = true }` 选择正文选项，profile 的 Recipe 可在 frontmatter 中用 `recipe_options:` 选择；agent 文件的 `model_profiles` 条目也可以声明 `recipe_options`，当实际绑定的模型匹配该条目时覆盖选项（适合只在特定角色+模型组合下开启某项开关，例如为审查角色上的特定模型开启 `parent_steering` 门控）。未写选择时使用选项的 `default`。选择了未知 id 时正文保持不变，只生成配置诊断。在 GUI 中，模型编辑器的**Recipe** 标签和声明了 Recipe 的 profile 编辑位置会用开关列出这些选项；模型上的选择随模型保存生效。
 
 不改变绑定即可查看生效的选项值：REST 使用 `GET /api/recipes/{id}?recipe_options=<经过 URL 编码的 JSON 布尔映射>`。
 

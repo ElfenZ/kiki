@@ -113,7 +113,7 @@ export function ProviderDialogActions({ children }: { children?: ReactNode }) {
   const dialog = useProviderDialog();
   if (dialog === null) return <>{children}</>;
   return (
-    <footer data-provider-dialog-actions className="shrink-0 sticky bottom-0 z-10 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-hairline bg-panel px-5 py-3">
+    <footer data-provider-dialog-actions className="shrink-0 sticky bottom-0 z-10 -mx-5 flex flex-wrap items-center justify-end gap-2 border-t border-hairline bg-panel px-5 py-3 pointer-coarse:[&_button]:min-h-11">
       <button type="button" className={SECONDARY_BUTTON} disabled={dialog.writeLock.busy} onClick={dialog.close}>{t('common.cancel')}</button>
       {children}
     </footer>

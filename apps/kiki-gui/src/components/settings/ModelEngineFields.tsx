@@ -68,6 +68,16 @@ export class ModelEngineFieldError extends Error {
   }
 }
 
+function mergePromptForm(stored: unknown, before: unknown, edited: unknown): unknown {
+  if (JSON.stringify(before) === JSON.stringify(edited)) return stored;
+  const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!record(before) || !record(edited)) return edited;
+  const current = record(stored) ? stored : {};
+  const keys = Object.keys({ ...current, ...before, ...edited });
+  return Object.fromEntries(keys.map((key) => [key, mergePromptForm(current[key], before[key], edited[key])])
+    .filter(([, value]) => value !== undefined));
+}
+
 /** Only the changed fields; an emptied field is sent as null so the key is removed. */
 export function modelEnginePatch(draft: ModelEngineDraft, baseline: ModelEngineDraft): PatchModelRequest {
   const patch: Record<string, unknown> = {};
@@ -75,7 +85,7 @@ export function modelEnginePatch(draft: ModelEngineDraft, baseline: ModelEngineD
     const text = (draft[field] as string).trim();
     if (text === (baseline[field] as string).trim()) return;
     if (text === '') { patch[wire] = null; return; }
-    if (!/^\d+$/.test(text) || Number(text) < 1) throw new ModelEngineFieldError(field, 'count');
+    if (!/^\d+$/.test(text) || (Number(text) < 1 || !Number.isSafeInteger(Number(text)))) throw new ModelEngineFieldError(field, 'count');
     patch[wire] = Number(text);
   };
   const word = (field: EngineField, wire: string) => {
@@ -96,9 +106,15 @@ export function modelEnginePatch(draft: ModelEngineDraft, baseline: ModelEngineD
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { throw new ModelEngineFieldError(field, 'json'); }
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new ModelEngineFieldError(field, 'object');
+    if ((field === 'cognition' || field === 'promptOverrides') && !draft[field].rawActive) {
+      const previous = content(baseline);
+      const raw = baseline[field].raw.trim();
+      parsed = mergePromptForm(raw === '' ? {} : JSON.parse(raw), previous.trim() === '' ? {} : JSON.parse(previous), parsed);
+    }
     if (field === 'cognition') modelCognitionSchema.parse(parsed);
     if (field === 'promptOverrides') modelPromptOverridesSchema.parse(parsed);
-    patch[wire] = Object.keys(parsed).length === 0 ? null : parsed;
+    patch[wire] = Object.keys(parsed as object).length === 0 ? null : parsed;
+
   };
   if (JSON.stringify(draft.aliases) !== JSON.stringify(baseline.aliases)) {
     patch['aliases'] = draft.aliases.length === 0 ? null : draft.aliases;
@@ -123,13 +139,14 @@ const TABLES = [
   { field: 'overrides', label: 'st.modelEngine.overrides', help: 'st.modelEngine.overridesHelp' },
 ] as const;
 
-export function ModelEngineFields({ modelId, value, onChange, issue, part = 'engine', disabled = false }: {
+export function ModelEngineFields({ modelId, value, onChange, issue, part = 'engine', disabled = false, hideSizes = false }: {
   modelId: string;
   /**
    * `engine`: aliases, size limits, thinking keys and the raw request tables.
    * `prompts`: the structured prompt objects, which belong with the prose.
    */
   part?: 'engine' | 'prompts';
+  hideSizes?: boolean;
   value: ModelEngineDraft;
   onChange: (next: ModelEngineDraft) => void;
   disabled?: boolean;
@@ -226,10 +243,10 @@ export function ModelEngineFields({ modelId, value, onChange, issue, part = 'eng
           ariaLabel={t('st.modelEngine.aliasesAria', { model: modelId })}
           addPlaceholder={t('st.chips.addPlaceholder')} removeLabel={(alias) => t('st.chips.removeAria', { value: alias })} />
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      {hideSizes ? null : <div className="grid gap-3 sm:grid-cols-2">
         {numberField('maxInputSize', t('st.modelEngine.maxInput'))}
         {numberField('maxOutputSize', t('st.modelEngine.maxOutput'))}
-      </div>
+      </div>}
       <div className="grid gap-3 sm:grid-cols-3">
         {textField('offEffort', t('st.modelEngine.offEffort'))}
         {textField('reasoningKey', t('st.modelEngine.reasoningKey'))}

@@ -23,8 +23,10 @@ import { useI18n } from '../../i18n';
 import { useRecipeList, useRecipeMutation } from '../../lib/recipeQueries';
 import { recipeRevisionShort } from '../../lib/recipes';
 import { useConnection } from '../../state/connection';
+import { useGuardedNavigate } from '../dirtyGuard';
 import { FeedbackLine, type Feedback } from '../controls';
 import { RecipeAuthorWorkbench, RecipeForkChoice } from './RecipeAuthorWorkbench';
+import { RecipeDetailBody } from './RecipeDetailBody';
 import { RecipeStudio } from './RecipeStudio';
 
 const SECONDARY = 'rounded-md border border-hairline bg-paper px-3 py-1.5 text-[12px] text-ink-soft transition-colors hover:border-hairline-strong hover:text-ink disabled:cursor-not-allowed disabled:opacity-50';
@@ -36,7 +38,7 @@ type RecipeView =
   | { kind: 'author'; installationId: string }
   | { kind: 'fork'; installationId: string };
 
-export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId, disabled = false, onDraftChange }: {
+export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId, appliedRevision, draftId, disabled = false, onDraftChange }: {
   modelId: string;
   /** Named wherever a commit would otherwise be anonymous. */
   modelName: string;
@@ -44,6 +46,9 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
   onCommitRecipe: (recipe: string | null) => Promise<void>;
   /** The bound installation, or undefined when the model has none. */
   appliedId: string | undefined;
+  appliedRevision?: string;
+  /** Set by the provider editor; null means restore manual on save. */
+  draftId?: string | null;
   disabled?: boolean;
   /**
    * Whether a package is being authored with unsaved words.
@@ -54,6 +59,7 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
   onDraftChange?: (dirty: boolean) => void;
 }) {
   const { t, locale } = useI18n();
+  const navigate = useGuardedNavigate();
   const [view, setView] = useState<RecipeView>({ kind: 'summary' });
   const [forked, setForked] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<Feedback>(null);
@@ -61,11 +67,15 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
   useEffect(() => { onDraftChange?.(authorDirty); }, [authorDirty, onDraftChange]);
   const listQuery = useRecipeList();
   const installed = listQuery.data ?? [];
-  const bound = installed.find((entry) => entry.installation_id === appliedId);
+  const staged = draftId !== undefined;
+  const shownId = staged ? draftId ?? undefined : appliedId;
+  const bound = installed.find((entry) => entry.installation_id === shownId);
+  const libraryPath = recipeSettingsPath(shownId);
   // A binding whose package is missing must not read as "no Recipe": the model
   // still points at something, and silently presenting that as manual settings
   // would be a false statement about what runs.
-  const dangling = appliedId !== undefined && bound === undefined && !listQuery.isPending;
+  const resolvedBinding = shownId !== undefined && shownId === appliedId && appliedRevision !== undefined;
+  const dangling = shownId !== undefined && bound === undefined && !resolvedBinding && listQuery.isSuccess;
 
   // Apply and detach are explicit commits, owned by the model page so its
   // pending fields and the reference share one revision-checked write.
@@ -97,6 +107,15 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
     },
   );
 
+  const choose = async (installationId: string | null) => {
+    if (!staged) {
+      if (installationId === null) await restoreManual.mutateAsync(undefined);
+      else await apply.mutateAsync(installationId);
+      return;
+    }
+    await onCommitRecipe(installationId);
+    setView({ kind: 'summary' });
+  };
 
   if (view.kind === 'studio') {
     return (
@@ -104,17 +123,21 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
         modelId={modelId}
         modelName={modelName}
         appliedId={appliedId}
-        onApply={async (installationId) => { await apply.mutateAsync(installationId); }}
+        staged={staged}
+        selectedBinding={shownId}
+        onApply={choose}
         onClose={() => { setView({ kind: 'summary' }); }}
         onCustomize={(installationId) => { setView({ kind: 'fork', installationId }); }}
-        onShowManual={() => { restoreManual.mutate(undefined); }}
+        onShowManual={() => { void choose(null).catch(() => {}); }}
       />
     );
   }
 
   if (view.kind === 'author' || view.kind === 'fork') {
     return (
+      <>
       <RecipeAuthorRoute
+        key={view.installationId}
         installationId={view.installationId}
         // Saving finishes the editing the package was opened for, so it returns
         // to the model row. A fork is not a save and does not come here.
@@ -123,26 +146,40 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
         onDirtyChange={setAuthorDirty}
         onFeedback={setFeedback}
       />
+      <FeedbackLine feedback={feedback} />
+      </>
     );
   }
 
   return (
     <div className="min-w-0 space-y-3" data-model-recipe={modelId}>
 
-      {appliedId === undefined ? (
+      {staged && shownId !== appliedId ? (
+        <p className="text-xs leading-5 text-ink-soft" data-recipe-applied-binding>{t('st.modelEditor.recipeApplied', {
+          name: installed.find((entry) => entry.installation_id === appliedId)?.name ?? appliedId ?? t('st.modelEditor.recipeManual'),
+        })}</p>
+      ) : null}
+      {listQuery.isError && shownId !== undefined && !resolvedBinding ? (
+        <FeedbackLine feedback={{ tone: 'error', text: t('st.recipe.listFailed', { detail: errorText(locale, listQuery.error) }) }} />
+      ) : shownId === undefined ? (
         <p className="text-[12px] leading-5 text-ink-soft" data-recipe-state-manual>
-          {t('st.recipe.manualNotice')}
+          {t(staged && appliedId !== undefined ? 'st.modelEditor.recipeManualAfterSave' : 'st.recipe.manualNotice')}
         </p>
       ) : dangling ? (
         <p role="alert" className="text-[12px] leading-5 text-amber-ink" data-recipe-state-dangling>
           {t('st.recipe.dangling')}
         </p>
-      ) : bound === undefined ? null : (
-        <div className="space-y-1" data-recipe-state-bound>
+      ) : bound === undefined ? resolvedBinding ? (
+        <div className="space-y-1" data-recipe-state-bound="applied">
+          <p className="break-all text-[13px] text-ink" data-recipe-bound-name>{shownId}</p>
+          <p className="font-mono text-[11.5px] text-ink-faint" data-recipe-bound-version>{recipeRevisionShort(appliedRevision)}</p>
+        </div>
+      ) : null : (
+        <div className="space-y-1" data-recipe-state-bound={shownId === appliedId ? 'applied' : 'draft'}>
           {/* The package name is the headline, not its TOML path. */}
           <p className="font-display text-[18px] leading-7 text-ink" data-recipe-bound-name>{bound.name}</p>
           <p className="font-mono text-[11.5px] text-ink-faint" data-recipe-bound-version>
-            {bound.version} · {recipeRevisionShort(bound.revision)} ·{' '}
+            {bound.version} · {recipeRevisionShort(shownId === appliedId ? appliedRevision ?? bound.revision : bound.revision)} ·{' '}
             {bound.update_mode === 'follow' ? t('st.recipe.modeFollow') : t('st.recipe.modePinned')}
           </p>
           {bound.description === undefined ? null : (
@@ -165,18 +202,19 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
         <button type="button" className={SECONDARY} disabled={disabled || apply.isPending}
           data-recipe-open-studio
           onClick={() => { setFeedback(null); setView({ kind: 'studio' }); }}>
-          {t(appliedId === undefined ? 'st.recipe.choose' : 'st.recipe.changeRecipe')}
+          {t(shownId === undefined ? 'st.recipe.choose' : 'st.recipe.changeRecipe')}
         </button>
-        {appliedId === undefined ? null : (
+        {shownId === undefined ? null : (
           <>
-            <button type="button" className={SECONDARY} disabled={disabled}
+            <button type="button" className={SECONDARY}
               data-recipe-open-package
-              onClick={() => { setFeedback(null); setView({ kind: 'author', installationId: appliedId }); }}>
+              disabled={disabled}
+              onClick={() => { setFeedback(null); setView({ kind: 'author', installationId: shownId }); }}>
               {t('st.recipe.viewRecipe')}
             </button>
             <button type="button" className={SECONDARY} disabled={disabled || restoreManual.isPending}
               data-recipe-restore
-              onClick={() => { restoreManual.mutate(undefined); }}>
+              onClick={() => { void choose(null).catch(() => {}); }}>
               {t('st.recipe.restoreManual')}
             </button>
           </>
@@ -186,13 +224,18 @@ export function ModelRecipeField({ modelId, modelName, onCommitRecipe, appliedId
           link, not a nested view: the library is where a package is managed
           for every model, and leaving the model editor for it is the point.
         */}
-        <Link to={appliedId === undefined ? recipeSettingsPath() : recipeSettingsPath(appliedId)}
+        <Link to={libraryPath} onClick={(event) => {
+          if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          void navigate(libraryPath);
+        }}
           className="text-[12px] text-ink-soft underline decoration-ink/20 underline-offset-4 hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/40"
           data-recipe-open-library>
           {t('st.recipe.openInLibrary')}
         </Link>
       </div>
 
+      {staged ? <p className="text-xs leading-5 text-ink-soft">{t('st.modelEditor.recipePackageWrites')}</p> : null}
       <FeedbackLine feedback={feedback} />
       {forked === null ? null : (
         <p className="text-[12px] leading-5 text-ink-soft" data-recipe-fork-note>{t('st.recipe.forkNotBound')}</p>
@@ -279,6 +322,7 @@ function RecipeAuthorRoute({ installationId, onSaved, onBack, onDirtyChange, onF
   if (!detail.editable && forkedId === null) {
     return (
       <div className="min-w-0 space-y-4" data-recipe-author-route={installationId}>
+        <RecipeDetailBody detail={detail} />
         <RecipeForkChoice onFork={(mode) => { fork.mutate(mode); }} />
         <button type="button" className={SECONDARY} onClick={onBack}>{t('st.recipe.back')}</button>
       </div>

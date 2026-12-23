@@ -12,7 +12,7 @@ import {
 } from '../fixtures/provider-management.scenario.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = join(root, '.tmp', 'visual-proof', 'provider-management');
+const output = fileURLToPath(new URL('../../../.tmp/provider-model-visual/', import.meta.url));
 const locale = 'zh';
 const viewportFilter = process.argv.find((arg) => arg.startsWith('--viewport='))?.slice('--viewport='.length);
 const viewports = [[1440, 900], [1280, 720], [390, 844]].filter(([width, height]) =>
@@ -21,6 +21,13 @@ assert.ok(viewports.length > 0, `Unknown viewport: ${viewportFilter}`);
 const settingsPath = '/settings/ai?tab=providers';
 const listSelector = '[data-connection-list]';
 const exact = (name) => ({ name, exact: true });
+const modelTabContent = {
+  basic: '[data-provider-focus="modelId"]',
+  prompts: '[data-model-prompt-bodies]',
+  recipe: '[data-model-recipe] [data-recipe-state-manual]',
+  advanced: '[data-model-pricing-model] input',
+};
+const modelTabs = Object.keys(modelTabContent);
 
 function mutation(request, path) {
   if (['GET', 'OPTIONS', 'HEAD'].includes(request.method())) return undefined;
@@ -33,7 +40,8 @@ function mutation(request, path) {
     const write = procedures.find((item) => item && (
       (item.service === 'modelCatalogMutation' && !['readProvider', 'readModel'].includes(item.method)) ||
       (item.service === 'modelResolver' && item.method === 'setDefaultModel') ||
-      (item.service === 'config' && /^(?:set|apply|patch|update)/i.test(item.method))
+      (item.service === 'configService' && item.method !== 'inspect') ||
+      (item.service === 'recipeService' && /^(?:install|update|fork|save|remove|add)/i.test(item.method))
     ));
     if (write) return `${write.service}.${write.method}`;
   }
@@ -108,6 +116,72 @@ const hitTest = (el) => {
   const { x, y, width, height } = el.getBoundingClientRect();
   return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
 };
+
+async function assertAboveFooter(control) {
+  const evidence = await control.evaluate((el) => {
+    const { left, top, right, bottom } = el.getBoundingClientRect();
+    const footer = el.closest('[role="dialog"]').querySelector('[data-provider-dialog-actions]');
+    const footerTop = footer.getBoundingClientRect().top;
+    const x = (left + right) / 2;
+    const hits = [top + 1, (top + bottom) / 2, bottom - 1]
+      .map((y) => el.contains(document.elementFromPoint(x, y)));
+    return { top, bottom, footerTop, hits };
+  });
+  assert.ok(evidence.bottom <= evidence.footerTop + 1 && evidence.hits.every(Boolean),
+    `model control is clipped or covered by the save bar: ${JSON.stringify(evidence)}`);
+}
+
+async function selectedModelPanel(tab) {
+  const page = tab.page();
+  await tab.and(page.locator('[aria-selected="true"]')).waitFor();
+  const id = await tab.getAttribute('aria-controls');
+  assert.ok(id, 'model tab must be linked to a panel');
+  const panel = page.locator(`[role="tabpanel"][id=${JSON.stringify(id)}]`);
+  await panel.waitFor();
+  assert.equal(await panel.getAttribute('aria-labelledby'), await tab.getAttribute('id'));
+  return panel;
+}
+
+async function walkModelTabs(page, edit, detail, { act, touch, shot }) {
+  const modelTab = (name) => detail.locator(`[role="tab"][data-provider-model-tab="${name}"]`);
+  const tabList = detail.getByRole('tablist').filter({ has: page.locator('[data-provider-model-tab="basic"]') });
+  assert.deepEqual(await tabList.getByRole('tab').evaluateAll((nodes) => nodes.map((el) => el.dataset.providerModelTab)), modelTabs);
+  await selectedModelPanel(modelTab('basic'));
+
+  if (touch) {
+    await page.locator('html[data-input="touch"]').waitFor();
+    for (const name of modelTabs) {
+      const target = modelTab(name);
+      assert.ok((await target.boundingBox()).height >= 44, `${name} tab must have a 44px touch target`);
+      await act(target);
+      await selectedModelPanel(target);
+    }
+    await act(modelTab('basic'));
+  }
+  const save = edit.locator('[data-provider-save]');
+  assert.equal(await save.count(), 1, 'model editor must use the provider Save action');
+  await modelTab('basic').focus();
+  for (const [index, name] of modelTabs.entries()) {
+    const target = modelTab(name);
+    if (index > 0) {
+      await page.keyboard.press('ArrowRight');
+      await detail.locator(`[data-provider-model-tab="${name}"]:focus-visible`).waitFor();
+    }
+    const panel = await selectedModelPanel(target);
+    await panel.locator(modelTabContent[name]).waitFor();
+    assert.equal(await panel.locator('[data-provider-save]').count(), 0);
+    await noOverflow(edit);
+    await shot(`model-editor-${name}`);
+  }
+
+  const advanced = await selectedModelPanel(modelTab('advanced'));
+  const last = advanced.locator('button:visible:enabled, input:visible:enabled, textarea:visible:enabled, select:visible:enabled, a[href]:visible, summary:visible').last();
+  const detailView = edit.locator('[data-provider-model-detail-view="active"]');
+  await detailView.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await assertAboveFooter(last);
+  assert.ok(await save.evaluate(hitTest), 'the overall save bar must still be reachable at the bottom');
+  await shot('model-editor-advanced-bottom');
+}
 
 async function fullRows(list) {
   return list.evaluate((el) => {
@@ -364,15 +438,30 @@ async function walkDialogs(page, width, touch, shot, list, manage, act, verify) 
   await savedSummary.getByText(/GPT.*gpt-6\.2-astra.*OpenAI.*models\.dev/).waitFor();
   await noOverflow(edit);
   await shot('03e-partial-reference-summary');
-  await act(detailTab('advanced'));
-  await detail.locator('[data-generation-editor]').waitFor();
-  const billingSave = detail.getByRole('button', exact('保存计费模型'));
-  await billingSave.scrollIntoViewIfNeeded();
-  await verify('saved-advanced-bottom', async () => {
-    assert.ok(await billingSave.evaluate(hitTest), 'saved model billing control must not be covered by the footer');
-    await noOverflow(edit);
+  await verify('model-editor-tabs-and-footer', () => walkModelTabs(page, edit, detail, { act, touch, shot }));
+  await verify('advanced-validation-focus', async () => {
+    await act(detailTab('advanced'));
+    const sampling = detail.locator('[data-advanced^="model-sampling-"]');
+    await act(sampling.getByRole('button', { name: '采样参数', exact: true, expanded: false }));
+    const topP = sampling.locator('[data-model-detail-field="generation:top_p"]');
+    const mode = topP.locator('[data-param-mode]').getByRole('button');
+    const setMode = async (value) => {
+      await act(mode);
+      await act(page.locator(`[role="option"][data-option-value="${value}"]`));
+    };
+    await setMode('custom');
+    await topP.getByRole('spinbutton').fill('2');
+    await act(detailTab('prompts'));
+    await act(edit.locator('[data-provider-save]'));
+    const advanced = await selectedModelPanel(detailTab('advanced'));
+    const error = '[data-model-detail-error][data-field="generation:top_p"]';
+    await advanced.locator(error).waitFor();
+    const focusedTarget = advanced.locator(`[data-model-detail-field="generation:top_p"] :focus, ${error}:focus`);
+    await focusedTarget.waitFor();
+    await assertAboveFooter(focusedTarget);
+    await shot('model-editor-invalid-generation-focus');
+    await setMode('inherit');
   });
-  await shot('03c-saved-model-advanced-bottom');
   await open(modelRow('GPT-6.3 Sol'));
   assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), SOL_ID);
   assert.deepEqual(await limits(), SOL_LIMITS, SOL_ID);
@@ -430,10 +519,30 @@ async function walkDialogs(page, width, touch, shot, list, manage, act, verify) 
   await shot('04b-astra-capacity-and-labels');
   await act(detailTab('advanced'));
   await detail.locator('[data-provider-focus="images"]').waitFor();
-  await detail.getByText('保存供应商后可设置默认请求参数和计费模型。', { exact: true }).scrollIntoViewIfNeeded();
   await shot('04c-draft-model-advanced-bottom');
   await act(detailTab('basic'));
   await capacity[0].waitFor();
+
+  await verify('model-validation-focus', async () => {
+    // New models require a positive context size. Saving from another model
+    // and tab must bring back the invalid row and focus its field.
+    await capacity[0].focus();
+    await capacity[0].press('Control+a');
+    await capacity[0].press('Backspace');
+    assert.equal(await capacity[0].inputValue(), '', 'context must be blank before saving');
+    await open(modelRow('GPT-6.3 Sol'));
+    await act(detailTab('recipe'));
+    await selectedModelPanel(detailTab('recipe'));
+    await act(edit.locator('[data-provider-save]'));
+    await selectedModelPanel(detailTab('basic'));
+    const input = detail.locator('[data-provider-focus="modelContext"]:focus');
+    await input.waitFor();
+    assert.equal(await detail.locator('[data-provider-focus="modelId"]').inputValue(), ASTRA_ID);
+    await tab(edit, 'models').locator('[data-provider-tab-error]').waitFor();
+    await assertAboveFooter(input);
+    await shot('model-editor-validation-focus');
+    await capacity[0].fill(String(ASTRA_LIMITS.context));
+  });
   await act(detail.getByRole('button', exact('收起')));
   await detail.waitFor({ state: 'hidden' });
   await focused(models, '[data-provider-model-row]');
@@ -554,7 +663,7 @@ async function main() {
   let browser;
   try {
     vite = await createServer({ root, cacheDir: join(output, 'vite-cache'), envFile: false,
-      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false } });
+      server: { host: '127.0.0.1', port: 0, watch: null, hmr: false, strictPort: true } });
     await vite.listen();
     const web = `http://127.0.0.1:${vite.httpServer.address().port}`;
     const url = new URL(settingsPath, web);

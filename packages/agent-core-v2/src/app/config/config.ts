@@ -193,6 +193,8 @@ export interface ConfigInspectValue<T = unknown> {
   readonly memoryValue: T | undefined;
 }
 
+export type ConfigUserWriteCheck = (candidate: Pick<IConfigService, 'get' | 'origins'>) => Promise<void>;
+
 export interface IConfigService {
   readonly _serviceBrand: undefined;
 
@@ -216,6 +218,7 @@ export interface IConfigService {
     sections: Readonly<Record<string, unknown>>,
     target?: ConfigTarget,
     expectedValues?: Readonly<Record<string, unknown>>,
+    checkUserWrite?: ConfigUserWriteCheck,
   ): Promise<void>;
   reload(): Promise<void>;
   previewModelGenerationMigration?(): Promise<{

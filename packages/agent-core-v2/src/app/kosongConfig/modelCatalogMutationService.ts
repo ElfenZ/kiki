@@ -28,7 +28,7 @@ import { composeRecipeLayers, recipeReferences } from '#/app/recipes/recipeOverl
 import { Error2, ErrorCodes } from '#/errors';
 import { LifecycleScope } from '#/app/scopes';
 import { ScopeActivation, registerScopedService } from '#/_base/di/scope';
-import { ConfigTarget, IConfigService, type ConfigDiagnostic } from '#/app/config/config';
+import { ConfigTarget, IConfigService, type ConfigDiagnostic, type ConfigUserWriteCheck } from '#/app/config/config';
 import { deepEqual } from '#/_base/utils/recordDiff';
 import { withoutUndefined } from '#/app/config/configPure';
 import { camelToSnake, transformPlainObject } from '#/app/config/toml';
@@ -137,7 +137,7 @@ function effectiveProvidersOf(config: IConfigService): ProvidersSection {
   return config.get<ProvidersSection>(PROVIDERS_SECTION) ?? {};
 }
 
-function effectiveModelsOf(config: IConfigService): ModelsSection {
+function effectiveModelsOf(config: Pick<IConfigService, 'get'>): ModelsSection {
   return config.get<ModelsSection>(MODELS_SECTION) ?? {};
 }
 
@@ -835,10 +835,15 @@ export class ModelCatalogMutationService
       if (effort !== record.defaultEffort || !deepEqual(supported, record.supportEfforts)) {
         assertModelDefaultEffort(effort, supported);
       }
-      if (typeof request.recipe === 'string' && request.recipe !== 'off') {
-        if (this.recipes === undefined) throw new Error2(ErrorCodes.VALIDATION_FAILED, 'Recipe service is unavailable');
-        await this.recipes.resolve(resolveModelRecipeReference(request.recipe, id, this.config, this.bootstrap, true));
-      }
+      const checkRecipe: ConfigUserWriteCheck | undefined = request.recipe === undefined && request.recipe_options === undefined
+        ? undefined
+        : async (candidate) => {
+            const model = effectiveModelsOf(candidate)[id];
+            if (model?.recipe === undefined || model.recipe === 'off') return;
+            if (this.recipes === undefined) throw new Error2(ErrorCodes.VALIDATION_FAILED, 'Recipe service is unavailable');
+            const reference = resolveModelRecipeReference(model.recipe, id, candidate, this.bootstrap);
+            await this.recipes.resolve(reference, undefined, model.recipeOptions);
+          };
       await this.writeSections(
         { [MODELS_SECTION]: { ...models, [id]: next } },
         { [MODELS_SECTION]: localModels },
@@ -846,6 +851,7 @@ export class ModelCatalogMutationService
           conflictError('model', id, request.base_revision, this.currentModelEntity(id).revision, {
             ...this.currentModelEntity(id),
           }),
+        checkRecipe,
       );
       return this.readModel(id);
     });
@@ -1071,6 +1077,7 @@ export class ModelCatalogMutationService
     sections: Readonly<Record<string, unknown>>,
     expected?: Readonly<Record<string, unknown>>,
     onStale?: () => Error2 | Promise<Error2>,
+    checkUserWrite?: ConfigUserWriteCheck,
   ): Promise<void> {
     try {
       await this.config.replaceSections(
@@ -1079,6 +1086,7 @@ export class ModelCatalogMutationService
         expected === undefined
           ? undefined
           : Object.fromEntries(Object.entries(structuredClone(expected)).map(([domain, value]) => [domain, withoutUndefined(value)])),
+        checkUserWrite,
       );
     } catch (error) {
       if (onStale !== undefined && error instanceof Error2 && error.code === CONFIG_INVALID_ERROR_CODE) {

@@ -39,6 +39,8 @@ export function RecipeStudio({
   modelId,
   modelName,
   appliedId,
+  staged = false,
+  selectedBinding,
   onApply,
   onClose,
   onCustomize,
@@ -49,6 +51,8 @@ export function RecipeStudio({
   modelName: string;
   /** What this model uses now, so the list can mark it. */
   appliedId: string | undefined;
+  staged?: boolean;
+  selectedBinding?: string;
   /** The one write this screen performs. */
   onApply: (installationId: string) => Promise<void>;
   onClose: () => void;
@@ -187,7 +191,8 @@ export function RecipeStudio({
                       <span className="min-w-0 flex-1 truncate text-[13px] text-ink">{summary.name}</span>
                       {summary.installation_id === appliedId
                         ? <span className="shrink-0 text-[11px] text-selected-ink" data-recipe-in-use>{t('st.recipe.inUse')}</span>
-                        : null}
+                        : staged && summary.installation_id === selectedBinding
+                          ? <span className="shrink-0 text-[11px] text-selected-ink">{t('st.modelEditor.recipeNotSaved')}</span> : null}
                     </span>
                     <span className="w-full truncate font-mono text-[11px] text-ink-faint">
                       {summary.version} · {recipeRevisionShort(summary.revision)}
@@ -203,7 +208,7 @@ export function RecipeStudio({
 
       {tab === 'market' ? <RecipeMarketList onPicked={(id) => { setSelectedId(id); setNarrowPane('detail'); }} /> : null}
       {tab === 'import' ? (
-        <RecipeImportForm onInstalled={(id) => { setSelectedId(id); setNarrowPane('detail'); }} onApply={apply} />
+        <RecipeImportForm onInstalled={(id) => { setSelectedId(id); setNarrowPane('detail'); }} onApply={staged ? undefined : apply} />
       ) : null}
     </div>
   );
@@ -241,13 +246,13 @@ export function RecipeStudio({
               provides", decides, and then has to find where to say so.
             */}
             <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-2 border-t border-hairline bg-panel px-1 py-3">
-              {selected.installation_id === appliedId ? (
-                <span className="text-[12px] text-ink-soft" data-recipe-already-applied>{t('st.recipe.alreadyApplied')}</span>
+              {selected.installation_id === (staged ? selectedBinding : appliedId) ? (
+                <span className="text-[12px] text-ink-soft" data-recipe-already-applied>{t(staged && selectedBinding !== appliedId ? 'st.modelEditor.recipeNotSaved' : 'st.recipe.alreadyApplied')}</span>
               ) : (
                 <button type="button" className={PRIMARY} disabled={applying || !recipeIsSelectable(selected)}
                   data-recipe-apply={selected.installation_id}
                   onClick={() => { void apply(selected.installation_id); }}>
-                  {t(applying ? 'st.recipe.applying' : 'st.recipe.applyToModel', { model: modelName })}
+                  {t(applying ? 'st.recipe.applying' : staged ? 'st.modelEditor.recipeSelect' : 'st.recipe.applyToModel', { model: modelName })}
                 </button>
               )}
               <button type="button" className={SECONDARY} data-recipe-customize={selected.installation_id}

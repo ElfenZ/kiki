@@ -1000,6 +1000,7 @@ describe('the model page Recipe field', () => {
     installed.files['keep.md'] = 'Original steering bytes.\n';
     await render(installed.summary.installation_id);
     await click('[data-recipe-open-package]');
+    await vi.waitFor(async () => { await settle(); expect(count('[data-recipe-author-tab="source"]')).toBe(1); });
     await click('[data-recipe-author-tab="source"]');
     await typeFile('main.md', 'Published press bytes.\n');
     refuseSaveForConsent = true;

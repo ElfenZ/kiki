@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import { IRecipeSourceReader } from '@kiki/agent-core-v2/app/recipes/recipes';
 import { createKlient } from '@kiki/klient/http';
 import type { Klient } from '@kiki/klient';
 import { stringify } from 'smol-toml';
-import type { RecipeDetail, RecipePreview } from '@kiki/protocol';
+import { ErrorCode, type RecipeDetail, type RecipePreview } from '@kiki/protocol';
 import { startServer, type RunningServer } from '../src/start';
 import { TEST_HOST_IDENTITY } from './helpers/hostIdentity';
 import { authedFetch } from './helpers/auth';
@@ -28,10 +28,14 @@ it('installs over the real API, applies with model CAS, inherits and updates ato
   const source = join(home, 'package'); await mkdir(source);
   const upstream = (system: string) => stringify({ schema_version: 1, id: 'example', name: 'Example', version: '1.0.0', model: { parameters: { temperature: 0.65, service_tier: 'priority' }, auto_compact: 4096 }, options: { research: { name: 'Research', description: 'Include research guidance', default: false, append: { main: { system: { text: 'OPTION GUIDANCE' } } } } }, prompts: { system: { text: system }, steering: { text: 'COMMON STEERING' }, main: { system: { file: 'main.md' }, steering: { text: 'MAIN STEERING' } }, independent: 'off' } });
   await writeFile(join(source, 'recipe.toml'), upstream('COMMON')); await writeFile(join(source, 'main.md'), 'ORIGINAL MAIN');
-  await writeFile(join(home, 'config.toml'), stringify({ search_backend: 'minidb', search: { enabled: false }, experimental: { recipes: true, persistence_minidb_readmodel: false }, recipes: { markets: [] },
-    default_provider: 'example', default_model: 'sample', providers: { example: { type: 'openai', base_url: 'https://example.test/v1', api_key: 'EXAMPLE_TEST_KEY' } },
-    models: { sample: { provider: 'example', model: 'sample', max_context_size: 32768, parameters: { temperature: 0.1 }, cognition: { overlay: 'missing-original.md' }, prompt_overrides: { fields: { 'system.language': 'SAVED ORIGINAL' } } } } }));
-  server = await startServer({ hostIdentity: TEST_HOST_IDENTITY, host: '127.0.0.1', port: 0, homeDir: home, logLevel: 'silent' });
+  const pricingCache = join(home, 'model-pricing');
+  const pricingFile = 'model_prices_and_context_window.json';
+  await mkdir(pricingCache);
+  await copyFile(new URL(`../vendor/litellm/${pricingFile}`, import.meta.url), join(pricingCache, pricingFile));
+  await writeFile(join(home, 'config.toml'), stringify({ search: { enabled: false }, recipes: { markets: [] },
+    default_provider: 'example', default_model: 'sample', providers: { example: { type: 'openai', base_url: 'http://127.0.0.1:1/v1', api_key: 'EXAMPLE_TEST_KEY' } },
+    models: { sample: { provider: 'example', model: 'sample', max_context_size: 32768, auto_compact: 8192, parameters: { temperature: 0.1 }, cognition: { overlay: 'missing-original.md' }, prompt_overrides: { fields: { 'system.language': 'SAVED ORIGINAL' } } } } }));
+  server = await startServer({ hostIdentity: TEST_HOST_IDENTITY, host: '127.0.0.1', port: 0, homeDir: home, logLevel: 'silent', runtimeManaged: false, env: { KIKI_DISABLE_LAN_PEER_LISTENERS: '1' } });
   const base = `http://127.0.0.1:${server.port}`;
   client = createKlient({ endpoint: base, token: server.localOwnerToken });
   const response = await authedFetch(server, base, '/api/recipes:preview', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source: { locator: source } }) });
@@ -67,8 +71,10 @@ it('installs over the real API, applies with model CAS, inherits and updates ato
   expect(applied.recipe_model_binding).toMatchObject({ installation_id: installed.installation_id, revision: selected?.resolved.revision, model: { autoCompact: 4096 },
     options: [{ id: 'research', name: 'Research', description: 'Include research guidance', default: false }], option_values: { research: true } });
   expect(applied.recipe_model_binding?.diagnostics).toBeUndefined();
-  expect((await client.global.kosong.readModel('sample')).recipe_options).toEqual({ research: true });
-  await expect(client.global.kosong.updateModel('sample', { display_name: 'Concurrent', base_revision: model.revision })).rejects.toThrow();
+  expect(await client.global.kosong.readModel('sample')).toEqual(applied);
+  await expect(client.global.kosong.updateModel('sample', { display_name: 'Concurrent', base_revision: model.revision })).rejects.toMatchObject({
+    code: ErrorCode.CONFIG_REVISION_CONFLICT,
+  });
   const diagnosticApplied = await client.global.kosong.updateModel('sample', { recipe_options: { research: true, removed: true }, base_revision: applied.revision });
   expect(diagnosticApplied.recipe_options).toEqual({ research: true, removed: true });
   expect(diagnosticApplied.recipe_model_binding).toMatchObject({ installation_id: installed.installation_id, revision: diagnostic?.resolved.revision,
@@ -80,6 +86,7 @@ it('installs over the real API, applies with model CAS, inherits and updates ato
   expect(replaced.recipe_model_binding).toMatchObject({ installation_id: installed.installation_id, revision: installed.revision, option_values: { research: false },
     options: [{ id: 'research', name: 'Research', description: 'Include research guidance', default: false }] });
   expect(replaced.recipe_model_binding?.diagnostics).toBeUndefined();
+  expect(await client.global.kosong.readModel('sample')).toEqual(replaced);
   const retainedOptions = await client.global.kosong.updateModel('sample', { display_name: 'Retained', base_revision: replaced.revision });
   expect(retainedOptions.recipe_options).toEqual({ research: false });
   expect((await client.global.kosong.readModel('sample')).recipe_options).toEqual({ research: false });
@@ -99,8 +106,52 @@ it('installs over the real API, applies with model CAS, inherits and updates ato
   await expect(client.global.recipes.update({ installation_id: updated.installation_id })).rejects.toThrow();
   const retained = await client.global.recipes.get(updated.installation_id);
   expect(retained?.summary).toMatchObject({ revision: updated.revision, health: 'ready' }); expect(retained?.summary.last_error).toBeDefined();
-  const restored = await client.global.kosong.updateModel('sample', { recipe: null, base_revision: clearedOptions.revision });
-  expect(restored.recipe).toBeUndefined(); expect(restored.cognition?.overlay).toBe('missing-original.md'); expect(restored.prompt_overrides?.fields?.['system.language']).toBe('SAVED ORIGINAL');
+  const replacementSource = join(home, 'replacement');
+  await mkdir(replacementSource);
+  await writeFile(join(replacementSource, 'recipe.toml'), stringify({
+    schema_version: 1, id: 'replacement', name: 'Replacement', version: '1.0.0',
+    model: { parameters: { temperature: 0.4 } },
+    options: { brief: { name: 'Brief', default: true } },
+  }));
+  const replacementPreview = await client.global.recipes.preview({ source: { locator: replacementSource } });
+  const replacement = await client.global.recipes.install({ preview_id: replacementPreview.preview_id });
+  const oldOptions = await client.global.kosong.updateModel('sample', { recipe_options: { research: true }, base_revision: clearedOptions.revision });
+  expect((await client.global.kosong.readModel('sample')).recipe_options).toEqual({ research: true });
+  const switchPatch = { recipe: replacement.installation_id, recipe_options: null };
+  const switched = await client.global.kosong.updateModel('sample', { ...switchPatch, base_revision: oldOptions.revision });
+  expect(await client.global.kosong.readModel('sample')).toEqual(switched);
+  expect(switched.recipe).toBe(replacement.installation_id);
+  expect(switched.recipe_options).toBeUndefined();
+  expect(switched.recipe_model_binding).toMatchObject({ installation_id: replacement.installation_id, revision: replacement.revision, option_values: { brief: true } });
+  expect(switched.recipe_model_binding?.diagnostics).toBeUndefined();
+  expect(switched.effective_parameters.temperature).toBe(0.4);
+  expect(switched.parameters).toEqual(model.parameters);
+
+  const configured = await client.global.kosong.updateModel('sample', { recipe_options: { brief: false }, base_revision: switched.revision });
+  expect(configured.recipe_options).toEqual({ brief: false });
+  expect(configured.recipe_model_binding?.option_values).toEqual({ brief: false });
+  const detachPatch = { recipe: null, recipe_options: null };
+  await expect(client.global.kosong.updateModel('sample', { ...detachPatch, base_revision: switched.revision })).rejects.toMatchObject({
+    code: ErrorCode.CONFIG_REVISION_CONFLICT,
+    details: {
+      entity: 'model', id: 'sample', expected_revision: switched.revision, actual_revision: configured.revision,
+      current: { id: 'sample', recipe: replacement.installation_id, recipe_options: { brief: false }, revision: configured.revision },
+    },
+  });
+  expect(await client.global.kosong.readModel('sample')).toEqual(configured);
+
+  const restored = await client.global.kosong.updateModel('sample', { ...detachPatch, base_revision: configured.revision });
+  expect(await client.global.kosong.readModel('sample')).toEqual(restored);
+  expect(restored.recipe).toBeUndefined();
+  expect(restored.recipe_options).toBeUndefined();
+  expect(restored.recipe_model_binding).toBeUndefined();
+  expect(restored.issues.some((issue) => issue.code === 'recipe-selected')).toBe(false);
+  expect(restored.cognition).toEqual(model.cognition);
+  expect(restored.cognition_bodies?.branches).toEqual(model.cognition_bodies?.branches);
+  expect(restored.prompt_overrides).toEqual(model.prompt_overrides);
+  expect(restored.parameters).toEqual(model.parameters);
+  expect(restored.auto_compact).toBe(8192);
+  expect(restored.effective_parameters.temperature).toBe(0.1);
   const restDetail = await authedFetch(server, base, `/api/recipes/${installed.installation_id}`);
   expect((await restDetail.json() as { data: RecipeDetail }).data.summary.installation_id).toBe(installed.installation_id);
 });

@@ -20,7 +20,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ModelCatalogItem, ProviderCatalogItem } from '@kiki/protocol';
+import type { ModelCatalogItem, ProviderCatalogItem, RecipeDetail, RecipeSaveLocalInput } from '@kiki/protocol';
+import { ApiError } from '@kiki/session-core/transport';
 import type { OAuthMethodStatus } from '@kiki/klient';
 
 import { I18nProvider } from '../i18n';
@@ -39,6 +40,11 @@ const discoverProviderDraft = vi.fn();
 const getCatalogProvider = vi.fn();
 const getProviderEntity = vi.fn();
 const getModel = vi.fn();
+const listRecipes = vi.fn();
+const getRecipe = vi.fn();
+const saveLocalRecipe = vi.fn();
+const readSpace = vi.fn();
+let recipeSpaceMeta: { server_id: string; current_space_id?: string };
 const updateProvider = vi.fn();
 const updateModel = vi.fn();
 const createModel = vi.fn();
@@ -74,12 +80,16 @@ vi.mock('../state/connection', () => {
     config: {},
     scopeId: 'scope-a',
     client: {
+      klient: { rest: { homes: { detail: readSpace } } },
       listDiscoveredModels,
       refreshProvider,
       discoverProviderDraft,
       getCatalogProvider,
       getProviderEntity,
       getModel,
+      listRecipes,
+      getRecipe,
+      saveLocalRecipe,
       updateProvider,
       updateModel,
       createModel,
@@ -106,6 +116,7 @@ vi.mock('../state/connection', () => {
     connection ??= build();
     return {
       ...connection,
+      meta: recipeSpaceMeta,
       client: connectionClientOverride.current ?? connection.client,
       scopeId: connectionClientOverride.scopeId ?? connection.scopeId,
     };
@@ -165,12 +176,15 @@ const reactActEnvironment = globalThis as typeof globalThis & {
 
 beforeAll(() => {
   vi.stubGlobal('navigator', { language: 'en-US' });
+  if (HTMLElement.prototype.scrollIntoView === undefined) HTMLElement.prototype.scrollIntoView = () => {};
   reactActEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 });
 
 beforeEach(() => {
   connectionClientOverride.current = null;
   connectionClientOverride.scopeId = null;
+  recipeSpaceMeta = { server_id: 'fixture-server', current_space_id: 'main' };
+  readSpace.mockReset();
   listDiscoveredModels.mockReset().mockResolvedValue({ items: [] });
   listProviderHealth.mockReset().mockResolvedValue({ items: [] });
   testProviderConnection.mockReset();
@@ -207,6 +221,9 @@ beforeEach(() => {
     const model = (await listModels()).items.find((candidate: ModelCatalogItem) => candidate.id === id)!;
     return { ...model, provider_source: 'provider', revision: `${id}-rev-1`, issues: [] };
   });
+  listRecipes.mockReset().mockResolvedValue([]);
+  getRecipe.mockReset();
+  saveLocalRecipe.mockReset();
   updateProvider.mockReset().mockResolvedValue({ ...COLON_PROVIDER, revision: 'provider-rev-2' });
   updateModel.mockReset().mockImplementation(async (id: string) => ({
     ...(await getModel(id)),
@@ -298,8 +315,9 @@ async function renderEditor(
   )).container;
 }
 
-function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(prototype, 'value')!.set!;
   setter.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
@@ -602,56 +620,45 @@ describe('ProviderEditor save channel', () => {
     expect(updateProvider).toHaveBeenNthCalledWith(2, COLON_PROVIDER.id, { base_revision: 'provider-rev-2', base_url: 'https://updated.example.test/v1' });
   });
 
-  it.each(['details first', 'parameters first'])('saves model details, parameters and billing at successive revisions (%s)', async (order) => {
+  it('saves details, sampling and billing in one write under the original revision', async () => {
     const pending = Promise.withResolvers<void>();
     let stored = { ...(await getModel('fast')), revision: 'fast-rev-1', parameters: { temperature: 0.2 }, pricing_model: '' };
-    getModel.mockImplementation(async (id) => id === 'fast' ? stored : {
-      ...FAST_MODELS.find((item) => item.id === id), revision: `${id}-rev-1`, issues: [],
-    });
+    getModel.mockImplementation(async () => stored);
     updateModel.mockImplementation(async (_id, patch) => {
-      if (patch.base_revision !== stored.revision) throw new Error('revision conflict');
-      if (patch.parameters !== undefined) await pending.promise;
-      stored = { ...stored, ...patch, revision: `fast-rev-${updateModel.mock.calls.length + 1}` };
+      await pending.promise;
+      stored = { ...stored, ...patch, revision: 'fast-rev-2' };
       return stored;
     });
     const { container } = await renderSurface(<ConnectionsTab />);
     const dialog = await manageConnection(container, COLON_PROVIDER.id);
     await openSelectedModel(dialog, 'Fast');
-    const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail]')!;
+    const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
     const name = [...detail.querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === 'Fast')!;
     await act(async () => { setInputValue(name, 'Edited Fast'); });
     await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
-    const editor = detail.querySelector<HTMLElement>('[data-generation-editor="model:fast"]')!;
+    const parameters = detail.querySelector<HTMLElement>('[data-generation-editor="model:fast"]')!;
     await act(async () => {
-      setInputValue(editor.querySelector<HTMLInputElement>('input[type="number"]')!, '0.6');
+      setInputValue(parameters.querySelector<HTMLInputElement>('input[type="number"]')!, '0.6');
       setInputValue(detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!, 'billing/fast');
     });
-    const saveDialog = buttonByText(dialog, 'Save');
-    const saveParameters = buttonByText(editor, 'Save parameters');
-    const saveBilling = buttonByText(detail, 'Save billing model');
-    if (order === 'details first') await act(async () => { saveDialog.click(); });
-    await act(async () => {
-      saveParameters.click();
-      if (order === 'parameters first') saveDialog.click();
-      saveBilling.click();
-    });
-    expect(updateModel).toHaveBeenCalledTimes(order === 'details first' ? 2 : 1);
-    expect(saveDialog.disabled).toBe(true);
-    expect(saveBilling.disabled).toBe(true);
+    expect(updateModel).not.toHaveBeenCalled();
+    const save = buttonByText(dialog, 'Save');
+    await act(async () => { save.click(); save.click(); buttonByText(dialog, 'Cancel').click(); });
+    expect(updateModel.mock.calls).toEqual([['fast', {
+      display_name: 'Edited Fast', pricing_model: 'billing/fast', parameters: { temperature: 0.6 }, base_revision: 'fast-rev-1',
+    }]]);
+    expect(save.disabled).toBe(true);
     expect(buttonByText(dialog, 'Cancel').disabled).toBe(true);
     await act(async () => { pending.resolve(); });
-    if (order === 'parameters first') await act(async () => { saveDialog.click(); });
-    await act(async () => { saveBilling.click(); });
-    const details = { display_name: 'Edited Fast' };
-    const parameters = { parameters: { temperature: 0.6 } };
-    const patches = order === 'details first' ? [details, parameters] : [parameters, details];
-    expect(updateModel.mock.calls).toEqual([...patches, { pricing_model: 'billing/fast' }].map((patch, index) => [
-      'fast', { ...patch, base_revision: `fast-rev-${index + 1}` },
-    ]));
+    expect(dialog.isConnected).toBe(false);
   });
 
-  it('preserves the model’s advanced drafts through removal and undo, then clears them only after confirmed deletion', async () => {
-    getModel.mockResolvedValue({ ...(await getModel('fast')), parameters: { temperature: 0.2 } });
+  it('preserves a model draft through another alias, removal, an interrupted save, and undo at the same remote ID', async () => {
+    const fast = FAST_MODELS[0]!;
+    const alias = { ...fast, id: 'also-fast', display_name: 'Separate alias' };
+    listModels.mockResolvedValue({ items: [fast, alias] });
+    getModel.mockImplementation(async (id: string) => ({ ...(id === fast.id ? fast : alias), revision: `${id}-rev-1`, issues: [], parameters: { temperature: 0.2 } }));
+    updateModel.mockRejectedValueOnce(new Error('Alias update stopped'));
     const { container } = await renderSurface(<ConnectionsTab />);
     const dialog = await manageConnection(container, COLON_PROVIDER.id);
     const openFast = async () => {
@@ -659,63 +666,433 @@ describe('ProviderEditor save channel', () => {
       const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
       await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
       return {
-        detail,
         temperature: detail.querySelector<HTMLInputElement>('[data-generation-editor="model:fast"] input[type="number"]')!,
         billing: detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!,
       };
     };
-    const remove = dialog.querySelector<HTMLButtonElement>('[data-provider-model-remove][aria-label="Remove Fast"]')!;
     const first = await openFast();
     await act(async () => { setInputValue(first.temperature, '0.6'); setInputValue(first.billing, 'billing/fast'); });
-    await act(async () => { remove.click(); });
-    expect(dialog.querySelector('[data-provider-model-detail-view="active"]')).toBeNull();
+    await openSelectedModel(dialog, 'Separate alias');
+    const aliasDetail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    await act(async () => { aliasDetail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
+    const aliasTemperature = aliasDetail.querySelector<HTMLInputElement>('[data-generation-editor] input[type="number"]')!;
+    expect(aliasTemperature.value).toBe('0.2');
+    await act(async () => { setInputValue(aliasTemperature, '0.4'); });
+    await act(async () => { dialog.querySelector<HTMLButtonElement>('[data-provider-model-remove][aria-label="Remove Fast"]')!.click(); });
+    await act(async () => { buttonByText(dialog, 'Save').click(); });
+    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    await act(async () => { buttonByText(confirmation, 'Save').click(); });
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith(alias.id, { base_revision: 'also-fast-rev-1', parameters: { temperature: 0.4 } });
+    expect(dialog.textContent).toContain('Stored values have been checked.');
     expect(deleteModel).not.toHaveBeenCalled();
     await act(async () => { buttonByText(dialog, 'Undo').click(); });
     const restored = await openFast();
     expect(restored.temperature.value).toBe('0.6');
     expect(restored.billing.value).toBe('billing/fast');
-    await act(async () => { buttonByText(restored.detail, 'Save parameters').click(); });
-    expect(updateModel).toHaveBeenCalledExactlyOnceWith('fast', { base_revision: 'fast-rev-1', parameters: { temperature: 0.6 } });
-    expect(restored.billing.value).toBe('billing/fast');
-    await act(async () => { dialog.querySelector<HTMLButtonElement>('[data-provider-model-remove][aria-label="Remove Fast"]')!.click(); });
     await act(async () => { buttonByText(dialog, 'Save').click(); });
-    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
-    await act(async () => { buttonByText(confirmation, 'Save').click(); });
-    expect(deleteModel).toHaveBeenCalledExactlyOnceWith('fast', { baseRevision: 'fast-rev-2' });
-    expect(dialog.isConnected).toBe(false);
+    expect(updateModel).toHaveBeenCalledWith('fast', {
+      base_revision: 'fast-rev-1', parameters: { temperature: 0.6 }, pricing_model: 'billing/fast',
+    });
+    expect(deleteModel).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])('follows chronological model revisions even when content repeats; external change: %s', async (externalChange) => {
+  it.each(['keep the model', 'reaffirm removal and undo'])('merges the pre-removal draft after a remote edit: %s', async (decision) => {
+    const fast = FAST_MODELS[0]!;
+    const other = { ...fast, id: 'other', display_name: 'Other model' };
+    const entities = new Map([fast, other].map((row) => [row.id, { ...row, revision: `${row.id}-rev-1`, issues: [], parameters: { temperature: 0.2 } }]));
+    listModels.mockResolvedValue({ items: [fast, other] });
+    getModel.mockImplementation(async (id: string) => entities.get(id));
+    updateModel.mockRejectedValueOnce(new Error('The other model write stopped'));
+    updateModel.mockImplementation(async (id, { base_revision, ...patch }) => ({ ...entities.get(id), ...patch, revision: `${id}-saved` }));
+    const editor = await renderEditor(COLON_PROVIDER, [fast, other], false, async () => {});
+    const detail = () => editor.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    const click = async (selector: string, scope: ParentNode = editor) => { await act(async () => { scope.querySelector<HTMLButtonElement>(selector)!.click(); }); };
+    await openSelectedModel(editor, 'Fast');
+    const name = [...detail().querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === 'Fast')!;
+    const input = detail().querySelector<HTMLInputElement>('[data-provider-focus="modelInput"]')!;
+    await act(async () => { setInputValue(name, 'My name'); setInputValue(input, '123456'); });
+    await click('[data-provider-model-tab="advanced"]', detail());
+    await act(async () => { setInputValue(detail().querySelector<HTMLInputElement>('[data-generation-editor] input[type="number"]')!, '0.6'); });
+    await click('[data-provider-model-remove][aria-label="Remove My name"]');
+    await openSelectedModel(editor, 'Other model');
+    const otherName = [...detail().querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === 'Other model')!;
+    await act(async () => { setInputValue(otherName, 'Other draft'); });
+    const original = entities.get('fast')!;
+    entities.set('fast', { ...original, display_name: 'Server name', revision: 'fast-rev-2' });
+    await click('[data-provider-save]');
+    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    await act(async () => { buttonByText(confirmation, 'Save').click(); });
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith('other', { display_name: 'Other draft', base_revision: 'other-rev-1' });
+    const removal = detail().querySelector<HTMLElement>('[data-model-conflict="remove"]')!;
+    expect(removal).not.toBeNull();
+    if (decision === 'keep the model') {
+      await act(async () => { buttonByText(removal, 'Use server value').click(); });
+    } else {
+      await act(async () => { buttonByText(removal, 'Keep my change').click(); });
+      expect(buttonByText(editor, 'Save').disabled).toBe(false);
+      await act(async () => { buttonByText(editor, 'Undo').click(); });
+    }
+    const nameConflict = detail().querySelector<HTMLElement>('[data-model-conflict="fields.displayName"]')!;
+    expect(nameConflict.textContent).toContain('My name');
+    expect(nameConflict.textContent).toContain('Server name');
+    expect(buttonByText(editor, 'Save').disabled).toBe(true);
+    await act(async () => { buttonByText(nameConflict, 'Use server value').click(); });
+    expect(detail().querySelector<HTMLInputElement>('[data-provider-focus="modelInput"]')?.value.replaceAll(',', '')).toBe('123456');
+    await click('[data-provider-model-tab="advanced"]', detail());
+    expect(detail().querySelector<HTMLInputElement>('[data-generation-editor] input[type="number"]')?.value).toBe('0.6');
+    await click('[data-provider-save]');
+    expect(updateModel).toHaveBeenCalledWith('fast', { max_input_size: 123456, parameters: { temperature: 0.6 }, base_revision: 'fast-rev-2' });
+    expect(deleteModel).not.toHaveBeenCalled();
+  });
+
+  it('reviews a concurrent field change without re-sending it or dropping independent edits', async () => {
     const original = await getModel('fast');
-    let stored = { ...original, revision: 'content-X', pricing_model: 'X', parameters: { temperature: 0.2 } };
-    getModel.mockImplementation(async (id) => id === 'fast' ? stored : {
-      ...FAST_MODELS.find((item) => item.id === id), revision: `${id}-rev-1`, issues: [],
-    });
+    let stored = { ...original, revision: 'fast-rev-1', pricing_model: 'old-price', parameters: { temperature: 0.2, top_p: 0.8 } };
+    getModel.mockImplementation(async () => stored);
     updateModel.mockImplementation(async (_id, patch) => {
-      if (patch.base_revision !== stored.revision) throw new Error('model revision conflict');
-      stored = { ...stored, ...patch, revision: patch.pricing_model === undefined ? 'content-new-temperature' : `content-${patch.pricing_model}` };
+      if (patch.base_revision !== stored.revision) throw Object.assign(new Error('model revision conflict'), { status: 409, code: 40941 });
+      stored = { ...stored, ...patch, parameters: { ...stored.parameters, ...patch.parameters }, revision: 'fast-rev-3' };
       return stored;
     });
     const { container } = await renderSurface(<ConnectionsTab />);
     const dialog = await manageConnection(container, COLON_PROVIDER.id);
     await openSelectedModel(dialog, 'Fast');
-    await act(async () => { dialog.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
     const detail = dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
-    const temperature = detail.querySelector<HTMLInputElement>('[data-generation-editor="model:fast"] input[type="number"]')!;
-    const billing = detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!;
-    const setBilling = async (value: string) => {
-      await act(async () => { setInputValue(billing, value); });
-      await act(async () => { buttonByText(detail, 'Save billing model').click(); });
+    await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="advanced"]')!.click(); });
+    await act(async () => {
+      setInputValue(detail.querySelector<HTMLInputElement>('[data-generation-editor] input[type="number"]')!, '0.6');
+      setInputValue(detail.querySelector<HTMLInputElement>('[data-model-pricing-model="fast"] input')!, 'my-price');
+    });
+    stored = { ...stored, revision: 'fast-rev-2', pricing_model: 'server-price', parameters: { ...stored.parameters, top_p: 0.9 } };
+    await act(async () => { buttonByText(dialog, 'Save').click(); });
+    const conflict = detail.querySelector<HTMLElement>('[data-model-conflict="fields.pricingModel"]')!;
+    expect(conflict.textContent).toContain('old-price');
+    expect(conflict.textContent).toContain('my-price');
+    expect(conflict.textContent).toContain('server-price');
+    expect(buttonByText(dialog, 'Save').disabled).toBe(true);
+    expect(updateModel.mock.calls.map(([, patch]) => patch.base_revision)).toEqual(['fast-rev-1']);
+    await act(async () => { buttonByText(conflict, 'Use server value').click(); });
+    expect(updateModel).toHaveBeenCalledTimes(1);
+    await act(async () => { buttonByText(dialog, 'Save').click(); });
+    expect(updateModel).toHaveBeenLastCalledWith('fast', { base_revision: 'fast-rev-2', parameters: { temperature: 0.6 } });
+    expect(stored.parameters).toEqual({ temperature: 0.6, top_p: 0.9 });
+    expect(stored.pricing_model).toBe('server-price');
+  });
+
+  it.each(['Use server value', 'Keep my change'])('asks before re-enabling main prose or steering sources turned off by the server: %s', async (choice) => {
+    const original = await getModel('fast');
+    let stored = { ...original, revision: 'fast-rev-1', cognition: { steering: { text: 'Shared steering' } } };
+    getModel.mockImplementation(async () => stored);
+    updateModel.mockImplementation(async (_id, { base_revision, ...patch }) => {
+      if (base_revision !== stored.revision) throw new ApiError({ code: 40941, msg: 'Model changed', data: null });
+      stored = { ...stored, ...patch, revision: 'fast-rev-3' };
+      return stored;
+    });
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await openSelectedModel(editor, 'Fast');
+    const detail = editor.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    const click = async (selector: string) => {
+      await act(async () => { detail.querySelector<HTMLButtonElement>(selector)!.click(); });
     };
-    await setBilling('Y');
-    await act(async () => { setInputValue(temperature, '0.8'); });
-    await setBilling('X');
-    await setBilling('Z');
-    if (externalChange) stored = { ...stored, revision: 'content-external', pricing_model: 'external' };
-    await act(async () => { buttonByText(detail, 'Save parameters').click(); });
-    expect(updateModel.mock.calls.map(([, patch]) => patch.base_revision)).toEqual(['content-X', 'content-Y', 'content-X', 'content-Z']);
-    expect(stored.parameters.temperature).toBe(externalChange ? 0.2 : 0.8);
-    if (externalChange) expect(detail.textContent).toContain('model revision conflict');
+    await click('[data-provider-model-tab="prompts"]');
+    await click('[data-model-scope-choice="main"]');
+    const steering = detail.querySelector<HTMLTextAreaElement>('[data-prompt-body-editor="steering"]')!;
+    await act(async () => { setInputValue(steering, 'Main draft'); });
+    await click('[data-advanced="model-steer-fast"] > button');
+    await click('[data-steer-source="cron"] [data-steer-mode="custom"]');
+    const cron = detail.querySelector<HTMLTextAreaElement>('[data-steer-body-editor="cron"]')!;
+    await act(async () => { setInputValue(cron, 'Cron draft'); });
+    stored = { ...stored, revision: 'fast-rev-2', cognition: { ...stored.cognition, main: 'off' } };
+    await act(async () => { buttonByText(editor, 'Save').click(); });
+    const sourceConflict = detail.querySelector<HTMLElement>('[data-model-conflict="details.steerSources.main"]')!;
+    expect(sourceConflict.textContent).toContain('Cron draft');
+    expect(sourceConflict.textContent).toContain('off');
+    expect(buttonByText(editor, 'Save').disabled).toBe(true);
+    await act(async () => { buttonByText(sourceConflict, choice).click(); });
+    const bodyConflict = detail.querySelector<HTMLElement>('[data-model-conflict="details.bodySaves.main:steering"]')!;
+    expect(bodyConflict.textContent).toContain('off');
+    expect(buttonByText(editor, 'Save').disabled).toBe(true);
+    await act(async () => { buttonByText(bodyConflict, choice).click(); });
+    expect(updateModel).toHaveBeenCalledTimes(1);
+    if (choice === 'Use server value') {
+      expect(buttonByText(editor, 'Save').disabled).toBe(true);
+      expect(stored.cognition.main).toBe('off');
+    } else {
+      await act(async () => { buttonByText(editor, 'Save').click(); });
+      expect(updateModel).toHaveBeenLastCalledWith('fast', { base_revision: 'fast-rev-2',
+        cognition: { steering: { text: 'Shared steering' }, main: { steering: { text: 'Main draft' } } },
+        steering_sources_patch: { main: { cron: { mode: 'custom', custom: { steering: { text: 'Cron draft' } } } } },
+      });
+    }
+  });
+
+  it('reads back an interrupted model write and does not replay either committed row', async () => {
+    const first = FAST_MODELS[0]!;
+    const second = { ...first, id: 'second', display_name: 'Second model' };
+    listModels.mockResolvedValue({ items: [first, second] });
+    const saved = new Map([first, second].map((model) => [model.id, { ...model, revision: `${model.id}-rev-1`, issues: [] }]));
+    getModel.mockImplementation(async (id: string) => saved.get(id));
+    updateModel.mockImplementation(async (id, { base_revision, ...patch }) => {
+      const original = saved.get(id)!;
+      expect(base_revision).toBe(original.revision);
+      const stored = { ...original, ...patch, revision: `${id}-rev-2` };
+      saved.set(id, stored);
+      if (id === second.id) throw new TypeError('Response lost');
+      return stored;
+    });
+    const editor = await renderEditor(COLON_PROVIDER, [first, second], false, async () => {});
+    for (const model of [first, second]) {
+      await openSelectedModel(editor, model.display_name!);
+      const detail = editor.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+      const name = [...detail.querySelectorAll<HTMLInputElement>('input')].find((input) => input.value === model.display_name)!;
+      await act(async () => { setInputValue(name, `${model.display_name} saved`); });
+    }
+    await act(async () => { buttonByText(editor, 'Save').click(); });
+    expect(updateModel.mock.calls.map(([id]) => id)).toEqual([first.id, second.id]);
+    expect(editor.textContent).toContain('Stored values have been checked.');
+    expect(buttonByText(editor, 'Save').disabled).toBe(true);
+    expect([...saved.values()].map((model) => model.display_name)).toEqual(['Fast saved', 'Second model saved']);
+  });
+
+  it('previews a replacement package, stages new options, then detaches without changing manual prompts', async () => {
+    const branches = { main: { fields: {} }, sub: { fields: {} }, independent: { fields: {} } };
+    const packageDetail = (id: string, option: string) => ({
+      summary: { installation_id: id, manifest_id: id, name: id, revision: `${id}-revision`, version: '1.0.0',
+        source: { locator: `https://recipes.example.test/${id}` }, update_mode: 'pinned', health: 'ready' },
+      resolved: { revision: `${id}-revision`, branches, options: [{ id: option, name: option, default: false }],
+        model: {}, model_origins: {}, dependencies: [], origins: [] }, files: {}, history: [], editable: false, used_by: [],
+    });
+    const oldPackage = packageDetail('old-recipe', 'old-option');
+    const newPackage = packageDetail('new-recipe', 'new-option');
+    listRecipes.mockResolvedValue([oldPackage.summary, newPackage.summary]);
+    getRecipe.mockImplementation(async (id: string) => id === 'old-recipe' ? oldPackage : newPackage);
+    const original = await getModel('fast');
+    const manual = { overlay: { text: 'Manual overlay' } };
+    let stored = { ...original, cognition: manual, recipe: 'old-recipe', recipe_options: { 'old-option': true },
+      recipe_model_binding: { options: oldPackage.resolved.options, option_values: { 'old-option': true } } };
+    getModel.mockImplementation(async () => stored);
+    updateModel.mockImplementation(async (id, patch) => {
+      const packageInfo = patch.recipe === 'new-recipe' ? newPackage : undefined;
+      stored = { ...stored, ...patch, id, recipe: patch.recipe ?? undefined, recipe_options: patch.recipe_options ?? undefined,
+        revision: `fast-rev-${updateModel.mock.calls.length + 1}`,
+        recipe_model_binding: packageInfo === undefined ? undefined : { options: packageInfo.resolved.options, option_values: patch.recipe_options } };
+      return stored;
+    });
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await openSelectedModel(editor, 'Fast');
+    const click = async (selector: string) => {
+      await vi.waitFor(() => expect(editor.querySelector(selector)).not.toBeNull());
+      await act(async () => { editor.querySelector<HTMLButtonElement>(selector)!.click(); });
+    };
+    await click('[data-provider-model-tab="recipe"]');
+    await vi.waitFor(() => expect(editor.querySelector('[data-recipe-bound-name]')?.textContent).toBe('old-recipe'));
+    expect(editor.querySelector('[data-recipe-option-effective="old-option"]')?.textContent).toBe('Currently on');
+    await click('[data-recipe-open-studio]');
+    await click('[data-recipe-studio-row="new-recipe"]');
+    await click('[data-recipe-apply="new-recipe"]');
+    await vi.waitFor(() => expect(editor.querySelector('[data-recipe-option="new-option"]')).not.toBeNull());
+    expect(editor.querySelector('[data-recipe-option="old-option"]')).toBeNull();
+    expect(editor.querySelector('[data-recipe-state-bound]')?.getAttribute('data-recipe-state-bound')).toBe('draft');
+    expect(editor.querySelector('[data-recipe-applied-binding]')?.textContent).toContain('old-recipe');
+    await click('[data-recipe-option="new-option"] [role="switch"]');
+    expect(updateModel).not.toHaveBeenCalled();
+    await click('[data-provider-save]');
+    expect(updateModel).toHaveBeenNthCalledWith(1, 'fast', { base_revision: 'fast-rev-1', recipe: 'new-recipe', recipe_options: { 'new-option': true } });
+    expect(editor.querySelector('[data-recipe-state-bound]')?.getAttribute('data-recipe-state-bound')).toBe('applied');
+    await click('[data-recipe-restore]');
+    expect(updateModel).toHaveBeenCalledTimes(1);
+    await click('[data-provider-save]');
+    expect(updateModel).toHaveBeenNthCalledWith(2, 'fast', { base_revision: 'fast-rev-2', recipe: null, recipe_options: null });
+    expect(stored.cognition).toEqual(manual);
+    expect(editor.querySelector('[data-recipe-state-manual]')).not.toBeNull();
+  });
+
+  it('saves options of a config-relative Recipe against its existing binding', async () => {
+    const original = await getModel('fast');
+    let stored = { ...original, recipe: './focus/recipe.toml', recipe_options: { quiet: false },
+      recipe_model_binding: { installation_id: './focus/recipe.toml', revision: 'pack-1', model: {}, model_origins: {},
+        options: [{ id: 'quiet', name: 'Quiet', default: false }], option_values: { quiet: false } } };
+    getModel.mockImplementation(async () => stored);
+    getRecipe.mockRejectedValue(new Error('The relative recipe needs the model configuration directory.'));
+    updateModel.mockImplementation(async (_id, { base_revision, ...patch }) => {
+      stored = { ...stored, ...patch, recipe_model_binding: { ...stored.recipe_model_binding, option_values: patch.recipe_options }, revision: 'fast-rev-2' };
+      return stored;
+    });
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await openSelectedModel(editor, 'Fast');
+    const detail = editor.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    await act(async () => { detail.querySelector<HTMLButtonElement>('[data-provider-model-tab="recipe"]')!.click(); });
+    expect(detail.querySelector('[data-recipe-state-bound="applied"]')?.textContent).toContain('./focus/recipe.toml');
+    expect(detail.querySelector('[data-recipe-state-dangling]')).toBeNull();
+    await act(async () => { detail.querySelector<HTMLElement>('[data-recipe-option="quiet"] [role="switch"]')!.click(); });
+    await act(async () => { buttonByText(editor, 'Save').click(); });
+    expect(getRecipe).not.toHaveBeenCalled();
+    expect(updateModel).toHaveBeenCalledExactlyOnceWith('fast', { base_revision: 'fast-rev-1', recipe_options: { quiet: true } });
+    expect(stored.recipe).toBe('./focus/recipe.toml');
+    expect(detail.querySelector('[data-recipe-option-effective="quiet"]')?.textContent).toBe('Currently on');
+  });
+
+  it('keeps each package editor on its own file revision and guards Back after switching models', async () => {
+    const first = FAST_MODELS[0]!;
+    const second = { ...first, id: 'other', display_name: 'Other model' };
+    const installationId = 'shared-recipe';
+    let stored: RecipeDetail = {
+      summary: { installation_id: installationId, manifest_id: installationId, name: 'Shared recipe', version: '1.0.0',
+        revision: 'package-v1', source: { locator: `installation:${installationId}` }, update_mode: 'pinned', health: 'ready' },
+      resolved: { revision: 'package-v1', branches: { main: { fields: {} }, sub: { fields: {} }, independent: { fields: {} } },
+        dependencies: [], origins: [], model: {}, model_origins: {} },
+      files: {
+        'recipe.toml': 'schema_version = 1\nid = "shared-recipe"\n\n[prompts]\nsystem = { file = "main.md" }\nsteering = { file = "steer.md" }\n',
+        'main.md': 'Original system',
+        'steer.md': 'Original steering',
+      },
+      history: [], editable: true, used_by: ['fast', 'other'],
+    };
+    listModels.mockResolvedValue({ items: [first, second] });
+    listRecipes.mockImplementation(async () => [stored.summary]);
+    getRecipe.mockImplementation(async () => stored);
+    getModel.mockImplementation(async (id: string) => ({ ...(id === first.id ? first : second), revision: `${id}-rev-1`, issues: [], recipe: installationId }));
+    saveLocalRecipe.mockImplementation(async ({ files, expected_revision }: RecipeSaveLocalInput) => {
+      if (expected_revision !== stored.summary.revision) throw new ApiError({ code: 40001, msg: 'Recipe changed', data: null, details: { path: 'expected_revision' } });
+      const revision = expected_revision === 'package-v1' ? 'package-v2' : 'package-v3';
+      stored = { ...stored, summary: { ...stored.summary, revision }, resolved: { ...stored.resolved, revision }, files };
+      return stored;
+    });
+    const { container, client } = await renderSurface(<ConnectionsTab />);
+    const dialog = await manageConnection(container, COLON_PROVIDER.id);
+    const detail = () => dialog.querySelector<HTMLElement>('[data-provider-model-detail-view="active"]')!;
+    const click = async (selector: string) => {
+      await vi.waitFor(() => expect(detail().querySelector(selector)).not.toBeNull());
+      await act(async () => { detail().querySelector<HTMLButtonElement>(selector)!.click(); });
+    };
+    const openAuthor = async (name: string) => {
+      await openSelectedModel(dialog, name);
+      await click('[data-provider-model-tab="recipe"]');
+      await click('[data-recipe-open-package]');
+      await vi.waitFor(() => expect(detail().querySelector('[data-recipe-author]')).not.toBeNull());
+    };
+    const prose = (slot: 'system' | 'steering') => detail().querySelector<HTMLTextAreaElement>(`[data-recipe-prose-slot="${slot}"] textarea`)!;
+    await openAuthor('Fast');
+    await act(async () => { setInputValue(prose('system'), 'First model’s system draft'); });
+    await openAuthor('Other model');
+    await act(async () => { setInputValue(prose('steering'), 'Other model’s steering edit'); });
+    await click('[data-recipe-save-package]');
+    await vi.waitFor(() => expect(client.getQueryData<RecipeDetail>(['recipe', installationId])?.summary.revision).toBe('package-v2'));
+    await openSelectedModel(dialog, 'Fast');
+    expect(prose('system').value).toBe('First model’s system draft');
+    await click('[data-recipe-author-back]');
+    const confirmation = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(confirmation).not.toBeNull();
+    await act(async () => { buttonByText(confirmation, 'Keep editing').click(); });
+    await click('[data-recipe-save-package]');
+    await vi.waitFor(() => expect(detail().querySelector('[data-recipe-author-conflict]')).not.toBeNull());
+    expect(saveLocalRecipe.mock.calls.map(([input]) => input.expected_revision)).toEqual(['package-v1', 'package-v1']);
+    expect(stored.files['steer.md']).toBe('Other model’s steering edit');
+    await click('[data-recipe-conflict-reload]');
+    await vi.waitFor(() => expect(prose('steering').value).toBe('Other model’s steering edit'));
+    await click('[data-recipe-save-package]');
+    await vi.waitFor(() => expect(stored.summary.revision).toBe('package-v3'));
+    expect(saveLocalRecipe).toHaveBeenLastCalledWith({ installation_id: installationId, expected_revision: 'package-v2',
+      files: expect.objectContaining({ 'main.md': 'First model’s system draft', 'steer.md': 'Other model’s steering edit' }) });
+    expect(updateModel).not.toHaveBeenCalled();
+  });
+
+  it('pins followed Recipe defaults on replacement and restores manual when read-back reports a local edit', async () => {
+    recipeSpaceMeta = { server_id: 'fixture-server', current_space_id: 'h-recipe-test' };
+    const space = { id: 'h-recipe-test', inherit: { config: false }, groups: [{ domain: 'config', mode: 'fixed' }] };
+    readSpace.mockResolvedValueOnce({ ...space, items: [
+      { id: 'config:models.fast.recipe', origin: 'main', stored: null, main: 'previous', selection: { mode: 'follow' } },
+      { id: 'config:models.fast.recipe_options.research', origin: 'main', stored: null, main: true, selection: { mode: 'follow' } },
+      { id: 'config:models.fast.recipe_options.brief', origin: 'main', stored: null, main: false, selection: { mode: 'follow' } },
+    ] }).mockResolvedValue({ ...space, items: [
+      { id: 'config:models.fast.recipe', origin: 'home', stored: 'replacement', main: 'previous', selection: { mode: 'fixed', reason: 'edited' } },
+      { id: 'config:models.fast.recipe_options.research', origin: 'home', stored: false, main: true, selection: { mode: 'fixed', reason: 'edited' } },
+      { id: 'config:models.fast.recipe_options.brief', origin: 'home', stored: true, main: false, selection: { mode: 'fixed', reason: 'edited' } },
+    ] });
+    const oldOption = { id: 'research', name: 'Research', default: false };
+    const definitions = [oldOption, { id: 'brief', name: 'Brief', default: true }];
+    const previous: RecipeDetail['summary'] = { installation_id: 'previous', manifest_id: 'previous', name: 'Previous', version: '1.0.0', revision: 'previous-rev',
+      source: { locator: 'installation:previous' }, update_mode: 'pinned', health: 'ready' };
+    const replacement: RecipeDetail = {
+      summary: { ...previous, installation_id: 'replacement', manifest_id: 'replacement', name: 'Replacement', revision: 'replacement-rev' },
+      resolved: { revision: 'replacement-rev', options: definitions, model: {}, model_origins: {}, dependencies: [], origins: [],
+        branches: { main: { fields: {} }, sub: { fields: {} }, independent: { fields: {} } } },
+      files: {}, history: [], editable: false, used_by: [],
+    };
+    listRecipes.mockResolvedValue([previous, replacement.summary]);
+    getRecipe.mockResolvedValue(replacement);
+    const original = await getModel('fast');
+    const selectionIssue = { code: 'recipe-selected', path: 'recipe', severity: 'info', message: 'Recipe selected' };
+    let stored = { ...original, recipe: 'previous', recipe_options: { research: true, old: true }, issues: [selectionIssue],
+      recipe_model_binding: { installation_id: 'previous', revision: 'previous-rev', model: {}, model_origins: {}, options: [oldOption], option_values: { research: true } } };
+    getModel.mockImplementation(async () => stored);
+    updateModel.mockImplementation(async (_id, { base_revision, ...patch }) => {
+      expect(base_revision).toBe(stored.revision);
+      stored = { ...stored, ...patch, revision: `fast-rev-${updateModel.mock.calls.length + 1}`,
+        recipe_options: patch.recipe === 'off' ? { research: true, old: true } : { old: true, ...patch.recipe_options },
+        recipe_model_binding: patch.recipe === 'off' ? undefined
+          : { installation_id: 'replacement', revision: 'replacement-rev', model: {}, model_origins: {}, options: definitions, option_values: patch.recipe_options },
+      };
+      return stored;
+    });
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await openSelectedModel(editor, 'Fast');
+    const click = async (selector: string) => {
+      await vi.waitFor(() => expect(editor.querySelector(selector)).not.toBeNull());
+      await act(async () => { editor.querySelector<HTMLButtonElement>(selector)!.click(); });
+    };
+    await click('[data-provider-model-tab="recipe"]');
+    await click('[data-recipe-open-studio]');
+    await click('[data-recipe-studio-row="replacement"]');
+    await click('[data-recipe-apply="replacement"]');
+    await click('[data-provider-save]');
+    expect(readSpace).toHaveBeenCalledExactlyOnceWith('h-recipe-test');
+    expect(updateModel).toHaveBeenNthCalledWith(1, 'fast', {
+      base_revision: 'fast-rev-1', recipe: 'replacement', recipe_options: { research: false, brief: true },
+    });
+    expect(editor.querySelector('[data-recipe-option-effective="research"]')?.textContent).toBe('Currently off');
+    expect(editor.querySelector('[data-recipe-option="research"] [role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+    expect(editor.querySelector('[data-recipe-option="old"]')).toBeNull();
+    await click('[data-recipe-restore]');
+    await click('[data-provider-save]');
+    expect(readSpace.mock.calls).toEqual([['h-recipe-test'], ['h-recipe-test']]);
+    expect(updateModel).toHaveBeenNthCalledWith(2, 'fast', { base_revision: 'fast-rev-2', recipe: 'off', recipe_options: null });
+    expect(editor.querySelector('[data-recipe-state-manual]')).not.toBeNull();
+    expect(editor.querySelector('[data-model-recipe-issue], [data-recipe-options], [data-model-recipe-pending], [data-recipe-state-dangling]')).toBeNull();
+    await click('[data-provider-model-tab="prompts"]');
+    expect(editor.querySelector('[data-prompts-recipe-note]')).toBeNull();
+  });
+
+  it('keeps a pending Recipe removal without writing if space inheritance cannot be verified', async () => {
+    recipeSpaceMeta = { server_id: 'fixture-server', current_space_id: 'h-recipe-test' };
+    readSpace.mockRejectedValue(new ApiError({ code: 403, msg: 'Space detail is not readable', data: null }));
+    const stored = { ...(await getModel('fast')), recipe: 'previous' };
+    getModel.mockResolvedValue(stored);
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    await openSelectedModel(editor, 'Fast');
+    for (const selector of ['[data-provider-model-tab="recipe"]', '[data-recipe-restore]', '[data-provider-save]']) {
+      await act(async () => { editor.querySelector<HTMLButtonElement>(selector)!.click(); });
+    }
+    expect(readSpace).toHaveBeenCalledExactlyOnceWith('h-recipe-test');
+    expect(updateModel).not.toHaveBeenCalled();
+    expect(editor.querySelector('[data-model-detail-error]')?.textContent).toContain('Could not verify how this space inherits model settings');
+    expect(editor.querySelector('[data-model-recipe-pending]')).not.toBeNull();
+  });
+
+  it('unlocks Recipe after creating the model once, without a hidden binding write', async () => {
+    createModel.mockImplementation(async (body) => ({ ...body, id: 'edge:gateway/new-model', revision: 'new-rev-1', issues: [] }));
+    const editor = await renderEditor(COLON_PROVIDER, FAST_MODELS, false, async () => {});
+    const search = editor.querySelector<HTMLInputElement>('[data-provider-model-search]')!;
+    await act(async () => { setInputValue(search, 'new-model'); });
+    await act(async () => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await act(async () => { editor.querySelector<HTMLButtonElement>('[data-provider-model-detail-view="active"] [data-provider-model-tab="recipe"]')!.click(); });
+    expect(editor.textContent).toContain('Save the new model, then return here to choose a Recipe.');
+    expect(editor.querySelector('[data-recipe-open-studio]')).toBeNull();
+    await act(async () => { buttonByText(editor, 'Save').click(); });
+    expect(createModel).toHaveBeenCalledTimes(1);
+    expect(updateModel).not.toHaveBeenCalled();
+    await act(async () => { editor.querySelector<HTMLButtonElement>('[data-provider-model-detail-view="active"] [data-provider-model-tab="recipe"]')!.click(); });
+    expect(editor.querySelector('[data-recipe-open-studio]')).not.toBeNull();
   });
 
   it('serializes successive decision and extras saves without dropping either draft', async () => {
@@ -1082,16 +1459,19 @@ describe('ProviderEditor save channel', () => {
     expect(container.textContent).toContain('Saved provider edge:gateway.');
   });
 
-  it('retries an Astra ID replacement after conflict and clears the old input and output limits', async () => {
+  it('retries an Astra ID replacement after conflict and clears the old input and output limits only after an explicit choice', async () => {
     const astra = { ...FAST_MODELS[0]!, remote_id: 'gpt-6.3-astra', display_name: 'Astra', max_context_size: 1050000,
-      max_input_size: 922000, max_output_size: 128000, revision: 'astra-rev-1' };
+      max_input_size: 922000, max_output_size: 128000, revision: 'astra-rev-1', issues: [] };
     listModels.mockResolvedValue({ items: [astra] });
     let stored = astra;
     getModel.mockImplementation(async () => stored);
     updateModel.mockImplementationOnce(async () => {
       stored = { ...stored, max_input_size: 900000, revision: 'astra-rev-2' };
       throw new Error('revision conflict');
-    }).mockImplementationOnce(async (_id, patch) => ({ ...stored, ...patch, revision: 'astra-rev-3' }));
+    }).mockImplementationOnce(async (_id, patch) => ({
+      ...stored, ...patch, max_input_size: undefined, max_output_size: undefined,
+      max_context_size: patch.max_context_size ?? undefined, revision: 'astra-rev-3',
+    }));
     const container = await renderEditor(COLON_PROVIDER, [astra], false, async () => {});
     await openSelectedModel(container, 'Astra');
     const model = container.querySelector<HTMLElement>('[data-provider-model-detail]')!;
@@ -1103,6 +1483,9 @@ describe('ProviderEditor save channel', () => {
       remote_id: 'unlisted-example', max_input_size: null, max_output_size: null, base_revision: 'astra-rev-1',
     }));
     expect(container.textContent).toContain('Stored values have been checked.');
+    expect(buttonByText(container, 'Save').disabled).toBe(true);
+    const conflict = container.querySelector<HTMLElement>('[data-model-conflict="fields.maxInputSize"]')!;
+    await act(async () => { buttonByText(conflict, 'Keep my change').click(); });
     await act(async () => { buttonByText(container, 'Save').click(); });
     expect(updateModel).toHaveBeenNthCalledWith(2, astra.id, expect.objectContaining({
       remote_id: 'unlisted-example', max_input_size: null, max_output_size: null, base_revision: 'astra-rev-2',

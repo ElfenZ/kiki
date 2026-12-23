@@ -41,7 +41,7 @@ Identity is who the model is serving, not which profile is selected, so switchin
 
 The context budget and the generated-token ceiling are caps, not preferences: the effective value is the lower of the shared cap and any identity value, so an identity can tighten them but never raise them past what the model allows.
 
-In the model editor under **[Settings → Models & agents → Models → Connections](../guides/settings.md#connections)**, open the **Basics** tab: **Context & capabilities** holds the model's **Supported effort levels** and **Model default effort**, while **Per agent** on each row of **Usage** sets thinking effort overrides for the Main agent and the Delegated agent. Shared values are edited directly in Usage; an identity override stores only its differing fields, inherited choices show the shared value, and the resolved value and source are shown too.
+In the model editor under **[Settings → Models & agents → Models → Connections](../guides/settings.md#connections)**, the **Basic settings** tab holds the model's **Supported thinking efforts** and **Model default effort**; the **Usage** section of the **Advanced settings** tab sets thinking effort overrides for the **Main agent** and the **Delegated agent**. Shared values are edited directly in Usage; an identity override stores only its differing fields, inherited choices show the shared value, and the resolved value and source are shown too.
 
 ## Model ID resolution
 

@@ -18,7 +18,7 @@
  * Markdown file.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -83,14 +83,13 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
   const { t, locale } = useI18n();
   const { client } = useConnection();
   const queryClient = useQueryClient();
-  // The returned detail is the editor's source of truth after any write: its
-  // revision and files are what the next save must carry, and a stale cache
-  // would make the next save fail against a revision that no longer exists.
+  // Keep the files and their CAS revision together. Another editor can refresh
+  // this package's shared query without changing the basis of this draft.
+  const [baseline, setBaseline] = useState(detail);
   const [files, setFiles] = useState<Record<string, string>>(() => ({ ...detail.files }));
   /* Cache invalidation can await between a response and its completion callback. */
   const liveFiles = useRef(files);
   liveFiles.current = files;
-  const [baselineFiles, setBaselineFiles] = useState<Record<string, string>>(() => ({ ...detail.files }));
   // Bumped only when the editor's content is replaced from outside — the first
   // load and each accepted save. Typing must not change it, or the editor would
   // be rebuilt on every keystroke and lose the caret and undo history.
@@ -105,12 +104,13 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
   const [failure, setFailure] = useState<string | null>(null);
 
   const manifestText = files[RECIPE_MANIFEST] ?? '';
-  const dirty = !sameFiles(files, baselineFiles);
+  const dirty = !sameFiles(files, baseline.files);
   // Whoever opened this editor decides what leaving means, so the workbench
   // reports its draft rather than deciding on its own. Closing the model panel
   // and pressing Back lose the same words.
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
-  const draftId = `recipe-author:${detail.summary.installation_id}`;
+  const instanceId = useId();
+  const draftId = `recipe-author:${instanceId}`;
   useDirtyReporter(draftId, dirty);
   const guard = useDirtyGuard();
   const [confirmingLeave, setConfirmingLeave] = useState(false);
@@ -197,7 +197,7 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
   const acceptPublished = (saved: RecipeDetail, sent: Record<string, string>) => {
     const merged = mergePublished(saved.files, sent, liveFiles.current);
     setFiles(merged);
-    setBaselineFiles({ ...saved.files });
+    setBaseline(saved);
     setGeneration((current) => current + 1);
     setUnreadSave(null);
     setReloadReason(null);
@@ -247,8 +247,8 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
           setConflictReason(t('st.recipe.conflictGone'));
           return;
         }
-        setFiles(mergePublished(latest.files, baselineFiles, liveFiles.current));
-        setBaselineFiles({ ...latest.files });
+        setFiles(mergePublished(latest.files, baseline.files, liveFiles.current));
+        setBaseline(latest);
         setGeneration((current) => current + 1);
         setConflict(false);
         setConflictReason(null);
@@ -399,7 +399,7 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
           {detail.summary.name}
         </h3>
         <p className="font-mono text-[11.5px] text-ink-faint">
-          {detail.summary.version} · {recipeRevisionShort(detail.resolved.revision)}
+          {baseline.summary.version} · {recipeRevisionShort(baseline.resolved.revision)}
         </p>
         <p className="text-[12px] leading-5 text-ink-faint" data-recipe-author-status>
           {detail.editable ? t('st.recipe.localPackage') : t('st.recipe.packageReadOnly')}
@@ -562,7 +562,7 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
           data-recipe-save-package
           onClick={() => {
             setFailure(null);
-            save.mutate({ installation_id: detail.summary.installation_id, expected_revision: detail.summary.revision, files: { ...files } });
+            save.mutate({ installation_id: baseline.summary.installation_id, expected_revision: baseline.summary.revision, files: { ...files } });
           }}>
           {t(writing ? 'common.saving' : 'st.recipe.savePackage')}
         </button>
@@ -611,7 +611,7 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
       )}
       <ConfirmDialog
         open={confirmingLeave}
-        overlayId={`recipe-author-discard:${detail.summary.installation_id}`}
+        overlayId={`recipe-author-discard:${instanceId}`}
         title={t('st.dirty.leaveTitle')}
         body={t('st.dirty.leaveBody')}
         confirmLabel={t('st.dirty.leaveConfirm')}
@@ -628,7 +628,7 @@ export function RecipeAuthorWorkbench({ detail, onApplied, onBack, onDirtyChange
       <ConfirmDialog
         open={consentPreview !== null}
         stacked
-        overlayId="recipe-author-hook-scripts"
+        overlayId={`recipe-author-hook-scripts:${instanceId}`}
         title={t('st.recipeHook.consentTitle')}
         confirmLabel={t('st.recipe.savePackage')}
         cancelLabel={t('st.dirty.stay')}

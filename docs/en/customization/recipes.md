@@ -4,14 +4,15 @@ A Recipe packages reusable prompt text, model settings and optional script hooks
 
 ## Install and select
 
-In **Settings → Models & agents → [Models → Connections](../guides/settings.md#connections)**, open a model's editor and choose **Choose a Recipe**. You can select an installed package, browse a configured Recipe market, or import a source.
+In **Settings → Models & agents → [Models → Connections](../guides/settings.md#connections)**, open a model's editor, switch to the **Recipe** tab and choose **Choose a Recipe**. You can select **Installed** packages, browse the **Market**, or **Import** a source.
 
-1. Preview the source URL or an absolute path on the server. A local source can be a directory or `recipe.toml` file; an HTTPS ZIP accepts an optional SHA-256 checksum and verifies it when provided.
+1. Choose **Preview Recipe** to check the source URL or an absolute path on the server. A local source can be a directory or `recipe.toml` file; an HTTPS ZIP accepts an optional SHA-256 checksum and verifies it when provided.
 2. Review the expanded prompts, model settings and any script files. A package with new scripts requires explicit consent to install them.
-3. Choose **Install only** to keep the package without changing the model, or **Install and apply** to also save the model binding and its current drafts.
-4. For an already installed package, select its options and choose **Apply to model**. Merely reading or selecting a package leaves the saved binding unchanged.
+3. Install the package, for example with **Install only**, which keeps the package without changing the model. Installing, copying and editing packages are independent package operations: they never bind a model automatically and are not undone when you cancel the model dialog.
+4. For an already installed package, choose **Select for {model}** on the package, set its **Recipe options**, and choose the dialog's bottom **Save**; the binding takes effect together with the model's other drafts. **Change Recipe** lists options for the new package again and does not keep the old Recipe's choices; saving writes the new package's options, taking package defaults where nothing was set explicitly. Merely reading or selecting a package leaves the saved binding unchanged.
+5. A new model needs one save first; click it again to choose a Recipe on this tab.
 
-If installation succeeds but applying to the model fails, keep the installation and retry **Apply to model** after correcting the reported problem. **Restore manual settings** removes the model's Recipe reference while retaining its saved manual values and any separate profile Recipe.
+If installation succeeds but that save fails, keep the installation, selection and model drafts, correct the reported problem and retry **Save**. **Restore manual settings** makes the model return to its own manual settings on save, without the Recipe or its options; in a child space that inherits the main space's settings, it overrides inheritance for this model only and leaves the main space unchanged. Existing manual values and any separate profile Recipe are kept. The Recipe in effect, a pending choice and a missing package are shown as different states.
 
 ## Choose options and inspect the result
 
@@ -43,7 +44,7 @@ New bindings freeze the package revision, selected options, expanded text and mo
 
 ## Browse installed packages
 
-**Settings → Models & agents → Recipes** (`/settings/recipes`) manages packages without opening a model. The list shows each package's version, update rule, any failed update, and the models that use it. Open a package to read it (`?recipe=<installation id>`), then choose **Edit this Recipe** (`&view=edit`); a package installed from a source offers **Customize this Recipe**, which copies or extends it first. Nothing on this page binds a model. **Remove** names the models that still use the package and switches them back to their own saved settings. The page also installs from a link or path and manages Recipe markets. In a model's Recipe tab, **Open in the Recipe library** jumps to the bound package.
+**Settings → Models & agents → Recipes** (`/settings/ai?tab=recipes`) manages packages without opening a model. The list shows each package's version, update rule, any failed update, and the models that use it. Open a package to read it (`?recipe=<installation id>`), then choose **Edit this Recipe** (`&view=edit`); a package installed from a source offers **Customize this Recipe**, which copies or extends it first. Nothing on this page binds a model. **Remove** names the models that still use the package and switches them back to their own saved settings. The page also installs from a link or path and manages Recipe markets. In a model editor's **Recipe** tab, **View Recipe** and **Open in the Recipe library** both open the package itself without changing the model binding.
 
 If a save is refused because the package was saved elsewhere first, the editor keeps your edits and offers **Load the newer version**. Your changed files keep your words, untouched files take the newer copy, and the next save uses the newer revision.
 

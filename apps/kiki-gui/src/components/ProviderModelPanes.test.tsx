@@ -315,7 +315,7 @@ describe('ProviderFields model management', () => {
     expect(panel.textContent).toContain('沿用供应商协议');
     expect(panel.textContent).toContain('继承供应商设置');
     expect(panel.textContent).not.toContain('提供商');
-    expect(panel.textContent).toContain('保存供应商后可设置');
+    expect(panel.textContent).toContain('先保存新模型，再回来编辑用量');
     await click(detail.querySelector('[data-provider-model-tab="basic"]')!);
     expect(detail.textContent).toContain('≈ 1.05M');
     expect(byText('始终思考').title).toBe('always_thinking');

@@ -4,11 +4,9 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useLocation } from 'react-router-dom';
 
 import type {
-  GenerationParametersPatch,
   GenerationParametersWire,
   ModelAliasCatalogItem,
   ModelCatalogItem,
-  ModelEntity,
   ModelGenerationMigrationPreviewResponse,
   ModelProtocol,
   ModelSteeringSource,
@@ -81,37 +79,32 @@ import {
   ModelEngineFields,
   modelEngineDraft,
   modelEngineDraftsEqual,
-  modelEnginePatch,
   type EngineField,
   type ModelEngineDraft,
 } from './ModelEngineFields';
-import { MainUsagePolicyFields, type SharedUsageEdit, type UsagePolicyView } from './MainUsagePolicyFields';
+import { MainUsagePolicyFields, type SharedUsageEdit } from './MainUsagePolicyFields';
 import { ModelEditScopeSwitch } from './ModelEditScopeSwitch';
 import { ModelBatchEditPanel, type ModelBatchChanges, type ModelBatchResult } from './ModelBatchEditPanel';
 import { ModelProtocolField } from './ModelProtocolField';
 import { protocolChoiceFrom, protocolCreateField, protocolPatchField, type ModelProtocolChoice } from './modelProtocolDraft';
+import { ModelIssueNotice, usagePolicyView } from './ModelDetailsFields';
+import { activeModelRecipe, changeRecipeBinding, modelDetailsDraft, modelDetailsPatch, ModelDetailsError } from './modelDetailsDraft';
+import { recipeWritesFor } from './modelRecipeSave';
 import { ModelRecipeField } from './ModelRecipeField';
 import { RecipeOptionsField } from './RecipeOptionsField';
 import { ModelPromptBodies } from './ModelPromptBodies';
-import { branchSelectionFor, modelPromptsDraft, modelPromptsEqual, modelPromptsPatch, type ModelPromptsDraft } from './modelPromptsDraft';
+import { branchSelectionFor, modelPromptsDraft, modelPromptsEqual, type ModelPromptsDraft } from './modelPromptsDraft';
 import { ModelSteerSources } from './ModelSteerSources';
 import {
-  modelSteerSourcesDraft, steerCadenceProblem, steerScopeFor, steerSourceDraft, steerSourcesEqual, steerSourcesPatch,
-  STEER_SCOPES, STEER_SOURCES,
+  modelSteerSourcesDraft, steerScopeFor, steerSourcesEqual,
   type ModelSteerSourcesDraft, type SteerSourceDraft,
 } from './modelSteerSourceDraft';
 import { PROMPT_POSITIONS, type EditScope } from './modelEditScope';
-import { cognitionSlotPatchAtScope, initialSlotText, slotView, type CognitionSlot } from './modelCognitionBodies';
+import { initialSlotText, slotView, type CognitionSlot } from './modelCognitionBodies';
 import {
-  EMPTY_USAGE_BRANCH,
-  USAGE_POLICY_FIELDS,
   USAGE_POSITIONS,
   usageBranchDraft,
-  usageBranchProblem,
-  usageEffectiveFor,
   usagePolicyDraftsEqual,
-  usagePolicyPatch,
-  usageSourceFor,
   type UsageBranchDraft,
   type UsagePolicyDraft,
   type UsagePolicyField,
@@ -119,16 +112,14 @@ import {
 } from './mainUsagePolicyDraft';
 import { useSavedTick } from './useSavedTick';
 import { PickerAvailabilityToggle } from './PickerAvailabilityToggle';
-import { QuestionGuardFields, rangeTextFor } from './QuestionGuardFields';
+import { QuestionGuardFields } from './QuestionGuardFields';
 import {
   EMPTY_GUARD_DRAFT,
   clearGuardNumber,
   guardDraftFromModelBehavior,
-  guardDraftProblem,
   guardDraftsEqual,
   guardEffective,
   guardInherited,
-  questionGuardModelPatch,
   setGuardNumber,
   type GuardNumberField,
   type QuestionGuardDraft,
@@ -1385,18 +1376,6 @@ export function DefaultsTab() {
   );
 }
 
-const MODEL_ISSUE_KEYS: Readonly<Record<string, I18nKey>> = {
-  'model.remote_id_missing': 'st.models.issue.remoteIdMissing',
-  'model.provider_missing': 'st.models.issue.providerMissing',
-  'model.endpoint_missing': 'st.models.issue.endpointMissing',
-  'model.max_context_size_missing': 'st.models.issue.contextMissing',
-  'model.protocol_unresolved': 'st.models.issue.protocolUnresolved',
-  'model.request_identity_invalid': 'st.models.issue.requestIdentityInvalid',
-  'model.override_routing_rejected': 'st.models.issue.overrideRouting',
-  'recipe-selected': 'st.models.issue.recipeSelected',
-  'recipe-unavailable': 'st.models.issue.recipeUnavailable',
-};
-
 /**
  * One catalog row: star (global default), name + remote id, context, the
  * jobs it serves, capability words. The whole row opens the model's detail
@@ -1527,7 +1506,7 @@ function ModelCatalogRowEditor({
   onRemoved?: () => void;
 }) {
   const { t, locale } = useI18n();
-  const { client } = useConnection();
+  const { client, meta } = useConnection();
   const queryClient = useQueryClient();
   const entityQuery = useQuery({
     queryKey: ['model-entity', item.id],
@@ -1796,7 +1775,7 @@ function ModelCatalogRowEditor({
   const usageView = useMemo(
     () => (entity === undefined || usage === null || engine === null
       ? null
-      : usagePolicyView(entity, usage, usageDirty, usageIssue, autoCompact, engine, sharedGeneration)),
+      : usagePolicyView(entity, usage, usageDirty, usageIssue, autoCompact, engine.contextBudget, sharedGeneration)),
     [entity, usage, usageDirty, usageIssue, autoCompact, engine, sharedGeneration],
   );
 
@@ -1905,7 +1884,8 @@ function ModelCatalogRowEditor({
   }, [entity?.id, entity?.cognition_bodies, editScope, prompts, steerSources, steerIssue, setSteerSource, engine, engineIssue, saving, t]);
 
   const effectiveModelName = draft === null ? '' : (draft.displayName.trim() === '' ? (entity?.id ?? '') : draft.displayName.trim());
-  const recipeSelected = entity?.issues.some((issue) => issue.code === 'recipe-selected') ?? false;
+  const activeRecipe = activeModelRecipe(entity?.recipe);
+  const recipeSelected = entity !== undefined && entity.recipe !== 'off' && entity.issues.some((issue) => issue.code === 'recipe-selected');
 
   const recipePanelContent = useMemo(() => {
     if (entity === undefined) return null;
@@ -1920,15 +1900,17 @@ function ModelCatalogRowEditor({
           modelId={entity.id}
           modelName={effectiveModelName}
           onCommitRecipe={commitRecipe}
-          appliedId={entity.recipe}
+          appliedId={activeRecipe}
+          appliedRevision={activeRecipe === undefined ? undefined : entity.recipe_model_binding?.revision}
           disabled={saving}
           onDraftChange={setRecipeDraftDirty}
         />
-        <RecipeOptionsField recipe={entity.recipe} values={entity.recipe_options} options={entity.recipe_model_binding?.options}
-          disabled={saving} onChange={(values) => commitRecipe(entity.recipe, values)} />
+        <RecipeOptionsField recipe={activeRecipe} values={entity.recipe_options} options={entity.recipe_model_binding?.options}
+          effectiveValues={entity.recipe_model_binding?.option_values} disabled={saving}
+          onChange={(values) => commitRecipe(activeRecipe, values)} />
       </>
     );
-  }, [entity?.id, entity?.recipe, entity?.recipe_options, entity?.recipe_model_binding?.options, effectiveModelName, recipeSelected, commitRecipe, saving, t]);
+  }, [entity?.id, activeRecipe, entity?.recipe_options, entity?.recipe_model_binding, effectiveModelName, recipeSelected, commitRecipe, saving, t]);
 
   const hasDraft = draft !== null;
   const requestIdentityChoice = draft?.requestIdentityChoice ?? 'inherit';
@@ -2047,99 +2029,45 @@ function ModelCatalogRowEditor({
         refuse(issueText(locale, identityIssue));
         return;
       }
-      let enginePatch;
+      const original = modelDetailsDraft(entity);
+      const recipe = recipeReference === undefined ? original.recipe : {
+        ...changeRecipeBinding(original.recipe, recipeReference),
+        ...(recipeOptions === undefined ? {} : { options: recipeOptions }),
+      };
+      let detailsPatch;
       try {
-        enginePatch = modelEnginePatch(engine, engineBaseline);
+        detailsPatch = modelDetailsPatch(entity, {
+          engine, prompts: prompts ?? original.prompts, bodySaves, steerSources: steerSources ?? original.steerSources,
+          usage: usage ?? original.usage, generation: sharedGeneration, behavior, recipe,
+        }, {
+          engine: engineBaseline, prompts: promptsBaseline ?? original.prompts, bodySaves: {},
+          steerSources: steerSourcesBaseline ?? original.steerSources, usage: usageBaseline ?? original.usage,
+          generation: sharedGenerationBaseline, behavior: behaviorBaseline, recipe: original.recipe,
+        });
       } catch (error) {
-        if (!(error instanceof ModelEngineFieldError)) throw error;
-        const text = t(error.key === 'count' ? 'st.modelEngine.issueCount' : error.key === 'json' ? 'st.modelEngine.issueJson' : 'st.modelEngine.issueObject');
-        setEngineIssue({ field: error.field, text });
+        if (!(error instanceof ModelDetailsError)) throw error;
+        const text = error.key === 'st.modelEngine.issueObject' && error.cause !== undefined && !(error.cause instanceof ModelEngineFieldError)
+          ? errorText(locale, error.cause) : t(error.key);
+        const [group, scope, field] = error.field.split(':');
+        if (error.cause instanceof ModelEngineFieldError) setEngineIssue({ field: error.cause.field, text });
+        else if (group === 'usage') setUsageIssue({ position: scope as UsagePosition, field: field as UsagePolicyField });
+        else if (group === 'steer') setSteerIssue(field as ModelSteeringSource);
+        else setFeedback({ tone: 'error', text });
         if (recipeReference !== undefined) throw new Error(text, { cause: error });
         return;
       }
       setEngineIssue(null);
-      // The difference layer is validated before anything leaves the page, so a
-      // half-typed token count cannot ride along with a valid PATCH.
-      const usageProblem = usage === null
-        ? undefined
-        : USAGE_POSITIONS.map((position) => ({ position, field: usageBranchProblem(usage[position] ?? EMPTY_USAGE_BRANCH) }))
-          .find((entry) => entry.field !== undefined);
-      setUsageIssue(usageProblem?.field === undefined ? null : { position: usageProblem.position, field: usageProblem.field });
-      if (usageProblem?.field !== undefined) {
-        if (recipeReference !== undefined) throw new Error(t('st.usagePolicy.issueCount'));
-        return;
-      }
-      const usagePatch = usage === null || usageBaseline === null ? {} : usagePolicyPatch(usage, usageBaseline);
-      const generationPatch = generationParametersPatch(sharedGeneration, sharedGenerationBaseline);
-      // A half-typed threshold must not ride along with an otherwise valid
-      // PATCH, so the guard refuses the whole save the same way the row above
-      // refuses a half-typed token count.
-      const guardProblem = guardDraftProblem(behavior, (field) => rangeTextFor(t, field));
-      if (guardProblem !== null) {
-        if (recipeReference !== undefined) throw new Error(guardProblem.text);
-        return;
-      }
-      const behaviorPatch = questionGuardModelPatch(behavior, behaviorBaseline);
-      // A source's repeat count is checked before anything leaves the page, for
-      // the same reason the usage row above refuses a half-typed token count: a
-      // `NaN` that reached the model would be stored as this source's timing.
-      const steerProblem = steerSources === null || steerSourcesBaseline === null
-        ? undefined
-        : STEER_SOURCES.find((source) => STEER_SCOPES.some((scope) => {
-          const draft = steerSourceDraft(steerSources, scope, source);
-          return draft.mode === 'custom' && steerCadenceProblem(draft.custom.cadence.intervalSteps) !== undefined;
-        }));
-      setSteerIssue(steerProblem);
-      if (steerProblem !== undefined) {
-        if (recipeReference !== undefined) throw new Error(t('st.steerSource.cadenceCount'));
-        return;
-      }
-      const fieldPatch = modelPatchBody(draft, baseline);
-      const protocolPatch = protocolPatchField(protocol, protocolBaseline);
-      if (fieldPatch === null && !compactDirty && Object.keys(enginePatch).length === 0
-        && Object.keys(usagePatch).length === 0 && generationPatch === null
-        && behaviorPatch === undefined && !promptsDirty && !bodySavesDirty && !steerSourcesDirty
-        && !protocolDirty && recipeReference === undefined) return;
-      // A changed Advanced object is the complete target, including deletions
-      // and null clears. Otherwise the stored object is the base. The prompt
-      // editor contributes only fields changed against its own baseline.
-      const promptBase = {
-        ...entity,
-        cognition: enginePatch.cognition === undefined ? entity.cognition : enginePatch.cognition ?? undefined,
-        prompt_overrides: enginePatch.prompt_overrides === undefined ? entity.prompt_overrides : enginePatch.prompt_overrides ?? undefined,
-      };
-      const promptPatch = modelPromptsPatch(promptBase, prompts ?? modelPromptsDraft(entity), promptsBaseline ?? modelPromptsDraft(entity));
-      // Prose has the final say on its explicit scope and slot, not on an entire
-      // identity. Carry the accumulating object forward for multi-slot saves.
-      let cognition = promptPatch.cognition ?? promptBase.cognition;
-      for (const [key, text] of Object.entries(bodySaves)) {
-        const separator = key.indexOf(':');
-        const scope = key.slice(0, separator) as EditScope;
-        const slot = key.slice(separator + 1) as CognitionSlot;
-        cognition = cognitionSlotPatchAtScope({ ...entity, cognition }, scope, slot, text).cognition;
-      }
+      setUsageIssue(null);
+      setSteerIssue(undefined);
       const patch = {
-        ...fieldPatch,
+        ...modelPatchBody(draft, baseline),
         ...(compactDirty ? { auto_compact: autoCompact ?? null } : {}),
-        ...enginePatch,
-        ...usagePatch,
-        ...promptPatch,
-        ...(generationPatch === null ? {} : { parameters: generationPatch }),
-        ...(behaviorPatch === undefined ? {} : { behavior: behaviorPatch }),
-        ...protocolPatch,
+        ...detailsPatch,
+        ...protocolPatchField(protocol, protocolBaseline),
       };
-      if (bodySavesDirty) patch.cognition = cognition;
-      if (recipeReference !== undefined) patch.recipe = recipeReference;
-      if (recipeOptions !== undefined) patch.recipe_options = recipeOptions;
-      // The source declarations travel in the same transaction and under the
-      // same revision, as their own field rather than folded into `cognition`:
-      // the server merges a source entry field by field, so a whole-object
-      // cognition write would either drop the change or be dropped by it.
-      const steerPatch = steerSources === null || steerSourcesBaseline === null
-        ? undefined
-        : steerSourcesPatch(steerSources, steerSourcesBaseline);
-      if (steerPatch !== undefined) patch.steering_sources_patch = steerPatch;
-      const saved = await client.updateModel(entity.id, { ...patch, base_revision: entity.revision });
+      if (Object.keys(patch).length === 0) return;
+      const prepared = await recipeWritesFor({ client, meta })(entity, patch);
+      const saved = await client.updateModel(entity.id, { ...prepared, base_revision: entity.revision });
       // Drafts and baselines advance together to the accepted entity before a
       // refresh can replace them. Never restore pre-save closure values after
       // the fresh entity has already reached the clean-draft effects.
@@ -2241,14 +2169,10 @@ function ModelCatalogRowEditor({
 
   const sectionId = (section: EditorSectionName) => `model-editor-${section}-${entity.id}`;
 
-  // Known server issues get their own copy and lose the field path, which is
-  // a config key rather than something a person reads. The Recipe notice is
-  // stated in the Recipe tab, so it is not repeated as a page-wide banner.
-  const bannerIssues = entity.issues.filter((issue) => issue.code !== 'recipe-selected');
   const tabs: readonly { id: EditorTab; label: string; badge?: string }[] = [
     { id: 'basics', label: t('st.modelEditor.tab.basics') },
     { id: 'prompts', label: t('st.modelEditor.tab.prompts') },
-    { id: 'recipe', label: t('st.modelEditor.tab.recipe'), badge: entity.recipe === undefined ? undefined : t('st.modelEditor.recipeOn') },
+    { id: 'recipe', label: t('st.modelEditor.tab.recipe'), badge: activeRecipe === undefined ? undefined : t('st.modelEditor.recipeOn') },
     { id: 'advanced', label: t('st.modelEditor.tab.advanced') },
   ];
   const tabId = (tab: EditorTab) => `model-editor-tab-${tab}-${entity.id}`;
@@ -2296,19 +2220,7 @@ function ModelCatalogRowEditor({
           })}
         </div>
       </div>
-      {bannerIssues.length > 0 ? (
-        <ul role="status" data-model-issues className="space-y-0.5 rounded-md bg-amber-card px-3 py-2 text-[12px] leading-5 text-amber-ink">
-          {bannerIssues.map((issue, index) => {
-            const key = MODEL_ISSUE_KEYS[issue.code];
-            const text = key === undefined
-              ? `${issue.path}: ${issue.message}`
-              : issue.code === 'model.override_routing_rejected'
-                ? t(key, { fields: issue.message })
-                : t(key);
-            return <li key={`${issue.code}-${index}`} data-model-issue={issue.code}>{text}</li>;
-          })}
-        </ul>
-      ) : null}
+      <ModelIssueNotice issues={entity.issues} />
       <div id={panelId('basics')} role="tabpanel" aria-labelledby={tabId('basics')} hidden={activeEditorTab !== 'basics'} className="space-y-8">
         <EditorSection id={sectionId('basics')} title={t('st.modelEditor.section.model')}
           aside={(
@@ -2591,72 +2503,4 @@ function EditorSection({ id, title, aside, children }: {
       {children}
     </section>
   );
-}
-
-/**
- * The shared generation parameters, as a sparse patch: only the keys that
- * changed, with `null` for a key the person emptied. Sending the whole object
- * would otherwise rewrite values this editor does not even show.
- */
-function generationParametersPatch(
-  draft: GenerationParametersWire,
-  baseline: GenerationParametersWire,
-): GenerationParametersPatch | null {
-  const patch: Record<string, unknown> = {};
-  for (const key of ['thinking_effort', 'service_tier', 'max_completion_tokens'] as const) {
-    if (JSON.stringify(draft[key]) === JSON.stringify(baseline[key])) continue;
-    patch[key] = draft[key] ?? null;
-  }
-  return Object.keys(patch).length === 0 ? null : patch as GenerationParametersPatch;
-}
-
-/**
- * What the shared layer holds right now, and what each identity really gets.
- *
- * The shared side is read from the same effective projection the
- * request-parameter editor shows, so the two never disagree about what
- * "shared" means. The two draft-carried numbers are passed in rather than read
- * back from the entity: while the editor is dirty the draft is the value the
- * user is looking at, and a difference reviewed against a stale shared value
- * would be reviewed against the wrong baseline.
- *
- * The resolved side comes from `usage_effective` / `usage_sources`, which the
- * server computes per position. When the server does not report one, the row
- * falls back to the position's own draft value, and simply shows no origin
- * rather than inventing one.
- */
-function usagePolicyView(
-  entity: ModelEntity,
-  draft: UsagePolicyDraft,
-  dirty: boolean,
-  issue: { position: UsagePosition; field: UsagePolicyField } | null,
-  autoCompact: number | undefined,
-  engine: ModelEngineDraft,
-  sharedGeneration: GenerationParametersWire,
-): UsagePolicyView {
-  const count = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : undefined);
-  // The shared layer reads the drafts, not the stored entity: an edit made in
-  // the shared scope has to show up immediately, or the row would report the
-  // value the person just replaced.
-  const sharedText: Record<UsagePolicyField, string> = {
-    thinking_effort: sharedGeneration.thinking_effort ?? '',
-    service_tier: sharedGeneration.service_tier === undefined
-      ? (typeof entity.service_tier === 'string' ? entity.service_tier : '')
-      : (typeof sharedGeneration.service_tier === 'string' ? sharedGeneration.service_tier : ''),
-    auto_compact: String(autoCompact ?? entity.auto_compact ?? ''),
-    context_budget: count(engine.contextBudget) === undefined ? '' : String(count(engine.contextBudget)),
-    max_completion_tokens: sharedGeneration.max_completion_tokens === undefined
-      ? ''
-      : String(sharedGeneration.max_completion_tokens),
-  };
-  const resolved: Record<string, UsagePolicyView['resolved'][UsagePosition]> = {};
-  for (const position of USAGE_POSITIONS) {
-    const table = usageEffectiveFor(entity, position) ?? {};
-    resolved[position] = Object.fromEntries(USAGE_POLICY_FIELDS.map((field) => {
-      const raw = table[field];
-      const value = raw === undefined || typeof raw === 'object' ? '' : String(raw);
-      return [field, { value, source: usageSourceFor(entity, position, field) }];
-    }));
-  }
-  return { draft, shared: sharedText, resolved: resolved as UsagePolicyView['resolved'], issue, dirty };
 }

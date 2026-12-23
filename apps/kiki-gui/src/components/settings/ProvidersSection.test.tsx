@@ -401,7 +401,7 @@ describe('ProvidersSection unified connections list and folds', () => {
     updateModel.mockImplementation(async (_id, patch) => {
       const saved = { ...model, ...patch };
       listModels.mockResolvedValue({ items: [saved] });
-      return saved;
+      return { ...saved, revision: 'model-rev-2', issues: [] };
     });
     const container = await render();
     const providerSwitch = () => container.querySelector<HTMLElement>('[data-provider-picker-toggle="openai-api"]');
