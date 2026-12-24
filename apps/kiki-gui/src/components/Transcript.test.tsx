@@ -11620,7 +11620,7 @@ describe('folding the live turn and what the agent looked at (FOLDING.md)', () =
     }
   });
 
-  it('scopes strip failure cache strictly per session and never freezes transient image_url onerror across remounts or sessions', async () => {
+  it('scopes missing media to its space and session without caching transient image errors', async () => {
     const sharedUrl = 'https://example.test/r2-transient-strip.png';
     const urlBlocks: Block[] = [
       user,
@@ -11740,33 +11740,30 @@ describe('folding the live turn and what the agent looked at (FOLDING.md)', () =
     expect(sessionCRemount.container.querySelector('[data-media-run]')?.textContent).toContain('Original file unavailable');
     await act(async () => { sessionCRemount.root.unmount(); });
 
-    // Session D with the same fileId does NOT inherit Session C's cached missing state on initial render.
-    const pendingRead = vi.fn(() => new Promise<never>(() => {}));
-    const pendingConnection = {
-      scopeId: 'local',
-      client: {
-        readingOptions: () => ({ timeoutMs: 0 }),
-        readSessionMediaPreviewBytes: pendingRead,
-        readSessionMediaBytes: pendingRead,
-      },
-    } as unknown as ConnectionValue;
-    const sessionD = makeRoot();
-    act(() => {
-      sessionD.root.render(
-        <MemoryRouter>
-          <I18nProvider>
-            <ConnectionContext.Provider value={pendingConnection}>
-              <MediaPreviewProvider sessionId="sess-strip-missing-d">
-                {virtualTranscript(transcriptState(missingBlocks, { busy: false }))}
-              </MediaPreviewProvider>
-            </ConnectionContext.Provider>
-          </I18nProvider>
-        </MemoryRouter>,
+    // The same file ID must still be read in a different session or in a different space.
+    for (const [scopeId, sessionId] of [['local', 'sess-strip-missing-d'], ['local:another-space', 'sess-strip-missing-c']] as const) {
+      const pendingRead = vi.fn(() => new Promise<never>(() => {}));
+      const pendingConnection = {
+        scopeId,
+        client: {
+          readingOptions: () => ({ timeoutMs: 0 }),
+          readSessionMediaPreviewBytes: pendingRead,
+          readSessionMediaBytes: pendingRead,
+        },
+      } as unknown as ConnectionValue;
+      const other = makeRoot();
+      await renderSettled(other.root,
+        <ConnectionContext.Provider value={pendingConnection}>
+          <MediaPreviewProvider sessionId={sessionId}>
+            {virtualTranscript(transcriptState(missingBlocks, { busy: false }))}
+          </MediaPreviewProvider>
+        </ConnectionContext.Provider>,
       );
-    });
-    expect(sessionD.container.querySelectorAll('[data-media-run] [data-media-thumb]')).toHaveLength(1);
-    expect(sessionD.container.querySelector('[data-media-run]')?.textContent).not.toContain('Original file unavailable');
-    await act(async () => { sessionD.root.unmount(); });
+      expect(pendingRead).toHaveBeenCalledExactlyOnceWith(sessionId, 'r2-missing-file-id', expect.anything());
+      expect(other.container.querySelectorAll('[data-media-run] [data-media-thumb]')).toHaveLength(1);
+      expect(other.container.querySelector('[data-media-run]')?.textContent).not.toContain('Original file unavailable');
+      await act(async () => { other.root.unmount(); });
+    }
   });
 });
 

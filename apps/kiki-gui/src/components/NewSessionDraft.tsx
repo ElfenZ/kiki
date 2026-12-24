@@ -92,7 +92,7 @@ import { useConnection } from '../state/connection';
 import { sshApi } from '../lib/ssh';
 import { ApiError } from '../lib/client';
 import { useProfileFilePreview } from '../lib/profileFilePreview';
-import { profileThinkingDefault } from '../lib/profileThinking';
+import { inheritedAliasThinkingEffort, profileThinkingDefault } from '../lib/profileThinking';
 import { parseServerPermissionMode } from '../lib/permissionModes';
 
 const DRAFT_KEY = 'new';
@@ -720,12 +720,14 @@ export function useNewSessionDraft({
   const modelProjectionState = projectedProfileModelState(selectedProfile, modelsQuery.data?.items ?? [], resolvedEffectiveModel, 'main');
   const catalogItem = resolvedEffectiveModel === undefined ? undefined : resolveCatalogModel(modelsQuery.data?.items ?? [], resolvedEffectiveModel);
   const supportedEfforts = catalogItem?.support_efforts;
-  const profileEffort = selectedProfile !== undefined && profileExecutor(selectedProfile) === execution.executor
-    ? profileThinkingDefault(selectedProfile, effectiveModel, modelsQuery.data?.items ?? []) : undefined;
   const nativeEffort = isNativeExecutor(execution.executor);
-  const inheritedEffort = persona?.definition.thinkingEffort ?? profileEffort
-    ?? (selectedProfile === undefined ? effortOverride : undefined)
-    ?? (nativeEffort ? catalogItem?.default_effort : resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort));
+  const profileEffort = selectedProfile !== undefined && profileExecutor(selectedProfile) === execution.executor
+    ? profileThinkingDefault(selectedProfile, nativeEffort ? resolvedEffectiveModel : effectiveModel, modelsQuery.data?.items ?? []) : undefined;
+  const inheritedSelection = persona?.definition.thinkingEffort ?? profileEffort;
+  const inheritedEffort = nativeEffort && effectiveAlias !== undefined
+    ? inheritedAliasThinkingEffort(effectiveAlias, catalogItem, inheritedSelection, configQuery.data?.model_switch?.effort_mismatch)
+    : inheritedSelection ?? (selectedProfile === undefined ? effortOverride : undefined)
+      ?? (nativeEffort ? catalogItem?.default_effort : resolveSelectedEffort(supportedEfforts, undefined, catalogItem?.default_effort));
   const explicitEffort = effortTouched.current ? effortOverride : undefined;
   const effectiveEffort = nativeEffort && effortTouched.current ? explicitEffort : explicitEffort ?? inheritedEffort;
   const submissionEffort = nativeEffort ? explicitEffort : effectiveEffort;
@@ -917,7 +919,8 @@ export function useNewSessionDraft({
     || (nativeExecution && !(fromFile && execution.executor !== NATIVE_EXECUTOR) && (
       modelProjectionState === 'blocked'
       || (modelsQuery.isSuccess && modelsQuery.data?.aliasesComplete !== false && effectiveModel !== undefined && catalogItem === undefined)
-      || (effectiveEffort !== undefined && catalogItem !== undefined && effectiveEffort !== '' && !catalogModelSupportsEffort(catalogItem, effectiveEffort))
+      || ((effectiveAlias === undefined || effortTouched.current) && effectiveEffort !== undefined && catalogItem !== undefined
+        && effectiveEffort !== '' && !catalogModelSupportsEffort(catalogItem, effectiveEffort))
     ));
 
   const unresolvedPersona = selectedPersonaId !== undefined && persona?.definition.id !== selectedPersonaId;

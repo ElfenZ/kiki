@@ -2697,15 +2697,9 @@ const TRANSCRIPT_MEDIA_STRIP_MAX = 6;
 const STRIP_MEDIA_FAILURE_CACHE_MAX = 512;
 const STRIP_MEDIA_FAILURE_CACHE = new Map<string, MediaFailureKind>();
 
-function stripMediaFailureCacheKey(sessionId: string | undefined, entry: { readonly key: string; readonly item: MediaRef }): string | undefined {
-  if (sessionId === undefined || sessionId === '') return undefined;
-  const identity = mediaOutcomeKey({
-    sessionId,
-    url: entry.item.url,
-    fileId: entry.item.fileId,
-    path: entry.item.path,
-  }) ?? entry.key;
-  return `${sessionId}\0${identity}`;
+function stripMediaFailureCacheKey(ownerKey: string | undefined, entry: { readonly key: string; readonly item: MediaRef }): string | undefined {
+  if (ownerKey === undefined) return undefined;
+  return `${ownerKey}\0${mediaOutcomeKey(entry.item) ?? entry.key}`;
 }
 
 function rememberPermanentStripFailure(cacheKey: string | undefined, kind: MediaFailureKind): void {
@@ -2755,27 +2749,32 @@ const TranscriptMediaRunRow = memo(function TranscriptMediaRunRow({
 }) {
   const { t, tp, locale } = useI18n();
   const previewSessionId = useMediaPreview()?.sessionId;
+  const connection = useOptionalConnection();
+  const ownerKey = connection === null || !previewSessionId
+    ? undefined
+    : `${connection.scopeId}\0${connection.spaceKey}\0${previewSessionId}`;
   const items = mediaRunEntries(run, agentId);
   const latest = run.latest;
   const shown = latest ? items : items.slice(0, TRANSCRIPT_MEDIA_STRIP_MAX);
-  const [stripFailures, setStripFailures] = useState<Readonly<Record<string, MediaFailureKind>>>(() => {
-    if (latest || previewSessionId === undefined || previewSessionId === '') return {};
-    const initial: Record<string, MediaFailureKind> = {};
+  const [localFailures, setLocalFailures] = useState<{
+    readonly ownerKey: string | undefined;
+    readonly entries: Readonly<Record<string, MediaFailureKind>>;
+  }>();
+  const currentFailures = localFailures?.ownerKey === ownerKey ? localFailures?.entries : undefined;
+  const stripFailures = new Map<string, MediaFailureKind>();
+  if (!latest) {
     for (const entry of shown) {
-      const cacheKey = stripMediaFailureCacheKey(previewSessionId, entry);
-      const cached = cacheKey === undefined ? undefined : STRIP_MEDIA_FAILURE_CACHE.get(cacheKey);
-      if (cached !== undefined) initial[entry.key] = cached;
+      const cacheKey = stripMediaFailureCacheKey(ownerKey, entry);
+      const kind = currentFailures?.[entry.key] ?? (cacheKey === undefined ? undefined : STRIP_MEDIA_FAILURE_CACHE.get(cacheKey));
+      if (kind !== undefined) stripFailures.set(entry.key, kind);
     }
-    return initial;
-  });
+  }
   const more = items.length - shown.length;
   const names = items.map((entry) => entry.name).join(', ');
   const failed = run.members.some((tool) => tool.status === 'error' || tool.isError === true);
-  const failedStripCount = !latest
-    ? shown.filter((entry) => stripFailures[entry.key] !== undefined).length
-    : 0;
+  const failedStripCount = stripFailures.size;
   const allStripFailed = !latest && shown.length > 0 && failedStripCount === shown.length;
-  const missingStrip = !latest && Object.values(stripFailures).some((kind) => kind === 'missing');
+  const missingStrip = [...stripFailures.values()].includes('missing');
   const stripMetaNote = failedStripCount > 0
     ? (missingStrip
       ? (locale === 'zh' ? '原文件已不在' : 'Original file unavailable')
@@ -2812,7 +2811,7 @@ const TranscriptMediaRunRow = memo(function TranscriptMediaRunRow({
           className={`flex items-center overflow-x-auto pb-1 pl-6 [scrollbar-width:thin] ${latest ? 'gap-2 pt-1' : 'gap-1.5'}`}
         >
           {shown.map((entry) => {
-            if (!latest && stripFailures[entry.key] !== undefined) return null;
+            if (stripFailures.has(entry.key)) return null;
             const order = blockOrder?.get(entry.blockId);
             const thumb = (
               <MediaPart
@@ -2821,8 +2820,13 @@ const TranscriptMediaRunRow = memo(function TranscriptMediaRunRow({
                 size={latest ? 'preview' : 'strip'}
                 galleryIndex={entry.index}
                 onStripFailure={!latest ? (kind) => {
-                  rememberPermanentStripFailure(stripMediaFailureCacheKey(previewSessionId, entry), kind);
-                  setStripFailures((prev) => (prev[entry.key] === kind ? prev : { ...prev, [entry.key]: kind }));
+                  rememberPermanentStripFailure(stripMediaFailureCacheKey(ownerKey, entry), kind);
+                  setLocalFailures((previous) => {
+                    const entries = previous?.ownerKey === ownerKey ? previous?.entries : undefined;
+                    return entries?.[entry.key] === kind
+                      ? previous
+                      : { ownerKey, entries: { ...entries, [entry.key]: kind } };
+                  });
                 } : undefined}
               />
             );

@@ -2079,6 +2079,41 @@ describe('useNewSessionDraft agent profile scope', () => {
     expect(body.agent_config?.thinking).toBe(manual ? 'medium' : undefined);
   });
 
+  it.each([
+    { name: 'maps inherited Persona effort to the primary model', personaEffort: 'high', targetEffort: 'low', efforts: ['low'], expected: 'low', manual: false },
+    { name: 'follows the alias target ahead of the model default', personaEffort: undefined, targetEffort: 'high', efforts: ['low', 'high'], expected: 'high', manual: false },
+    { name: 'blocks an unsupported manual effort instead of mapping it', personaEffort: undefined, targetEffort: 'low', efforts: ['low'], expected: 'high', manual: true },
+  ])('$name', async ({ personaEffort, targetEffort, efforts, expected, manual }) => {
+    const primary = { ...model('fixture/primary', 'low'), support_efforts: efforts };
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [profile('agent')] });
+    client.listModels.mockResolvedValue({ items: [primary], aliases: [{
+      name: 'work', strategy: 'off', primary_model: primary.id, revision: 'r1', effort_mismatch: 'nearest',
+      targets: [{ model: primary.id, thinking_effort: targetEffort, effective_effort: targetEffort, resolved: true }],
+      effective_effort: targetEffort,
+    }] });
+    client.getPersona.mockResolvedValue({ definition: {
+      id: 'assistant-persona', name: 'Assistant', modelAlias: 'work', thinkingEffort: personaEffort,
+    } });
+    await renderDraft({ initialPersona: 'assistant-persona' });
+    let state = await settleDraft((value) => !value.personaPending && value.persona !== undefined && !value.agentProfileCatalogPending);
+    if (manual) {
+      await act(async () => { state.setEffortOverride('high'); });
+      state = latestDraftState!;
+    }
+    expect(state.modelOverride).toBe('work');
+    expect(state.effectiveEffort).toBe(expected);
+    expect(state.selectionReady).toBe(!manual);
+    if (manual) {
+      await act(async () => { await state.send('Blocked explicit effort', []); });
+      expect(client.createSession).not.toHaveBeenCalled();
+    } else {
+      const body = await sentBody(state);
+      expect(body.persona).toBe('assistant-persona');
+      expect(body.agent_config?.model).toBeUndefined();
+      expect(body.agent_config?.thinking).toBeUndefined();
+    }
+  });
+
   it('keeps a real GUI model picker choice after selecting a profile with a model menu', async () => {
     client.listNamedAgentProfiles.mockResolvedValue({ items: [profile('agent'), {
       ...profile('assistant-profile', 'fixture/default-model', 'high'),

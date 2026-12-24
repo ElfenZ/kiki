@@ -17,21 +17,25 @@ import { clearToasts, getToasts } from '../lib/toasts';
 import { buildAliasModelOptions, buildCatalogModelOptions } from './modelSelectOptions';
 import { ModelPicker } from './ModelPicker';
 import { ModelChip } from './ComposerMenus';
+import { ExecutionSelect } from './harness/ExecutionSelect';
 import { parseAliasRepointConfirmationError } from './model-switch/aliasRepointConfirmation';
 import { useModelSwitchFlow, type ModelSwitchFlowClient, type UseModelSwitchFlowInput } from './agent-workspace/useModelSwitchFlow';
 import { openOptions } from './settings/testControls';
 
 const updateModelAlias = vi.fn();
+const connection = { id: null as string | null };
 const CONNECTION: ServerConnection = { url: 'https://server.example.test/', token: 'test-token' };
 
 vi.mock('../state/connection', () => ({
   useOptionalConnection: () => ({
     client: { updateModelAlias },
     config: CONNECTION,
+    connectionId: connection.id,
   }),
   useConnection: () => ({
     client: { updateModelAlias },
     config: CONNECTION,
+    connectionId: connection.id,
   }),
 }));
 
@@ -120,6 +124,7 @@ async function mount(node: React.ReactNode): Promise<HTMLDivElement> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  connection.id = null;
   clearToasts();
   localStorage.setItem('kiki.locale', 'en');
   updateModelAlias.mockResolvedValue({ ...ALIAS, primary_model: 'volc/deepseek-v4', revision: 'rev-2' });
@@ -152,6 +157,36 @@ describe('ModelPicker & Composer alias experience', () => {
     const provider = sources.find((entry) => entry.getAttribute('aria-label') === 'deepseek');
     await act(async () => { provider!.click(); });
     expect(openOptions(trigger).some((entry) => entry.getAttribute('data-option-value') === 'deepseek/v4')).toBe(true);
+  });
+
+  it('shows profile provenance and still offers conversation pinning for a read-only remote alias', async () => {
+    connection.id = 'remote-connection';
+    const onChangeModel = vi.fn();
+    const container = await mount(
+      <ExecutionSelect
+        choice={{ executor: 'native', profile: 'reviewer', overrides: undefined }}
+        onChange={vi.fn()}
+        catalog={[]}
+        profiles={[]}
+        nativeLabel="Kiki"
+        models={MODELS}
+        aliases={[ALIAS]}
+        effectiveModel="ds"
+        modelSource="profile"
+        onChangeModel={onChangeModel}
+      />,
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[data-execution-trigger]')!;
+    expect(trigger.textContent).toContain('ds → DeepSeek V4');
+    await act(async () => { trigger.click(); });
+    expect(document.querySelector('[data-model-provenance="profile"]')).not.toBeNull();
+    expect(document.querySelector('[data-composer-alias-actions="ds"]')).not.toBeNull();
+    expect(document.querySelector('[data-alias-promote-target]')).toBeNull();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-alias-pin-target="volc/deepseek-v4"]')!.click();
+    });
+    expect(onChangeModel).toHaveBeenCalledWith('volc/deepseek-v4');
+    expect(updateModelAlias).not.toHaveBeenCalled();
   });
 
   it('shows Follow target (<effort>) first and distinguishes Pin conversation vs Make primary everywhere', async () => {

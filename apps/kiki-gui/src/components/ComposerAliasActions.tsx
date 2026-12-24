@@ -44,8 +44,8 @@ export function ComposerAliasActions({
 
   if (alias.targets.length === 0) return null;
 
-  const canPromoteGlobally =
-    connection?.client !== undefined && typeof connection.client.updateModelAlias === 'function';
+  const canPromoteGlobally = connection?.connectionId === null
+    && typeof connection.client.updateModelAlias === 'function';
 
   const handlePin = async (modelId: string) => {
     setBusyModel(modelId);

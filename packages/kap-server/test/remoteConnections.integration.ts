@@ -12,6 +12,7 @@ import { Event2, IEventService, IEventBus, ISessionManager, ISessionMetadata, IS
 import { writePrivateFile } from '../src/services/auth/privateFiles';
 import { randomUUID } from 'node:crypto';
 import { createKlient, createConnectionKlient } from '@kiki/klient/http';
+import { OFFICE_PREVIEW_RUNTIME_HEADER } from '@kiki/protocol';
 import { catalogChangedSchema, searchIndexStateSchema } from '@kiki/klient/contract/global/events';
 import { startServer, type RunningServer } from '../src/start';
 import { rotateServerToken } from '../src/services/auth/persistentToken';
@@ -311,6 +312,61 @@ describe('directed remote admission and source broker (real isolated KAP)', () =
     expect(a.remoteConnections.list()[0]?.activeLeases).toBe(0);
     phase('disabled');
   });
+  it('preserves Office runtime and byte framing, then releases a stalled download', async () => {
+    const source = await boot();
+    const target = await boot();
+    const workspace = join(homes[1]!, 'workspace');
+    const bytes = Buffer.from('Office preview bytes');
+    await mkdir(workspace);
+    await writeFile(join(workspace, 'paper.docx'), bytes);
+    const session = await target.core.accessor.get(ISessionManager).create({ workDir: workspace });
+    const { record } = await connect(source, target);
+    await source.remoteConnections.pollSummaries();
+    const download = `/api/remote-connections/${record.id}/download`;
+    const office = await call(source, download, {
+      operation: 'officePreviewSource', params: { sessionId: session.id },
+      body: { source: { kind: 'workspace', path: 'paper.docx', runtime_id: 'local' }, intent: 'preview' },
+    });
+    expect(office.status).toBe(200);
+    expect(office.headers.get(OFFICE_PREVIEW_RUNTIME_HEADER)).toBe('local');
+    expect(office.headers.get('content-length')).toBe(String(bytes.length));
+    expect(Buffer.from(await office.arrayBuffer())).toEqual(bytes);
+
+    const store = target.core.accessor.get(IFileService);
+    const file = await store.save(Readable.from([bytes]), 'paper.docx');
+    const input = { operation: 'file', params: { fileId: file.id } };
+    const partial = await call(source, download, { ...input, headers: { range: 'bytes=3-7' } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get('content-range')).toBe(`bytes 3-7/${bytes.length}`);
+    expect(partial.headers.get('content-length')).toBe('5');
+    expect(Buffer.from(await partial.arrayBuffer())).toEqual(bytes.subarray(3, 8));
+    await vi.waitFor(() => expect(source.remoteConnections.list()[0]?.activeLeases).toBe(1));
+
+    const pending = Promise.withResolvers<void>();
+    const getFile = store.get.bind(store);
+    const stalledRead = vi.spyOn(store, 'get').mockImplementation(async (id) => ({
+      ...await getFile(id),
+      stream: () => Readable.from((async function* () {
+        yield bytes.subarray(0, 3);
+        await pending.promise;
+      })()),
+    }));
+    vi.stubEnv('KIKI_REMOTE_DOWNLOAD_STALL_TIMEOUT_MS', '250');
+    try {
+      const stalled = await call(source, download, input);
+      expect(stalled.status).toBe(200);
+      const reader = stalled.body!.getReader();
+      expect((await reader.read()).value).toEqual(new Uint8Array(bytes.subarray(0, 3)));
+      await expect(reader.read()).rejects.toThrow();
+      reader.releaseLock();
+      await vi.waitFor(() => expect(source.remoteConnections.list()[0]?.activeLeases).toBe(1));
+    } finally {
+      pending.resolve();
+      stalledRead.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('closes an empty TCP preconnection while preserving an active attachment response', async () => {
     const b = await boot(); const store = b.core.accessor.get(IFileService);
     const bytes = Buffer.from('valid-request-附件😀'.repeat(100000));
