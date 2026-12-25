@@ -5,7 +5,7 @@ export type ShortcutPlatform = z.infer<typeof shortcutPlatformSchema>;
 export const shortcutActionSchema = /* @__PURE__ */ z.enum([
   'new-session', 'switcher', 'next-session', 'previous-session', 'settings', 'shortcuts', 'shortcuts-help',
   'find', 'find-next', 'find-previous', 'terminal-toggle', 'terminal-copy', 'terminal-paste',
-  'approve', 'reject', 'composer-mode', 'composer-undo', 'composer-redo',
+  'approve', 'reject', 'composer-mode', 'composer-undo', 'composer-redo', 'model-picker',
 ]);
 export type ShortcutAction = z.infer<typeof shortcutActionSchema>;
 export const shortcutChordSchema = /* @__PURE__ */ z.object({
@@ -55,6 +55,7 @@ export const SHORTCUT_DEFINITIONS: readonly ShortcutDefinition[] = [
   { id: 'find-next', context: 'session', labelKey: 'shortcuts.findNext', defaults: [chord('F3')], platformDefaults: { macos: [chord('g', 'meta'), chord('F3')] }, desktopOnly: false, source: 'lib/timelineFind.ts' },
   { id: 'find-previous', context: 'session', labelKey: 'shortcuts.findPrevious', defaults: [chord('F3', 'none', true)], platformDefaults: { macos: [chord('g', 'meta', true), chord('F3', 'none', true)] }, desktopOnly: false, source: 'lib/timelineFind.ts' },
   { id: 'terminal-toggle', context: 'session', labelKey: 'shortcuts.termToggle', defaults: [chord('`', 'ctrl')], desktopOnly: false, source: 'SessionView.tsx' },
+  { id: 'model-picker', context: 'session', labelKey: 'shortcuts.modelPicker', defaults: [chord('j', 'ctrl')], desktopOnly: false, source: 'SessionView.tsx' },
   { id: 'terminal-copy', context: 'terminal', labelKey: 'shortcuts.termCopy', defaults: [chord('c', 'ctrl', true)], desktopOnly: false, source: 'TerminalPanel.tsx' },
   { id: 'terminal-paste', context: 'terminal', labelKey: 'shortcuts.termPaste', defaults: [chord('v', 'ctrl', true)], desktopOnly: false, source: 'TerminalPanel.tsx' },
   { id: 'approve', context: 'approval', labelKey: 'shortcuts.approve', defaults: [chord('y')], desktopOnly: false, source: 'SessionView.tsx (outside editable surfaces)' },
@@ -98,11 +99,13 @@ export function resolveShortcutBindings(preferences: ShortcutPreferences, platfo
   const bindings = Object.fromEntries(SHORTCUT_DEFINITIONS.map((definition) => [definition.id,
     overrides?.[definition.id] ?? [...(definition.platformDefaults?.[platform] ?? definition.defaults)],
   ])) as Record<ShortcutAction, ShortcutChord[]>;
-  // A newly shipped reverse action must not claim an existing explicit chord.
-  if (overrides?.['previous-session'] === undefined) {
-    const custom = Object.values(overrides ?? {}).flat();
-    bindings['previous-session'] = bindings['previous-session'].filter((binding) =>
-      !custom.some((other) => chordsOverlap(binding, other)));
+  // Newly shipped defaults must not claim an existing explicit chord.
+  const custom = Object.values(overrides ?? {}).flat();
+  for (const action of ['previous-session', 'model-picker'] as const) {
+    if (overrides?.[action] === undefined) {
+      bindings[action] = bindings[action].filter((binding) =>
+        !custom.some((other) => chordsOverlap(binding, other)));
+    }
   }
   return bindings;
 }

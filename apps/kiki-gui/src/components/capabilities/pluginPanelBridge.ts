@@ -12,7 +12,9 @@ export type PanelRequestMethod =
   | 'plugin.installPrerequisite'
   | 'plugin.settings.get'
   | 'plugin.settings.patch'
-  | 'plugin.models.list';
+  | 'plugin.models.list'
+  | 'plugin.viewState.get'
+  | 'plugin.viewState.set';
 
 export interface PanelRequest {
   readonly channel: typeof PANEL_CHANNEL;
@@ -27,6 +29,9 @@ export interface PanelRequest {
   readonly stream?: unknown;
   readonly prerequisiteId?: unknown;
   readonly values?: unknown;
+  readonly root?: unknown;
+  readonly scope?: unknown;
+  readonly state?: unknown;
 }
 
 const PANEL_METHODS = new Set<string>([
@@ -40,6 +45,8 @@ const PANEL_METHODS = new Set<string>([
   'plugin.settings.get',
   'plugin.settings.patch',
   'plugin.models.list',
+  'plugin.viewState.get',
+  'plugin.viewState.set',
 ]);
 
 export function isPanelRequest(data: unknown): data is PanelRequest {
@@ -47,6 +54,54 @@ export function isPanelRequest(data: unknown): data is PanelRequest {
   const record = data as Record<string, unknown>;
   return record['channel'] === PANEL_CHANNEL && record['kind'] === 'request' &&
     Number.isSafeInteger(record['id']) && PANEL_METHODS.has(String(record['method']));
+}
+
+/** The conversation and workspace one mounted panel is currently serving. */
+export interface PanelBinding {
+  readonly version: number;
+  readonly sessionId?: string;
+  readonly workspaceId?: string;
+  /** Ids this panel served before; a request naming one predates the rebinding. */
+  readonly former: ReadonlySet<string>;
+  /** The panel has shown, since the last rebinding, that it saw the new one. */
+  acked: boolean;
+  /** The panel says which conversation or workspace its requests are for. */
+  aware: boolean;
+}
+
+export function rebindPanel(previous: PanelBinding, sessionId?: string, workspaceId?: string): PanelBinding {
+  const former = new Set(previous.former);
+  if (previous.sessionId !== undefined) former.add(previous.sessionId);
+  if (previous.workspaceId !== undefined) former.add(previous.workspaceId);
+  if (sessionId !== undefined) former.delete(sessionId);
+  if (workspaceId !== undefined) former.delete(workspaceId);
+  return { version: previous.version + 1, sessionId, workspaceId, former, acked: false, aware: previous.aware };
+}
+
+/**
+ * Whether a request may act under the current binding. One queued before a
+ * rebinding must not run against the new conversation. Panels that echo `scope`
+ * are checked exactly. Older ones are judged by the ids in `args`: messages
+ * from one frame arrive in order, so after any request naming the current
+ * binding the rest were written for it. Panels that never name one keep their
+ * previous behaviour.
+ */
+export function admitPanelRequest(binding: PanelBinding, request: PanelRequest): boolean {
+  const args = request.args !== null && typeof request.args === 'object' ? request.args as Record<string, unknown> : {};
+  const claimed = [args['sessionId'], args['workspaceId']].filter((id): id is string => typeof id === 'string' && id !== '');
+  if (request.scope !== undefined) {
+    if (request.scope !== String(binding.version)) return false;
+    binding.acked = true;
+    binding.aware = true;
+    return true;
+  }
+  if (!binding.acked) {
+    if (claimed.some((id) => binding.former.has(id))) return false;
+    if (claimed.some((id) => id === binding.sessionId || id === binding.workspaceId)) binding.acked = true;
+    else if (claimed.length === 0 && binding.aware && (binding.sessionId ?? binding.workspaceId) !== undefined) return false;
+  }
+  if (claimed.length > 0) binding.aware = true;
+  return true;
 }
 
 export function isPluginPanelStreamName(value: unknown): value is string {

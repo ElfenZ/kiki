@@ -1,11 +1,13 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react';
-import { Compartment, EditorState, StateEffect, StateField, Transaction } from '@codemirror/state';
+import { useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
+import { Compartment, EditorState, StateEffect, StateField, Transaction, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from '@codemirror/view';
-import { insertNewline, standardKeymap } from '@codemirror/commands';
+import { standardKeymap } from '@codemirror/commands';
 import { findAgentRefs, findConversationRefs } from '@kiki/session-core/composer';
 import { markInteractiveInputActive } from '@kiki/session-core/session';
+import { settingsServerSnapshot, settingsSnapshot, subscribeSettings } from '@kiki/session-core/settings';
 import { normalizeComposerText, registerComposerInput, type ComposerInputHandle } from '../lib/composerInput';
 import { KIKI_ZOOM_CHANGE_EVENT } from '../lib/uiZoom';
+import { composerMarkdown, composerMarkdownFocus, composerNewline, refreshComposerMarkdown } from './composerMarkdown';
 
 /**
  * Re-apply the CodeMirror selection onto the DOM `Selection` via `removeAllRanges()`
@@ -236,6 +238,9 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
   const viewRef = useRef<EditorView | null>(null);
   const propsRef = useRef(props);
   const config = useRef(new Compartment());
+  const markdownConfig = useRef(new Compartment());
+  const markdownExtensionRef = useRef<Extension>([]);
+  const markdownOn = useSyncExternalStore(subscribeSettings, settingsSnapshot, settingsServerSnapshot).composerMarkdown;
   const configMountedRef = useRef(false);
   const externalChange = useRef(false);
   const composingRef = useRef(false);
@@ -328,6 +333,10 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
         return skillTokenDecorations(transaction.state, skillSpansRef.current);
       },
       provide: (field) => EditorView.decorations.from(field),
+    });
+    markdownExtensionRef.current = composerMarkdown({
+      isComposing: () => composingRef.current,
+      protectedSets: (state) => [state.field(references), state.field(skillTokens)],
     });
     let compositionKey = false;
     let compositionFlushFrame = 0;
@@ -495,6 +504,7 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
           dispatchedSkillSpansRef.current = skillSpansRef.current;
           effects.push(refreshSkillTokens.of(null));
         }
+        if (settingsSnapshot().composerMarkdown) effects.push(refreshComposerMarkdown());
         if (effects.length > 0) view.dispatch({ effects });
       });
     };
@@ -505,6 +515,7 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
         doc: normalizeComposerText(propsRef.current.initialValue ?? propsRef.current.value),
         extensions: [
           inputTheme, EditorView.lineWrapping, references, skillTokens,
+          markdownConfig.current.of(settingsSnapshot().composerMarkdown ? markdownExtensionRef.current : []),
           config.current.of(configuration()),
           EditorView.domEventHandlers({
             beforeinput: () => {
@@ -603,8 +614,8 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
           keymap.of(standardKeymap.map((binding) => ({
             ...binding,
             preventDefault: false,
-            run: (view) => !compositionKey && (binding.key === 'Enter' ? insertNewline(view) : binding.run?.(view) ?? false),
-            shift: binding.shift === undefined ? undefined : (view) => !compositionKey && (binding.key === 'Enter' ? insertNewline(view) : binding.shift!(view)),
+            run: (view) => !compositionKey && (binding.key === 'Enter' ? composerNewline(view) : binding.run?.(view) ?? false),
+            shift: binding.shift === undefined ? undefined : (view) => !compositionKey && (binding.key === 'Enter' ? composerNewline(view) : binding.shift!(view)),
           }))),
           EditorView.updateListener.of((update) => {
             if (externalChange.current) return;
@@ -835,6 +846,17 @@ export function ComposerCodeMirror(props: ComposerInputProps) {
       externalChange.current = false;
     }
   }, [syncToken, normalizedExternalValue]);
+
+  // The draft, selection and undo lane are untouched by the switch: only the
+  // decorations come and go. A composition in flight keeps its DOM.
+  const markdownAppliedRef = useRef(markdownOn);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (view === null || markdownAppliedRef.current === markdownOn) return;
+    markdownAppliedRef.current = markdownOn;
+    view.dispatch({ effects: markdownConfig.current.reconfigure(markdownOn ? markdownExtensionRef.current : []) });
+    if (markdownOn && view.hasFocus) view.dispatch({ effects: composerMarkdownFocus(true) });
+  }, [markdownOn]);
 
   useLayoutEffect(() => {
     const view = viewRef.current;

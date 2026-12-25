@@ -53,6 +53,7 @@ import {
   watchAntigravityTurnOutcome,
   type AntigravityTurnFailure,
 } from '#/os/backends/node-local/antigravityRuntime';
+import { resolveNativeCompactPrompt } from './externalCompactCommand';
 import { acquireHarnessMcp } from './harnessMcpLease';
 import { harnessContextProcess } from './harnessContextProcess';
 import { harnessAccountError, harnessAccountProcess, HarnessAccountStartupError } from './harnessAccountProcess';
@@ -418,8 +419,8 @@ export class AcpAgentExecutorSession implements AgentExecutorSession {
       losses.add('resume_new_session_handoff');
       if (handoff.truncated) losses.add('handoff_truncated');
     }
-    const advertisedCommands = this.#currentAdvertisedCommands(opened);
-    const nativeCompact = isNativeCompactCommand(prompt, advertisedCommands);
+    const compactPrompt = resolveNativeCompactPrompt(prompt, this.#currentAdvertisedCommands(opened));
+    const nativeCompact = compactPrompt !== undefined;
     const deliverProfile =
       !nativeCompact && (!reusablePrior || prior.profileDeliveredSessionId !== configured.sessionId);
     const promptDeliveryResolution = resolvePromptDelivery(this.context.descriptor, this.context.binding);
@@ -462,15 +463,13 @@ export class AcpAgentExecutorSession implements AgentExecutorSession {
       resolvedInputAttachments.promotedParts,
       prompt,
     );
-    const remotePrompt = nativeCompact
-      ? prompt.trim()
-      : buildRemotePrompt({
-          prompt: outboundPromptBody,
-          systemPrompt: deliverProfile && !nativeProfileDelivered
-            ? this.context.binding.systemPrompt
-            : undefined,
-          handoff: handoff?.text,
-        });
+    const remotePrompt = compactPrompt ?? buildRemotePrompt({
+      prompt: outboundPromptBody,
+      systemPrompt: deliverProfile && !nativeProfileDelivered
+        ? this.context.binding.systemPrompt
+        : undefined,
+      handoff: handoff?.text,
+    });
     const resumeMode: ExecutorResumeMode = handoff === undefined || nativeCompact
       ? opened.mode
       : 'handoff';
@@ -2055,12 +2054,6 @@ function normalizeSlashCommandNames(commands: readonly unknown[]): string[] {
     names.push(normalized);
   }
   return names;
-}
-
-function isNativeCompactCommand(prompt: string, advertisedCommands: readonly string[]): boolean {
-  const trimmed = prompt.trim();
-  if (trimmed !== '/compact' && !trimmed.startsWith('/compact ')) return false;
-  return advertisedCommands.some((command) => command === '/compact' || command === 'compact');
 }
 
 function launchHome(descriptor: AgentExecutorContext['descriptor']): string {

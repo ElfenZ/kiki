@@ -1046,18 +1046,22 @@ data: [DONE]
         model: 'stub',
       });
       expect(first.body.code).toBe(0);
+      const queuedText = '    /plan\n\nQueued v0.  \n\n';
       const queued = await call<PromptItemWire & { revision?: number }>('POST', `/api/sessions/${id}/prompts`, {
-        content: [{ type: 'text', text: 'queued v0' }],
+        content: [{ type: 'text', text: queuedText }],
       });
       expect(queued.body.code).toBe(0);
+      expect(queued.body.data.content).toEqual([{ type: 'text', text: queuedText }]);
       const rev0 = queued.body.data.revision ?? 0;
 
+      const replacement = '\n```\n/review\n```\n\nQueued v1.  \n\n';
       const updated = await call<PromptItemWire & { revision?: number }>('POST', `/api/sessions/${id}/prompts/${queued.body.data.prompt_id}:replace`, {
-        content: [{ type: 'text', text: 'queued v1' }],
+        content: [{ type: 'text', text: replacement }],
         expected_revision: rev0,
       });
       expect(updated.body.code).toBe(0);
       expect(updated.body.data.revision).toBe(rev0 + 1);
+      expect(updated.body.data.content).toEqual([{ type: 'text', text: replacement }]);
 
       const stale = await call<null>('POST', `/api/sessions/${id}/prompts/${queued.body.data.prompt_id}:replace`, {
         content: [{ type: 'text', text: 'stale overwrite' }],

@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import type { ShortcutResponse } from '@kiki/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { type RunningServer, startServer } from '../src/start';
@@ -196,21 +197,34 @@ describe('server-v2 gui store routes', () => {
   it('persists shortcuts, rejects conflicts without mutation, and resets per action/platform', async () => {
     const api = appOf(server as RunningServer);
     const url = '/api/gui/shortcuts?platform=windows';
-    const initial = envelopeOf<{ preferences: unknown; conflicts: unknown[] }>((await api.inject({ method: 'GET', url })).json());
+    const read = () => api.inject({ method: 'GET', url });
+    const initial = envelopeOf<ShortcutResponse>((await read()).json());
     expect(initial.data?.preferences).toEqual({ version: 1, overrides: {} });
     expect(initial.data?.conflicts).toEqual([]);
+    const defaultModelPicker = [{ key: 'j', modifier: 'ctrl', shift: false, alt: false }];
+    expect(initial.data?.bindings['model-picker']).toEqual(defaultModelPicker);
     const preferences = { version: 1, overrides: { windows: { switcher: [{ key: 'j', modifier: 'mod', shift: false, alt: false }] }, macos: { switcher: [] } } };
-    expect(envelopeOf((await api.inject({ method: 'PUT', url, payload: { preferences } })).json()).code).toBe(0);
+    const storedExisting = envelopeOf<ShortcutResponse>((await api.inject({ method: 'PUT', url, payload: { preferences } })).json());
+    expect(storedExisting.code).toBe(0);
+    expect(storedExisting.data?.bindings['model-picker']).toEqual([]);
+    const modelPicker = [{ key: 'j', modifier: 'ctrl', shift: true, alt: false }];
+    const rebound = { ...preferences, overrides: { ...preferences.overrides, windows: { ...preferences.overrides.windows, 'model-picker': modelPicker } } };
+    expect(envelopeOf((await api.inject({ method: 'PUT', url, payload: { preferences: rebound } })).json()).code).toBe(0);
     expect(await readFile(join(home as string, 'gui.toml'), 'utf-8')).toContain('shortcuts.v1');
-    const read = () => api.inject({ method: 'GET', url });
-    expect(envelopeOf<{ preferences: unknown }>((await read()).json()).data?.preferences).toEqual(preferences);
+    const saved = envelopeOf<ShortcutResponse>((await read()).json());
+    expect(saved.data?.preferences).toEqual(rebound);
+    expect(saved.data?.bindings['model-picker']).toEqual(modelPicker);
     const bad = { version: 1, overrides: { windows: { switcher: [{ key: 'f', modifier: 'ctrl' }] } } };
     const conflict = (await api.inject({ method: 'PUT', url, payload: { preferences: bad } })).json() as { code: number; details: { conflicts: unknown[] } };
     expect(conflict.code).toBe(40001);
     expect(conflict.details.conflicts).toHaveLength(1);
-    expect(envelopeOf<{ preferences: unknown }>((await read()).json()).data?.preferences).toEqual(preferences);
+    expect(envelopeOf<ShortcutResponse>((await read()).json()).data?.preferences).toEqual(rebound);
     expect(envelopeOf((await api.inject({ method: 'PUT', url, payload: { preferences: { version: 2, overrides: {} } } })).json()).code).toBe(40001);
-    const reset = envelopeOf<{ preferences: { overrides: unknown } }>((await api.inject({ method: 'POST', url: '/api/gui/shortcuts/reset?platform=windows', payload: { platform: 'windows', action: 'switcher' } })).json());
+    const resetModelPicker = envelopeOf<ShortcutResponse>((await api.inject({ method: 'POST', url: '/api/gui/shortcuts/reset?platform=windows', payload: { platform: 'windows', action: 'model-picker' } })).json());
+    expect(resetModelPicker.data?.preferences).toEqual(preferences);
+    expect(resetModelPicker.data?.bindings['model-picker']).toEqual([]);
+    const reset = envelopeOf<ShortcutResponse>((await api.inject({ method: 'POST', url: '/api/gui/shortcuts/reset?platform=windows', payload: { platform: 'windows', action: 'switcher' } })).json());
+    expect(reset.data?.bindings['model-picker']).toEqual(defaultModelPicker);
     expect(reset.data?.preferences.overrides).toEqual({ windows: {}, macos: { switcher: [] } });
     await api.inject({ method: 'POST', url: '/api/gui/shortcuts/reset?platform=windows', payload: {} });
     expect(envelopeOf<{ preferences: unknown }>((await read()).json()).data?.preferences).toEqual({ version: 1, overrides: {} });

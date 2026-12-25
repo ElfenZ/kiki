@@ -142,24 +142,25 @@ describe('buildPromptContent', () => {
     expect(content?.[0]?.type).toBe('image');
   });
 
-  it('maps raw offsets into trimmed text and clamps spans at the emitted text length', () => {
-    expect(buildPromptContent('  hello  ', [], {
-      spans: [{ start: 2, end: 99, kind: 'context' }],
+  it('preserves Markdown whitespace and clamps spans at the emitted text length', () => {
+    const text = '\n    /plan\n\nhard break  \nnext\n\n';
+    expect(buildPromptContent(text, [], {
+      spans: [{ start: 5, end: 99, kind: 'context' }],
     })).toEqual([{
       type: 'text',
-      text: 'hello',
-      presentation: { spans: [{ start: 0, end: 5, kind: 'context' }] },
+      text,
+      presentation: { spans: [{ start: 5, end: text.length, kind: 'context' }] },
     }]);
   });
 
-  it('keeps presentation aligned after folding a file mention before trimmed text', () => {
+  it('keeps presentation aligned after folding a file mention before untrimmed text', () => {
     const mentionText = '@src/server.ts';
     expect(buildPromptContent('  hello  ', [mention('src/server.ts')], {
       spans: [{ start: 0, end: 7, kind: 'selection' }],
     })).toEqual([{
       type: 'text',
-      text: `${mentionText}\n\nhello`,
-      presentation: { spans: [{ start: mentionText.length + 2, end: mentionText.length + 7, kind: 'selection' }] },
+      text: `${mentionText}\n\n  hello  `,
+      presentation: { spans: [{ start: mentionText.length + 2, end: mentionText.length + 9, kind: 'selection' }] },
     }]);
   });
 

@@ -12,6 +12,7 @@ import {
   revokeAttachmentPreviewUrls,
   sameComposerAttachment,
   selectionCarryoverPresentation,
+  stripThreadRefContext,
   readComposerState,
   writeComposerState,
   writeDraft,
@@ -384,7 +385,9 @@ export function useQueueEditor(
     const currentText = editedText ?? draftRef.current;
     const currentAttachments = editedAttachments ?? edit.attachments;
     const currentAnnotations = draftSelectionsRef.current;
-    const textModified = currentText.trim() !== edit.initialBody.trim();
+    // Raw comparison: an edit that only changes indentation or trailing space
+    // is still the user's text when the queued item disappears.
+    const textModified = currentText !== edit.initialBody;
     const addedAttachments = currentAttachments.filter(
       (a) => !edit.initialAttachments.some((init) => sameComposerAttachment(a, init)),
     );
@@ -463,7 +466,9 @@ export function useQueueEditor(
       };
       const content = buildPromptContent(`${carry.prefix}${prepared.text}`, editedAttachments, presentation);
       if (item === undefined) {
-        handleQueueEditLeftQueue(text, editedAttachments);
+        // The composer hands over the text ready to send; the draft gets back
+        // what the user wrote, without the generated <thread_refs> block.
+        handleQueueEditLeftQueue(stripThreadRefContext(text, argumentPresentation), editedAttachments);
         return Promise.resolve();
       }
       if (controller === null || content === null) return Promise.resolve();

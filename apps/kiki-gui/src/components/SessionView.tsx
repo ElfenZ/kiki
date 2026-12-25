@@ -5405,11 +5405,11 @@ boundExecution,
       return;
     }
     if (!canFaithfullyRetryUserBlock(failedUserBlock, false)) {
-      const text = failedUserBlock.text.trim();
-      if (text !== '') setDraft(text);
+      const text = failedUserBlock.text;
+      if (text.trim() !== '') setDraft(text);
       return;
     }
-    const text = failedUserBlock.text.trim();
+    const text = failedUserBlock.text;
     revealOwnSend(false);
     void actions.send(text, []);
   }, [actions, controller, locale, revealOwnSend, setDraft, state.busy, t]);

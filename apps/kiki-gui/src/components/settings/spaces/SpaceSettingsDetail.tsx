@@ -22,7 +22,7 @@ import {
   spaceSettingsTargetOf,
   type SpaceSettingsTarget,
 } from '../../../lib/spaceSettings';
-import { readSpacePreferenceDetail, resolveSpaceDeviceConflict, spaceIdentityKey } from '../../../lib/spaceAuthority';
+import { readSpacePreferenceDetail, resolveSpaceDeviceConflict, runSpaceUpdate, spaceIdentityKey } from '../../../lib/spaceAuthority';
 import { useConnection } from '../../../state/connection';
 import { FeedbackLine, InlineError, type Feedback } from '../../controls';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../../ui';
@@ -118,7 +118,8 @@ function SpaceSettingsDetailContext({ target, name, onDetailChange }: SpaceSetti
     setFeedback(null);
     try {
       const api = spaceSettingsApi(client);
-      const result = await api.undo(id, data.undo_id);
+      const undoId = data.undo_id;
+      const result = await runSpaceUpdate(identity.serverId, () => api.undo(id, undoId));
       if (!active.current) return;
       publishSpaceDetail(queryClient, detailKey, result.detail);
       setFeedback({ tone: 'success', text: t('st.spaces.undone') });

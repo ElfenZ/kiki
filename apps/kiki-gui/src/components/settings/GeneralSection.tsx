@@ -186,6 +186,14 @@ export function GeneralSection() {
             <AppendTimingField />
             <SpacePrefOrigin item="defaultAppendTiming" label={t('st.communication.appendTimingTitle')} />
           </div>
+          <SettingField label={t('st.composer.markdown')} help={t('st.composer.markdownHint')}>
+            <Toggle
+              layout="bare"
+              label={t('st.composer.markdown')}
+              checked={settings.composerMarkdown}
+              onChange={(checked) => { writeSettings({ composerMarkdown: checked }); }}
+            />
+          </SettingField>
           <SettingField label={t('st.composer.persistDrafts')} help={t('st.composer.persistDraftsHint')}>
             <button
               type="button"

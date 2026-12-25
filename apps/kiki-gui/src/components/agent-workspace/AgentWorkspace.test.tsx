@@ -3039,6 +3039,9 @@ it('enters and exits child plan mode live and restores a failed choice', async (
   await clickRuntimeControl('[data-add-menu-mode]');
   await clickRuntimeControl('[data-mode-switch="plan"]');
   expect(harness.enterPlan).toHaveBeenCalledOnce();
+  // Picking Plan closes the panel; reopen it to leave the mode.
+  await clickRuntimeControl('[data-add-menu-trigger]');
+  await clickRuntimeControl('[data-add-menu-mode]');
   expect(dock.querySelector('[data-mode-switch="plan"]')?.getAttribute('aria-checked')).toBe('true');
   harness.exitPlan.mockRejectedValueOnce(new Error('child mode write failed'));
   await clickRuntimeControl('[data-mode-switch="normal"]');
@@ -4157,8 +4160,8 @@ it('clears untrimmed trailing-whitespace drafts on send settlement and keeps a t
   expect(harness.sendAgentMessage).toHaveBeenCalledWith(
     'session',
     'child',
-    'send this',
-    [{ type: 'text', text: 'send this' }],
+    'send this\n',
+    [{ type: 'text', text: 'send this\n' }],
     expect.any(String),
     undefined,
   );

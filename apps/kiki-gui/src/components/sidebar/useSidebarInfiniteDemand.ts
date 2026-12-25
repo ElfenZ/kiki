@@ -7,6 +7,8 @@
  * in zero-height jsdom, Search, Inbox, collapsed rail, inert drawer, or a
  * hidden tab). Downward entry into the end zone permits at most one page;
  * re-renders, collapse scroll-clamps, and staying intersected do not re-arm.
+ * Only the reader's scrolling counts: the list reports its own position
+ * corrections through `rebaseScroll`, or a landing page would request the next.
  * Sequential underfill probes stop as soon as viewport + overscan is filled,
  * the cursor repeats, a page adds zero visible extent (e.g. coldFold), or an
  * error/EOF occurs.
@@ -48,6 +50,8 @@ export interface SidebarInfiniteDemandState {
   readonly error: string | null;
   readonly requestNextPage: (reason: 'manual' | 'retry') => void;
   readonly notifyScroll: (nextScrollTop: number) => void;
+  /** The list moved itself (kept rows still): new baseline, no scroll intent. */
+  readonly rebaseScroll: (nextScrollTop: number) => void;
 }
 
 interface FlightLock {
@@ -149,9 +153,9 @@ export function useSidebarInfiniteDemand({
           if (generationRef.current !== capturedGeneration) return;
           setError(null);
         })
-        .catch((cause: unknown) => {
+        .catch((error: unknown) => {
           if (generationRef.current !== capturedGeneration) return;
-          const message = cause instanceof Error ? cause.message : String(cause);
+          const message = error instanceof Error ? error.message : String(error);
           setError(message || 'Failed to load more sessions');
           underfillRef.current.stopped = true;
         })
@@ -175,6 +179,11 @@ export function useSidebarInfiniteDemand({
     } else if (nextScrollTop < prev) {
       scrolledDownRef.current = false;
     }
+  }, []);
+
+  const rebaseScroll = useCallback((nextScrollTop: number) => {
+    prevScrollTopRef.current = nextScrollTop;
+    scrolledDownRef.current = false;
   }, []);
 
   const requestNextPage = useCallback(
@@ -267,5 +276,6 @@ export function useSidebarInfiniteDemand({
     error,
     requestNextPage,
     notifyScroll,
+    rebaseScroll,
   };
 }

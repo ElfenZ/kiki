@@ -10,12 +10,13 @@
  *     fork/undo/compact, /new).
  *   - `plugin` — a declarative slash command contributed through a plugin GUI slot.
  *
- * A draft that starts with `/` but matches no entry is still just text — the
+ * A draft with a leading `/` outside Markdown code that matches no entry is still just text — the
  * server never sees an invented command. The composer intercepts such sends
  * (`classifySlashSubmission`) so a typo asks before shipping as prompt text.
  */
 
 import type { PluginGuiSlotContribution, PluginSlotAction, SkillDescriptor } from '@kiki/protocol';
+import { GFM, parser } from '@lezer/markdown';
 
 import {
   resolvePluginLocalizedText,
@@ -156,14 +157,44 @@ export function buildSlashItems(
   return [...skillItems, ...pluginItems, ...actionItems];
 }
 
+const markdownParser = parser.configure(GFM);
+// Completion and activation scan the same draft; parse it only once.
+let lastMarkdown: { text: string; tree?: ReturnType<typeof markdownParser.parse> } | undefined;
+
+function isMarkdownCode(text: string, offset: number): boolean {
+  if (lastMarkdown?.text !== text) {
+    lastMarkdown = { text, tree: /[`~\t]| {4}/u.test(text) ? markdownParser.parse(text) : undefined };
+  }
+  const cursor = lastMarkdown.tree?.cursorAt(offset, 1);
+  if (cursor === undefined) return false;
+  do {
+    if (cursor.name === 'InlineCode' || cursor.name === 'FencedCode' || cursor.name === 'CodeBlock') return true;
+  } while (cursor.parent());
+  return false;
+}
+
+function leadingSlashOffset(text: string): number | undefined {
+  // CommonMark permits up to three spaces of indentation before the first paragraph.
+  let indentation = 0;
+  for (let offset = 0; offset < text.length; offset += 1) {
+    const char = text[offset];
+    if (char === '\r' || char === '\n') indentation = 0;
+    else if (char === ' ') indentation += 1;
+    else if (char === '\t') indentation = 4;
+    else return char === '/' && indentation < 4 ? offset : undefined;
+  }
+  return undefined;
+}
+
 /**
  * The slash draft grammar: `/query` while the command name is being typed
  * (menu filters), then `/name args…` once a space separates them.
  * Returns null when the draft is not a slash draft at all.
  */
 export function parseSlashDraft(text: string): { query: string; args: string } | null {
-  if (!text.startsWith('/')) return null;
-  const body = text.slice(1);
+  const start = leadingSlashOffset(text);
+  if (start === undefined) return null;
+  const body = text.slice(start + 1);
   const gap = body.search(/\s/);
   if (gap === -1) return { query: body, args: '' };
   return { query: body.slice(0, gap), args: body.slice(gap + 1).trim() };
@@ -175,7 +206,7 @@ export interface SlashTrigger {
   readonly end: number;
   /** Token text between `/` and the caret. */
   readonly query: string;
-  /** True for whitespace-delimited tokens away from message offset zero. */
+  /** True for whitespace-delimited tokens other than the leading slash command. */
   readonly inline: boolean;
 }
 
@@ -195,8 +226,8 @@ export function parseSlashTrigger(text: string, cursor: number): SlashTrigger | 
   while (end < text.length && !/\s/.test(text[end] ?? '')) end += 1;
   const token = text.slice(start + 1, end);
   const query = text.slice(start + 1, cursor);
-  if (token.includes('/') || query.includes('/')) return null;
-  return { start, end, query, inline: start > 0 };
+  if (token.includes('/') || query.includes('/') || isMarkdownCode(text, start)) return null;
+  return { start, end, query, inline: start !== leadingSlashOffset(text) };
 }
 
 /** Replace only the active slash token, preserving prose before and after it. */
@@ -297,7 +328,7 @@ export interface FindInlineSkillTokensOptions {
   readonly isKnownSkill: (commandName: string) => boolean;
   /** Include tokens with an empty command name (a bare trailing `/`). */
   readonly allowEmpty?: boolean;
-  /** Also treat a `/` at the very start of the input as a token. */
+  /** Also treat a `/` at message offset zero as a token. */
   readonly includeLeading?: boolean;
 }
 
@@ -305,27 +336,29 @@ const INLINE_WHITESPACE = /\s/;
 
 /**
  * Scan whitespace-delimited `/token` spans in `text` (with no internal `/` and
- * excluding GUI route links like `/s/…`). The leading slash-command area at
- * offset 0 is skipped unless `includeLeading` is true.
+ * excluding GUI route links like `/s/…`) outside Markdown code. The TUI treats
+ * only a slash at message offset zero as leading.
  */
 export function findInlineSkillTokens(
   text: string,
   options: FindInlineSkillTokensOptions,
 ): InlineSkillToken[] {
+  return scanInlineSkillTokens(text, options, 0);
+}
+
+function scanInlineSkillTokens(
+  text: string,
+  options: FindInlineSkillTokensOptions,
+  leading: number | undefined,
+): InlineSkillToken[] {
   const tokens: InlineSkillToken[] = [];
 
-  let searchStart = 0;
-  if (text.startsWith('/') && options.includeLeading !== true) {
-    const firstWhitespace = text.search(INLINE_WHITESPACE);
-    searchStart = firstWhitespace === -1 ? text.length : firstWhitespace + 1;
-  }
-
-  for (let i = searchStart; i < text.length; i++) {
-    if (text[i] !== '/') continue;
-
-    const isLeadingSlash = i === 0 && options.includeLeading === true;
-    const charBefore = i > 0 ? text[i - 1] : undefined;
-    if (!isLeadingSlash && (charBefore === undefined || !INLINE_WHITESPACE.test(charBefore))) continue;
+  for (let i = text.indexOf('/'); i !== -1; i = text.indexOf('/', i + 1)) {
+    if (i === leading) {
+      if (options.includeLeading !== true) continue;
+    } else if (i === 0 || !INLINE_WHITESPACE.test(text[i - 1] ?? '')) {
+      continue;
+    }
 
     let end = i + 1;
     while (end < text.length && !INLINE_WHITESPACE.test(text[end] ?? '')) {
@@ -336,7 +369,7 @@ export function findInlineSkillTokens(
     if (commandName.includes('/')) continue;
     if (commandName.length === 0 && options.allowEmpty !== true) continue;
     if (commandName.length > 0 && isAppRouteLink(`/${commandName}`)) continue;
-    if (!options.isKnownSkill(commandName)) continue;
+    if (!options.isKnownSkill(commandName) || isMarkdownCode(text, i)) continue;
 
     tokens.push({ commandName, start: i, end });
   }
@@ -346,11 +379,11 @@ export function findInlineSkillTokens(
 
 /**
  * True when `text` contains at least one syntactically valid inline `/token`
- * candidate away from offset 0 (used to hold submission while the skill catalog
+ * candidate besides the leading command (used to hold submission while the skill catalog
  * is still loading on a cold start).
  */
 export function hasInlineSlashCandidate(text: string): boolean {
-  return findInlineSkillTokens(text, { isKnownSkill: () => true }).length > 0;
+  return scanInlineSkillTokens(text, { isKnownSkill: () => true }, leadingSlashOffset(text)).length > 0;
 }
 
 export interface InlineSkillActivationMatch {
@@ -389,7 +422,7 @@ function resolveInlineSlashSkillItem(
   const lower = commandName.toLowerCase();
   const direct = lookup.get(lower);
   if (direct !== undefined) return direct;
-  // At offset 0, bare reserved action names (`/plan`, `/new`) belong to client
+  // At the leading command, bare reserved action names (`/plan`, `/new`) belong to client
   // shortcuts unless prefixed with `/skill:`. Inline tokens have no client
   // shortcut ambiguity, so `/plan` inline can fall back to `skill:plan`.
   return isLeading ? undefined : lookup.get(`skill:${lower}`);
@@ -410,13 +443,14 @@ export function extractSlashSkillTokens(
 } {
   const lookup = buildActivatableSkillLookup(items);
   if (lookup.size === 0) return { occurrences: [], activations: [] };
-  const rawTokens = findInlineSkillTokens(text, {
+  const leading = leadingSlashOffset(text);
+  const rawTokens = scanInlineSkillTokens(text, {
     includeLeading: options?.includeLeading,
     isKnownSkill: (commandName) => {
       const lower = commandName.toLowerCase();
       return lookup.has(lower) || lookup.has(`skill:${lower}`);
     },
-  });
+  }, leading);
   const occurrences: InlineSkillActivationMatch[] = [];
   const activations: InlineSkillActivationMatch[] = [];
   const seen = new Set<string>();
@@ -428,7 +462,7 @@ export function extractSlashSkillTokens(
     ) {
       continue;
     }
-    const item = resolveInlineSlashSkillItem(lookup, token.commandName, token.start === 0);
+    const item = resolveInlineSlashSkillItem(lookup, token.commandName, token.start === leading);
     if (item === undefined) continue;
     const skillName = item.skill?.name ?? item.name;
     const match: InlineSkillActivationMatch = {

@@ -100,6 +100,7 @@ export function shortcutsGroups(
         ...rows('find-next'),
         ...rows('find-previous'),
         ...rows('composer-mode'),
+        ...rows('model-picker'),
         ...rows('composer-undo'),
         ...rows('composer-redo'),
       ],

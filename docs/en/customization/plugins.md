@@ -517,6 +517,20 @@ A custom panel backend receives `PluginPanelContext` as the third argument of `h
 
 For a plugin-owned secret, use `await context.credentials.status("apiKey")` and `await context.credentials.set("apiKey", value)`. Status returns `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`, never the secret. A string replaces the value; `null` clears it. Only declared secret fields are accepted, and writing requires `permissions.secrets`. These calls use Kiki's existing credential storage. Settings reads return `secretsConfigured`; settings patches keep an omitted secret, replace a supplied string and clear a supplied `null`.
 
+### Panel view state
+
+Switching conversations rebuilds panels in the inspector. A panel that wants its open folders and scroll position back can leave them with the host: when the `capabilities` of the init message include `plugin.viewState`, the message also carries a string `viewStateScope`. Send it with each request:
+
+```js
+parent.postMessage({
+  channel: "kiki.panel.v1", kind: "request", id: 2,
+  method: "plugin.viewState.set", scope: viewStateScope, root: rootDirectory,
+  state: { expanded: ["src"], selected: "src/a.ts", scrollTop: 120 }
+}, "*");
+```
+
+`plugin.viewState.get` takes the same `scope` and `root` and answers `{ state }`, or `null` when nothing was saved. Entries are kept per connection, server, plugin, panel, conversation (or pinned workspace when there is none) and `root`, in this window's memory only: closing or reloading the window clears them, and nothing is written to the plugin or the server. `expanded` and `selected` accept paths relative to `root`, with at most 100 open entries. `scope` may be added to any panel request, `plugin.call` included: once the panel moves to another conversation or workspace, a request carrying the old `scope` answers `stale view` and is not executed. For panels that send no `scope`, the host uses `args.sessionId` and `args.workspaceId` to recognise requests written for the previous one. Older hosts send neither field, and a panel should keep working without them.
+
 ### Binary panel streams
 
 Sandboxed panels can exchange video and control frames with their plugin backend through `plugin.openStream`. The iframe keeps `sandbox="allow-scripts"` and cannot open network connections; the parent opens the authenticated connection and transfers a `MessagePort` to the panel. Streams currently require a direct GUI-to-server connection, not a remote-connection broker.

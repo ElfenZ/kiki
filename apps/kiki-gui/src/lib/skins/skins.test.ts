@@ -8,7 +8,7 @@ import { runInThisContext } from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SPACE_PREFERENCES, SKIN_COLOR_TOKENS, type SpaceDetail } from '@kiki/protocol';
 import type { KikiClient } from '../client';
-import { clearSpaceAuthority, configureSpaceAuthority, configureSpacePreferencePorts } from '../spaceAuthority';
+import { clearSpaceAuthority, configureSpaceAuthority, configureSpacePreferencePorts, spaceAuthoritySnapshot } from '../spaceAuthority';
 import { skinPrefsSnapshot } from './store';
 
 import { translate } from '@kiki/session-core/i18n';
@@ -684,8 +684,7 @@ describe('server spacing consumption', () => {
       const client = { klient: { rest: { homes: { preview, apply: vi.fn().mockResolvedValue({ detail: detail(wire) }) } } } } as unknown as KikiClient;
       configureSpacePreferencePorts({ client: () => client, identity: () => identity, spaceId: () => 'main' });
       writeSkinPrefs({ tweaks: { ...skinPrefsSnapshot().tweaks, radius: 6 } });
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(() => { expect(spaceAuthoritySnapshot().writes).toEqual({}); });
       expect(preview).toHaveBeenCalledWith('main', {
         action: 'edit',
         changes: [

@@ -482,7 +482,7 @@ export function buildPromptContent(
   presentation?: import('@kiki/transcript').TextPresentation,
 ): MessageContent[] | null {
   const mentions = attachments.filter((item): item is FileMention => item.kind === 'file');
-  const typedText = text.trim();
+  const typedText = text.trim() === '' ? '' : text;
   const mentionText = mentions.map(mentionToken).join(' ');
   const parts: string[] = [];
   if (mentionText !== '') parts.push(mentionText);
@@ -491,10 +491,9 @@ export function buildPromptContent(
   if (parts.length > 0) {
     const contentText = parts.join('\n\n');
     const typedTextOffset = mentionText !== '' && typedText !== '' ? mentionText.length + 2 : 0;
-    const rawToContentOffset = typedTextOffset - (text.length - text.trimStart().length);
     const mappedSpans = typedText === '' ? [] : presentation?.spans.flatMap((span) => {
-      const start = Math.max(typedTextOffset, Math.min(contentText.length, span.start + rawToContentOffset));
-      const end = Math.max(start, Math.min(contentText.length, span.end + rawToContentOffset));
+      const start = Math.max(typedTextOffset, Math.min(contentText.length, span.start + typedTextOffset));
+      const end = Math.max(start, Math.min(contentText.length, span.end + typedTextOffset));
       return end > start ? [{ ...span, start, end }] : [];
     }) ?? [];
     const mappedPresentation = mappedSpans.length > 0 ? { spans: mappedSpans } : undefined;

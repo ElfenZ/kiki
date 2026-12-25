@@ -405,6 +405,38 @@ describe('frame and both preference surfaces consuming a server switch', () => {
     }
   });
 
+  it('reads and confirms a new list after a failed apply, leaving moved and unticked rows alone', async () => {
+    configureSpaceStorage({ homeId: 'h-acme' });
+    const row = (id: string, before: unknown, after: unknown) => ({ id, name: id, before, after, selected: true, same_value: false, conflict: false });
+    const plan = (token: string, proseAfter: string) => ({ token, action: 'follow', rows: [
+      row('pref:theme', 'dark', 'light'), row('pref:proseFont', 'sans', proseAfter), row('pref:foldSteps', true, false),
+    ] });
+    const preview = vi.fn()
+      .mockResolvedValueOnce(plan('first', 'serif'))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(plan('second', 'sans'));
+    const apply = vi.fn()
+      .mockRejectedValueOnce(new Error('Settings changed; confirm a new preview'))
+      .mockResolvedValue({ detail: surfaceDetail(1), applied: ['pref:theme'] });
+    await render(mockClient({ detail: async () => surfaceDetail(1), preview, apply }), 'server-a', true);
+    const rowState = (id: string) => document.querySelector(`[data-space-change-row="${id}"]`)?.getAttribute('data-space-change-state');
+    await click('[data-space-change="appearance"]');
+    await click('[data-space-change-row="pref:foldSteps"] input');
+    await click('[data-space-change-apply]');
+    expect(document.querySelector('[data-space-change-apply]')).toBeNull();
+    expect(document.querySelector('[data-space-change-dialog]')?.textContent).toContain('Settings changed');
+
+    await click('[data-space-change-reload]');
+    await click('[data-space-change-reload]');
+    expect(preview).toHaveBeenCalledTimes(3);
+    expect(apply).toHaveBeenCalledOnce();
+    expect([rowState('pref:theme'), rowState('pref:proseFont'), rowState('pref:foldSteps')]).toEqual(['on', 'off', 'off']);
+
+    await click('[data-space-change-apply]');
+    expect(apply).toHaveBeenLastCalledWith('h-acme', { token: 'second', selected: ['pref:theme'] });
+    expect(document.querySelector('[data-space-change-dialog]')).toBeNull();
+  });
+
   it('unmounts an open A plan on switching and ignores an already-issued A device apply result', async () => {
     configureSpaceStorage({ homeId: 'h-acme' });
     localStorage.setItem('kiki.settings', JSON.stringify({ theme: 'light' }));

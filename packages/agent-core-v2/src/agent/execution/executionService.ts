@@ -46,6 +46,7 @@ import { ILocalSessionCatalog } from '#/app/agentExecutor/localSessionCatalog';
 import { localSourceFromRef, type LocalExecutorSessionSource } from '#/app/agentExecutor/localSessionRef';
 import { IFlagService } from '#/app/flag/flag';
 import { LOCAL_SESSION_RESUME_FLAG } from '#/app/agentExecutor/flag';
+import { resolveNativeCompactPrompt } from './externalCompactCommand';
 import { externalPromptHints, externalStateHints, type ExternalPromptHint } from './externalPromptHints';
 import { NativeAgentExecutorSession } from './nativeAgentExecutorSession';
 import { acquireAgentActivityPermit } from './agentActivityPermit';
@@ -206,8 +207,7 @@ export class AgentExecutionService implements IAgentExecutionService {
         ? undefined
         : this.executors.lastNegotiated?.(executorId) as { readonly slashCommands?: readonly string[] } | undefined;
       const nativeCompact = outbound.kind === 'prompt' &&
-        (outbound.prompt.trim() === '/compact' || outbound.prompt.trim().startsWith('/compact ')) &&
-        (negotiated?.slashCommands?.some((command) => command === '/compact' || command === 'compact') === true);
+        resolveNativeCompactPrompt(outbound.prompt, negotiated?.slashCommands) !== undefined;
       const usesContextHooks = binding.kikiContext?.includes('hooks') === true && binding.executorId !== 'grok-acp';
       if (binding.execution === undefined && executorId !== 'native' && outbound.kind !== 'retry' && !usesContextHooks && !nativeCompact) {
         await this.agent.accessor.get(IAgentContextInjectorService).reconcileAllAtSafeBoundary();

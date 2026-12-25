@@ -762,12 +762,11 @@ function historyMemoryForScope(scope: string = activeDraftScope()): Map<string, 
  * off past INPUT_HISTORY_LIMIT.
  */
 export function pushInputHistory(key: string, text: string): void {
-  const trimmed = text.trim();
-  if (trimmed === '') return;
+  if (text.trim() === '') return;
   const { scope, sessionKey } = resolveTargetKey(key);
   const scoped = historyMemoryForScope(scope);
   const list = scoped.get(sessionKey) ?? [];
-  if (list.at(-1) !== trimmed) list.push(trimmed);
+  if (list.at(-1) !== text) list.push(text);
   while (list.length > INPUT_HISTORY_LIMIT) list.shift();
   scoped.set(sessionKey, list);
 }

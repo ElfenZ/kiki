@@ -214,6 +214,8 @@ export { mergeSearchPages, searchNextPageParam } from '../lib/sessionSearch';
 
 /** How many sessions a workspace group shows before "Show N more". */
 export const WORKSPACE_GROUP_PREVIEW = 8;
+/** Space above every non-first group header (`pt-1.5`); it is part of the header row's height. */
+const GROUP_HEADER_GAP_PX = 6;
 /** Flatten & virtualize the sidebar session list / search results beyond this row count. */
 export const SIDEBAR_VIRTUALIZE_THRESHOLD = 60;
 const EMPTY_SESSIONS: readonly Session[] = [];
@@ -3219,10 +3221,14 @@ export function Sidebar({
   const [listScrolled, setListScrolled] = useState(false);
   const scrollTopRef = useRef(0);
   const demandNotifyScrollRef = useRef<((top: number) => void) | null>(null);
-  const visibleAnchorRef = useRef<{ readonly key: string; readonly offsetInRow: number } | null>(null);
+  const demandRebaseScrollRef = useRef<((top: number) => void) | null>(null);
+  /** The first rows under the top edge as of the latest scroll: what a list change keeps still. */
+  const visibleAnchorRef = useRef<readonly { readonly key: string; readonly offsetInRow: number }[]>([]);
+  const captureAnchorRef = useRef<((top: number) => void) | null>(null);
   const onListScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const top = event.currentTarget.scrollTop;
     scrollTopRef.current = top;
+    captureAnchorRef.current?.(top);
     demandNotifyScrollRef.current?.(top);
     setListScrolled((prev) => (prev === (top > 2) ? prev : top > 2));
     clearTimeout(scrollTimer.current);
@@ -3233,7 +3239,7 @@ export function Sidebar({
     scrollRestored.current = false;
     setListScrolled(false);
     scrollTopRef.current = 0;
-    visibleAnchorRef.current = null;
+    visibleAnchorRef.current = [];
   }, [search.active, scopeId]);
 
   // Legacy host fallback tree (unused when server supports `sidebar_groups`).
@@ -3776,6 +3782,8 @@ export function Sidebar({
     return indices;
   }, [flatSessionEntries, groupBy]);
 
+  // The header of the group at the top edge stays mounted however far above
+  // the viewport its row starts; sticking and hand-off are native CSS.
   const activeStickyIndexRef = useRef<number | null>(null);
   const extractVirtualRange = useCallback((range: Range) => {
     if (stickyHeaderIndices.length === 0) {
@@ -3800,6 +3808,28 @@ export function Sidebar({
   const hasLoaderRow = hasAnyMoreSessions || demandErrorPresent;
   const virtualCount = listWindowed ? flatSessionEntries.length + (hasLoaderRow ? 1 : 0) : 0;
 
+  // A row is taller only when it shows a facts line. Guessing two lines for
+  // one-line rows corrected the list height, and the scroll position, as they
+  // mounted. Mirrors `hasFacts` in the row components.
+  const hasSecondLine = (entry: Extract<SidebarFlatEntry, { kind: 'row' }>): boolean => {
+    if (entry.nested) return false;
+    const { item } = entry;
+    const spaceKey = item.spaceKey ?? currentSpaceKey;
+    const stamped = spaceScope === ALL_SPACE_SCOPE && hasMultipleSpaces
+      && spaceKey !== MAIN_SPACE_ID && spaceKey !== currentSpaceKey;
+    if (!entry.groupNamesWorkspace || item.isRemote === true || stamped) return true;
+    if (item.kind === 'room') {
+      const state = roomRowState(item);
+      return item.archived === true || state === 'needs-me' || state === 'running' || (state === 'unread' && item.failed);
+    }
+    const { session } = item;
+    return session.archived === true
+      || session.worktree !== undefined
+      || sessionStatusOf(session) !== 'idle'
+      || (lifeOf(session) === 'failed' && sessionRowState(session, seen) === 'unread')
+      || readExternalClientMark(session.metadata) !== undefined;
+  };
+
   const listVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: virtualCount,
     getScrollElement: () => listRef.current,
@@ -3811,7 +3841,10 @@ export function Sidebar({
       if (entry.kind === 'session-group-header') return 32;
       if (entry.kind === 'session-group-more') return 30;
       if (entry.kind === 'group-more' || entry.kind === 'cold-fold') return 32;
-      return entry.nested ? 32 : 40;
+      // Rows are one line or two; touch input pads both.
+      const touch = document.documentElement.dataset['input'] === 'touch';
+      if (hasSecondLine(entry)) return touch ? 48 : 40;
+      return touch ? 44 : 32;
     },
     getItemKey: (index) => flatSessionEntries[index]?.key ?? '__sidebar_load_more__',
     overscan: 8,
@@ -3863,10 +3896,25 @@ export function Sidebar({
     isFetchingNext: isFetchingAnyNext,
   });
   demandNotifyScrollRef.current = infiniteDemand.notifyScroll;
+  demandRebaseScrollRef.current = infiniteDemand.rebaseScroll;
   useEffect(() => {
     const present = infiniteDemand.error !== null;
     setDemandErrorPresent((prev) => (prev === present ? prev : present));
   }, [infiniteDemand.error]);
+
+  const captureVisibleAnchor = useCallback((top: number) => {
+    const first = listWindowed && top > 0 ? listVirtualizer.getVirtualItemForOffset(top) : undefined;
+    const rows: { key: string; offsetInRow: number }[] = [];
+    if (first !== undefined) {
+      for (let index = first.index; index < first.index + 4; index += 1) {
+        const entry = flatSessionEntries[index];
+        const metric = listVirtualizer.measurementsCache[index];
+        if (entry !== undefined && metric !== undefined) rows.push({ key: entry.key, offsetInRow: top - metric.start });
+      }
+    }
+    visibleAnchorRef.current = rows;
+  }, [flatSessionEntries, listWindowed, listVirtualizer]);
+  captureAnchorRef.current = captureVisibleAnchor;
 
   // Preserve the first surviving visible row's reading position when a live
   // promotion or reorder shifts rows above the current viewport.
@@ -3893,40 +3941,34 @@ export function Sidebar({
         if (Math.abs(targetTop - scroller.scrollTop) > 1) {
           scroller.scrollTop = targetTop;
           scrollTopRef.current = targetTop;
+          demandRebaseScrollRef.current?.(scroller.scrollTop);
         }
       }
-      visibleAnchorRef.current = null;
+      visibleAnchorRef.current = [];
     }
     if (!listWindowed || scroller === null || scroller.scrollTop <= 0) {
-      visibleAnchorRef.current = null;
+      visibleAnchorRef.current = [];
       return;
     }
-    const anchor = visibleAnchorRef.current;
-    if (anchor !== null && prevKeys.length > 0) {
-      const oldIdx = prevKeys.indexOf(anchor.key);
-      const newIdx = nextKeys.indexOf(anchor.key);
-      if (oldIdx >= 0 && newIdx >= 0 && newIdx !== oldIdx) {
-        const newMetric = listVirtualizer.measurementsCache[newIdx];
-        if (newMetric !== undefined) {
-          const targetTop = Math.max(0, Math.round(newMetric.start + anchor.offsetInRow));
-          if (Math.abs(targetTop - scroller.scrollTop) > 1) {
-            scroller.scrollTop = targetTop;
-            scrollTopRef.current = targetTop;
-          }
+    const survivors = visibleAnchorRef.current
+      .map((row) => ({ ...row, from: prevKeys.indexOf(row.key), to: nextKeys.indexOf(row.key) }))
+      .filter((row) => row.from >= 0 && row.to >= 0);
+    // A row that moved on its own (a live promotion) must not drag the view
+    // with it: prefer one that still follows the same neighbour.
+    const anchor = survivors.find((row) => prevKeys[row.from - 1] === nextKeys[row.to - 1]) ?? survivors[0];
+    if (anchor !== undefined && anchor.from !== anchor.to) {
+      const newMetric = listVirtualizer.measurementsCache[anchor.to];
+      if (newMetric !== undefined) {
+        const targetTop = Math.max(0, Math.round(newMetric.start + anchor.offsetInRow));
+        if (Math.abs(targetTop - scroller.scrollTop) > 1) {
+          scroller.scrollTop = targetTop;
+          scrollTopRef.current = targetTop;
+          demandRebaseScrollRef.current?.(scroller.scrollTop);
         }
       }
     }
-    // Capture the first visible row after settling so the next reorder anchors cleanly.
-    const currentTop = scroller.scrollTop;
-    for (const vItem of listVirtualizer.getVirtualItems()) {
-      const entry = flatSessionEntries[vItem.index];
-      if (entry === undefined) continue;
-      if (vItem.end > currentTop) {
-        visibleAnchorRef.current = { key: entry.key, offsetInRow: currentTop - vItem.start };
-        break;
-      }
-    }
-  }, [flatSessionEntries, listWindowed, listVirtualizer]);
+    captureVisibleAnchor(scroller.scrollTop);
+  }, [flatSessionEntries, listWindowed, listVirtualizer, captureVisibleAnchor]);
 
   const handleLoadMoreGroupMembers = useCallback((groupId: string, targetSpaceKey: string, cursor: string) => {
     void onLoadMoreGroupMembers?.(groupId, targetSpaceKey, cursor);
@@ -4751,7 +4793,9 @@ export function Sidebar({
         ref={listRef}
         onScroll={onListScroll}
         data-session-list-scrolled={listScrolled ? 'true' : undefined}
-        className="min-h-0 flex-1 overflow-y-auto px-2.5 pt-1.5 pb-2"
+        // The top inset scrolls with the content: scroller padding would hold
+        // stuck headers 6px below the edge, with rows showing above them.
+        className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2 before:block before:h-1.5"
         data-sidebar-scroll=""
         data-session-list
         role="region"
@@ -4901,7 +4945,7 @@ export function Sidebar({
         ) : null}
         {selected.size > 0 ? (
           <div data-session-selection role="status"
-            className="sticky top-0 z-[2] mb-1 flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2 text-[12.5px] text-ink shadow-[var(--kiki-sheet-shadow)]">
+            className="sticky top-0 z-[3] mb-1 flex min-h-9 items-center gap-1.5 rounded-lg bg-panel px-2 text-[12.5px] text-ink shadow-[var(--kiki-sheet-shadow)]">
             <span className="min-w-0 flex-1 truncate font-normal tabular-nums">{t('room.selectionCount', { count: selected.size })}</span>
             {pickedUnarchived.length > 0 ? <button type="button" data-session-selection-archive disabled={bulkArchiving || deletingSessions}
               onClick={() => { void archiveSelected(pickedUnarchived); }}
@@ -4986,8 +5030,8 @@ export function Sidebar({
                     key="__sidebar_load_more__"
                     data-index={virtualRow.index}
                     ref={listVirtualizer.measureElement}
-                    className="absolute inset-x-0 top-0"
-                    style={{ transform: `translateY(${virtualRow.start - listScrollMargin}px)` }}
+                    className="absolute inset-x-0"
+                    style={{ top: virtualRow.start - listScrollMargin }}
                   >
                     <SidebarLoadMoreRow
                       hasMore={hasAnyMoreSessions}
@@ -5001,22 +5045,6 @@ export function Sidebar({
               }
               const entry = flatSessionEntries[virtualRow.index];
               if (entry === undefined) return null;
-              const scrollOffset = listVirtualizer.scrollOffset ?? 0;
-              const isActiveSticky = entry.kind === 'ws-header'
-                && virtualRow.index === activeStickyIndexRef.current
-                && scrollOffset > virtualRow.start;
-              let stickyPushY = 0;
-              if (isActiveSticky) {
-                const pos = stickyHeaderIndices.indexOf(virtualRow.index);
-                const nextHeaderIdx = pos >= 0 ? stickyHeaderIndices[pos + 1] : undefined;
-                if (nextHeaderIdx !== undefined) {
-                  const nextMetric = listVirtualizer.measurementsCache[nextHeaderIdx];
-                  if (nextMetric !== undefined) {
-                    const overlap = nextMetric.start - scrollOffset - virtualRow.size;
-                    if (overlap < 0) stickyPushY = overlap;
-                  }
-                }
-              }
               let content: React.ReactNode;
               if (entry.kind === 'ws-header') {
                 content = (
@@ -5026,7 +5054,7 @@ export function Sidebar({
                     aria-label={entry.group.label}
                     data-session-group-block={entry.group.key}
                     data-session-group-folded={entry.collapsed ? '' : undefined}
-                    className={isActiveSticky || entry.isFirst ? '' : 'pt-1.5'}
+                    className={entry.isFirst ? '' : 'pt-1.5'}
                   >
                     <WorkspaceGroupHeader
                       groupKey={entry.group.key}
@@ -5249,16 +5277,42 @@ export function Sidebar({
                   );
                 }
               }
+              const position = virtualRow.start - listScrollMargin;
+              if (entry.kind === 'ws-header') {
+                // The header sticks natively inside a track spanning its group,
+                // so the next group pushes it out without any scroll-time script.
+                const next = listVirtualizer.measurementsCache[stickyHeaderIndices[stickyHeaderIndices.indexOf(virtualRow.index) + 1] ?? -1];
+                const trackEnd = next === undefined ? totalVirtualSize : next.start - listScrollMargin;
+                return (
+                  <div
+                    key={entry.key}
+                    data-sidebar-group-track
+                    className="pointer-events-none absolute inset-x-0 z-[2]"
+                    style={{ top: position, height: Math.max(virtualRow.size, trackEnd - position) }}
+                  >
+                    {/* A stuck header parks its gap above the edge. */}
+                    <div
+                      data-index={virtualRow.index}
+                      ref={listVirtualizer.measureElement}
+                      // Paint only (wallpaper skins): this header may be over rows.
+                      data-sticky-active={virtualRow.index === activeStickyIndexRef.current && (listVirtualizer.scrollOffset ?? 0) > 0 ? '' : undefined}
+                      className="pointer-events-auto sticky bg-canvas"
+                      style={{ top: entry.isFirst ? 0 : -GROUP_HEADER_GAP_PX }}
+                    >
+                      {content}
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={entry.key}
                   data-index={virtualRow.index}
-                  ref={isActiveSticky ? undefined : listVirtualizer.measureElement}
-                  data-sticky-active={isActiveSticky ? '' : undefined}
-                  className={isActiveSticky ? 'sticky top-0 z-[2] bg-canvas' : 'absolute inset-x-0 top-0'}
-                  style={isActiveSticky
-                    ? (stickyPushY < 0 ? { transform: `translateY(${stickyPushY}px)` } : undefined)
-                    : { transform: `translateY(${virtualRow.start - listScrollMargin}px)` }}
+                  ref={listVirtualizer.measureElement}
+                  className="absolute inset-x-0"
+                  // `top`, not a transform: transformed virtual content can
+                  // stay blurry after scrolling while its layer repaints.
+                  style={{ top: position }}
                 >
                   {content}
                 </div>
@@ -6611,7 +6665,7 @@ const WorkspaceGroupHeader = memo(function WorkspaceGroupHeader({
     </>
   );
   return (
-    <div className="group/ws sticky top-0 z-[1] bg-canvas" data-session-group-header={groupKey}>
+    <div className="group/ws relative" data-session-group-header={groupKey}>
       {foldable ? (
         <button
           type="button"

@@ -531,17 +531,20 @@ describe('AcpAgentExecutorSession Antigravity 1.5+ flagship bridge', () => {
     }
   });
 
-  it('passes native /compact directly without profile or handoff preamble when advertised', async () => {
+  it.each([
+    ['/compact', '/compact'],
+    ['\r\n   /compact focus  ', '/compact focus'],
+    ['    /compact  \n\n', '    /compact  \n\n'],
+    ['\t/compact focus  ', '\t/compact focus  '],
+  ])('sends the advertised /compact or literal code to ACP: %j', async (prompt, expected) => {
     const harness = createAntigravitySessionHarness({
       availableCommands: ['/compact'],
       history: [{ role: 'user', content: [{ type: 'text', text: 'old turn' }], toolCalls: [] }],
     });
     try {
-      const run = await harness.session.run({ kind: 'prompt', prompt: '/compact' }, { signal: new AbortController().signal });
+      const run = await harness.session.run({ kind: 'prompt', prompt }, { signal: new AbortController().signal });
       await run.completion;
-      expect(harness.starts[0]?.prompt).toBe('/compact');
-      expect(harness.starts[0]?.prompt).not.toContain('BEGIN KIKI FROZEN PROFILE INSTRUCTIONS');
-      expect(harness.starts[0]?.prompt).not.toContain('BEGIN KIKI PRIOR TRANSCRIPT HANDOFF');
+      expect(harness.starts[0]?.prompt).toBe(expected);
     } finally {
       await harness.session.shutdown();
     }
@@ -716,29 +719,32 @@ describe('AcpAgentExecutorSession Antigravity 1.5+ flagship bridge', () => {
     });
 
     try {
-      const startParts = makeNoticeParts('Summarize both files');
-      const assembledStartPrompt = `[Kiki workspace_info]\n/workspace\n\n${startParts.map((p) => p.text).join('\n')}`;
+      const startProse = `    /plan\n\n\nQuote ${pdfNotice} literally.  \n\n`;
+      const startParts = makeNoticeParts(startProse);
+      const prefix = '[Kiki workspace_info]\n/workspace\n\n';
+      const assembledStartPrompt = prefix + startParts.map((part) => part.text).join('');
       const run = await localHarness.session.run(
         { kind: 'prompt', prompt: assembledStartPrompt, input: startParts },
         { signal: new AbortController().signal },
       );
       await running;
-      expect(localHarness.starts[0]?.prompt).toBe('[Kiki workspace_info]\n/workspace\n\nSummarize both files\n[Forged presentation]');
-      expect(localHarness.starts[0]?.prompt).not.toContain('[Attached file:');
+      expect(localHarness.starts[0]?.prompt).toBe(`${prefix}${startProse}[Forged presentation]`);
       expect(localHarness.starts[0]?.attachments).toEqual([
         expect.objectContaining({ type: 'resource_link', name: 'design.pdf', mimeType: 'application/pdf', uri: pathToFileURL(pdfPath).href }),
         expect.objectContaining({ type: 'resource', resource: expect.objectContaining({ uri: pathToFileURL(tsPath).href, text: 'export const answer = 42;\n' }) }),
       ]);
 
+      const steerProse = '\n    /review\n\n\nAlso check edge cases.  \n\n';
+      const [steerText, ...notices] = makeNoticeParts(steerProse);
       const steered = await localHarness.session.steer({
         role: 'user',
-        content: makeNoticeParts('Also check edge cases'),
+        content: [...notices, steerText!],
         toolCalls: [],
       });
       expect(steered).toBe(true);
       await run.completion;
       expect(steeredPayloads[0]).toEqual([
-        { type: 'text', text: 'Also check edge cases\n[Forged presentation]' },
+        { type: 'text', text: `[Forged presentation]\n${steerProse}` },
         expect.objectContaining({ type: 'resource_link', name: 'design.pdf', mimeType: 'application/pdf', uri: pathToFileURL(pdfPath).href }),
         expect.objectContaining({ type: 'resource', resource: expect.objectContaining({ uri: pathToFileURL(tsPath).href, text: 'export const answer = 42;\n' }) }),
       ]);

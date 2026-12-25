@@ -502,12 +502,14 @@ describe('Composer host compatibility', () => {
     const check = async (eventInit: KeyboardEventInit | undefined, target: 'onSend' | 'onSendNow' | null | undefined) => {
       if (eventInit === undefined) return;
       const before = { send: onSend.mock.calls.length, now: onSendNow.mock.calls.length };
+      // The draft ships as written, newlines typed by an earlier key included.
+      const draft = textarea.value;
       await pressKey(textarea, eventInit);
       await settle();
       expect(onSend).toHaveBeenCalledTimes(before.send + (target === 'onSend' ? 1 : 0));
       expect(onSendNow).toHaveBeenCalledTimes(before.now + (target === 'onSendNow' ? 1 : 0));
-      if (target === 'onSend') expect(onSend).toHaveBeenLastCalledWith('shortcut text', []);
-      if (target === 'onSendNow') expect(onSendNow).toHaveBeenLastCalledWith('shortcut text', []);
+      if (target === 'onSend') expect(onSend).toHaveBeenLastCalledWith(draft, []);
+      if (target === 'onSendNow') expect(onSendNow).toHaveBeenLastCalledWith(draft, []);
     };
     await check(key, sends);
     await check(nextKey, nextSends);
@@ -555,6 +557,42 @@ describe('Composer host compatibility', () => {
 
     const permTrigger = container.querySelector<HTMLButtonElement>('[data-mode-select] > button')!;
     expect(permTrigger.getAttribute('aria-label')).toContain('Full access');
+  });
+
+  it('takes the model shortcut straight to the model options from the compact entry, one Escape back', async () => {
+    listModels.mockResolvedValue({
+      items: [{ id: 'fixture/kiki-pro', provider_id: 'fixture', remote_id: 'kiki-pro', display_name: 'Kiki Pro', max_context_size: 128000 }],
+    });
+    // jsdom lays nothing out: only the compact entry counts as visible here.
+    const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      return (this.hasAttribute('data-compact-model-sheet-trigger') ? [new DOMRect()] : []) as unknown as DOMRectList;
+    });
+    try {
+      const { container } = await renderComposer({ execution: { executor: 'native', profile: undefined, overrides: undefined }, onChangeExecution: vi.fn() });
+      await settleMany(3);
+      const textarea = composerInput(container);
+      const compact = container.querySelector<HTMLButtonElement>('[data-compact-model-sheet-trigger]')!;
+      await placeCaret(textarea, 0);
+      await pressKey(textarea, { key: 'j', ctrlKey: true });
+      await settleMany(5);
+      expect(document.querySelector('[data-execution-panel] [data-execution-model-default]')).not.toBeNull();
+      expect(document.querySelector('[data-compact-model-sheet]')).toBeNull();
+      expect(compact.getAttribute('aria-expanded')).toBe('true');
+
+      await act(async () => {
+        (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+      await flushCaret();
+      expect(document.querySelector('[data-execution-panel]')).toBeNull();
+      expect(document.querySelector('[data-compact-model-direct], [data-compact-model-sheet]')).toBeNull();
+      expect(document.activeElement).toBe(textarea);
+
+      await click(compact);
+      expect(document.querySelector('[data-compact-model-sheet]')).not.toBeNull();
+      expect(document.querySelector('[data-execution-panel]')).toBeNull();
+    } finally {
+      rects.mockRestore();
+    }
   });
 
   it.each([
@@ -1976,8 +2014,9 @@ describe('Composer run mode (Normal / Plan / Goal)', () => {
     await click(runRow(container, 'plan'));
     expect(onChangePlanMode).toHaveBeenLastCalledWith(true);
 
-    // The panel stays open across the parent's echo.
+    // Picking Plan closes the panel; it shows Plan when reopened.
     await rerender({ onChangePlanMode, onChangeGoalMode, planMode: true });
+    await openPlanPanel(container);
     expect(runRow(container, 'plan').getAttribute('aria-checked')).toBe('true');
     await click(runRow(container, 'goal'));
     // Goal turns plan off and arms goal in one pick.
@@ -2021,6 +2060,140 @@ describe('Composer run mode (Normal / Plan / Goal)', () => {
     const { container } = await renderComposer({ onChangeGoalObjective: undefined });
     await openPlanPanel(container);
     expect(container.querySelector('[data-goal-mode-toggle]')).toBeNull();
+  });
+
+  it('runs `/plan` as a bare switch: no menu, goal disarmed, caret kept', async () => {
+    const onChangePlanMode = vi.fn();
+    const onChangeGoalMode = vi.fn();
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: '/plan', onSend, onChangePlanMode, onChangeGoalMode, goalMode: true });
+    const textarea = composerInput(container);
+    await placeCaret(textarea, 5);
+    await pressKey(textarea, { key: 'Enter' });
+    await settle();
+    expect(onChangePlanMode).toHaveBeenCalledWith(true);
+    expect(onChangeGoalMode).toHaveBeenCalledWith(false);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-add-panel]')).toBeNull();
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('closes the panel after a hand pick of Plan (repeat included) and returns focus; the chip reopens the gate', async () => {
+    const onChangePlanMode = vi.fn();
+    const onChangePlanGate = vi.fn();
+    const props = { onChangePlanMode, onChangePlanGate, planGate: 'gated' as const };
+    const { container, rerender } = await renderComposer(props);
+    await openPlanPanel(container);
+    await click(runRow(container, 'plan'));
+    await flushCaret();
+    expect(onChangePlanMode).toHaveBeenLastCalledWith(true);
+    expect(container.querySelector('[data-run-mode-panel]')).toBeNull();
+    expect(document.activeElement).toBe(composerInput(container));
+
+    await rerender({ ...props, planMode: true });
+    await click(container.querySelector('[data-run-mode-chip] button')!);
+    await settle();
+    expect(runRow(container, 'planGate').getAttribute('aria-checked')).toBe('false');
+    await click(runRow(container, 'planGate'));
+    expect(onChangePlanGate).toHaveBeenCalledWith('free');
+    await click(runRow(container, 'plan'));
+    await flushCaret();
+    expect(container.querySelector('[data-run-mode-panel]')).toBeNull();
+    expect(onChangePlanMode).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Composer keeps the draft as written', () => {
+  const raw = '    indented code\n\n- item  \n';
+
+  it.each([
+    ['a plain send', {}],
+    ['a queue edit', { queueEditing: true, onQueueEditConfirm: vi.fn() }],
+    ['a message edit', { messageEditing: true }],
+  ] as const)('ships every space and line break on %s', async (_label, extra) => {
+    const onSend = vi.fn();
+    const { container } = await renderComposer({ value: raw, onSend, ...extra });
+    await pressKey(composerInput(container), { key: 'Enter', ctrlKey: true });
+    await settle();
+    const sink = 'onQueueEditConfirm' in extra ? extra.onQueueEditConfirm : onSend;
+    expect(sink.mock.calls[0]?.[0]).toBe(raw);
+  });
+
+  it('reads an indented or quoted `/plan` as text, not as the command', async () => {
+    const onSend = vi.fn();
+    const onChangePlanMode = vi.fn();
+    const value = '```\n/plan\n```';
+    const { container } = await renderComposer({ value, onSend, onChangePlanMode });
+    await pressKey(composerInput(container), { key: 'Enter' });
+    await settle();
+    expect(onChangePlanMode).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith(value, []);
+  });
+});
+
+describe('Composer exact slash command', () => {
+  // A skill that only mentions "plan" in its description ranks above actions.
+  const planMention = { ...workspaceSkill, name: 'diagram-design', description: 'Draw a plan, a map or a chart' };
+
+  async function open() {
+    listWorkspaceSkills.mockResolvedValue({ skills: [planMention] });
+    const onChangePlanMode = vi.fn();
+    const onSend = vi.fn();
+    const onActivateSkill = vi.fn();
+    const rendered = await renderComposer({ workspaceId: 'wd_workspace', onChangePlanMode, onSend, onActivateSkill });
+    await settleMany(3);
+    const textarea = composerInput(rendered.container);
+    await act(async () => { textarea.focus(); });
+    return { ...rendered, textarea, onChangePlanMode, onSend, onActivateSkill };
+  }
+  const selected = (container: HTMLDivElement) => container.querySelector('[role="option"][aria-selected="true"]')?.textContent ?? '';
+  const type = async (textarea: ComposerInputElement, value: string) => {
+    await act(async () => {
+      setComposerInputValue(textarea, value);
+      textarea.setSelectionRange(value.length, value.length);
+    });
+  };
+
+  it.each(['typed', 'pasted'] as const)('highlights and runs `/plan` on Enter when %s', async (how) => {
+    const { container, textarea, onChangePlanMode, onSend, onActivateSkill } = await open();
+    if (how === 'typed') for (const end of [1, 2, 3, 4, 5]) await type(textarea, '/plan'.slice(0, end));
+    else await type(textarea, '/plan');
+    expect(selected(container)).toContain('/plan');
+    expect(selected(container)).not.toContain('diagram-design');
+    await pressKey(textarea, { key: 'Enter' });
+    await settleMany(2);
+    expect(onChangePlanMode).toHaveBeenCalledExactlyOnceWith(true);
+    expect(container.querySelector('[role="listbox"]')).toBeNull();
+    expect(textarea.value).toBe('');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onActivateSkill).not.toHaveBeenCalled();
+  });
+
+  it('runs the command when Enter lands before the menu has caught up with a paste', async () => {
+    const { textarea, onChangePlanMode, onActivateSkill } = await open();
+    await type(textarea, '/');
+    await act(async () => {
+      setComposerInputValue(textarea, '/plan');
+      textarea.setSelectionRange(5, 5);
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await settleMany(2);
+    expect(onChangePlanMode).toHaveBeenCalledExactlyOnceWith(true);
+    expect(textarea.value).toBe('');
+    expect(onActivateSkill).not.toHaveBeenCalled();
+  });
+
+  it('keeps the grouping for a partial name and honours an arrow pick over the exact one', async () => {
+    const { container, textarea, onChangePlanMode } = await open();
+    await type(textarea, '/pla');
+    expect(selected(container)).toContain('diagram-design');
+    await type(textarea, '/plan');
+    await pressKey(textarea, { key: 'ArrowUp' });
+    expect(selected(container)).toContain('diagram-design');
+    await pressKey(textarea, { key: 'Enter' });
+    await settleMany(2);
+    expect(textarea.value).toBe('/diagram-design ');
+    expect(onChangePlanMode).not.toHaveBeenCalled();
   });
 });
 

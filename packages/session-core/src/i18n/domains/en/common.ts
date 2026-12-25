@@ -758,6 +758,7 @@ export const commonEn = {
   'shortcuts.hint': 'Esc closes this panel · Ctrl+/ opens it anywhere',
   'shortcuts.hintChord': 'Esc closes this panel · {keys} opens it anywhere',
   'shortcuts.hintNoChord': 'Esc closes this panel',
+  'shortcuts.modelPicker': 'Open the model picker',
   'shortcuts.newSession': 'New session',
   'shortcuts.newline': 'New line in the composer',
   'shortcuts.nextSession': 'Next running thread',

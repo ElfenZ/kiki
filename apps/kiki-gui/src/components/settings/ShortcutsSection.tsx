@@ -31,6 +31,7 @@ import {
 import { shortcutConflictSchema, type ShortcutResponse } from '@kiki/protocol';
 import { useHost } from '../../host';
 import { isDesktopHost } from '../../host/host';
+import { isVscodeWebview } from '../../host/vscode';
 import { useI18n } from '../../i18n';
 import { isLocalOwnerRequiredError, isPeerConnectionSource } from '../../lib/peerAccess';
 import {
@@ -209,8 +210,8 @@ export function ShortcutsSection() {
       setRejected([]);
       ping();
       return true;
-    } catch (cause) {
-      const conflicts = rejectedConflicts(cause);
+    } catch (error) {
+      const conflicts = rejectedConflicts(error);
       setRejected(conflicts);
       const text = target === undefined ? null : serverConflictText(conflicts, target.action, platform, t);
       if (target !== undefined && text !== null) {
@@ -218,7 +219,7 @@ export function ShortcutsSection() {
         return false;
       }
       setIssue(null);
-      setError({ tone: 'error', text: errorText(locale, cause) });
+      setError({ tone: 'error', text: errorText(locale, error) });
       return false;
     } finally {
       setSaving(false);
@@ -411,7 +412,11 @@ function ShortcutRow({
 }) {
   const { t } = useI18n();
   const label = t(ACTION_LABEL[definition.id] ?? (definition.labelKey as I18nKey));
-  const note = ACTION_NOTE[definition.id];
+  // VS Code also hands Ctrl+J to its own panel toggle: say so while that
+  // chord is bound, so the user can move it.
+  const hostTaken = definition.id === 'model-picker' && isVscodeWebview()
+    && chords.some((chord) => chord.key.toLowerCase() === 'j' && chord.modifier !== 'none' && !chord.shift && !chord.alt);
+  const note = hostTaken ? 'st.shortcuts.note.vscodeCtrlJ' : ACTION_NOTE[definition.id];
   const issueId = `shortcut-issue-${definition.id}`;
   const canAdd = !readOnly && chords.length < 4 && recordingIndex === null;
   return (

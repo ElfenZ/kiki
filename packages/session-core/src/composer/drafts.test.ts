@@ -733,12 +733,14 @@ describe('per-session input history (memory-only)', () => {
     resetInputHistoryForTests();
   });
 
-  it('appends newest-last and ignores empty text', () => {
-    pushInputHistory('s1', 'first');
-    pushInputHistory('s1', '  second  ');
+  it('recalls Markdown whitespace unchanged while ignoring empty text', () => {
+    const code = '\n    /review\n\n';
+    pushInputHistory('s1', '/review');
+    pushInputHistory('s1', code);
+    pushInputHistory('s1', code);
     pushInputHistory('s1', '');
     pushInputHistory('s1', '   ');
-    expect(readInputHistory('s1')).toEqual(['first', 'second']);
+    expect(readInputHistory('s1')).toEqual(['/review', code]);
   });
 
   it('scopes entries per key and dedupes a consecutive repeat', () => {

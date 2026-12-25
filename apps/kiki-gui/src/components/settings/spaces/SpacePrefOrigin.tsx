@@ -17,13 +17,16 @@ import {
   spaceSettingsTargetOf,
   spaceSettingsClientKey,
 } from '../../../lib/spaceSettings';
-import { readSpacePreferenceDetail, retrySpacePreferenceItem } from '../../../lib/spaceAuthority';
+import { readSpacePreferenceDetail, retrySpacePreferenceItem, runSpaceUpdate } from '../../../lib/spaceAuthority';
 import { useSpaceAuthorityState } from '../../../lib/spacePreferences';
 import { backgroundIsDeviceOnly, subscribeBackgroundPrefs } from '../../../lib/skins/background';
 import { useConnection } from '../../../state/connection';
 import { Icon } from '../../icons';
 import { SpaceChangeDialog } from './SpaceChangeDialog';
 import { SpaceRowMenu } from './SpaceRowMenu';
+
+/** An error is a sentence: it takes its own narrow line instead of widening the control column. */
+const ERROR_LINE = 'order-last w-64 max-w-full basis-full';
 
 /**
  * Where one setting's value comes from, next to the control it belongs to
@@ -102,7 +105,7 @@ function SpacePrefOriginContext({ item, label, target }: SpacePrefOriginProps & 
   if (!inSpace && identity !== null) {
     if (writeError === undefined && !deviceOnly) return null;
     return (
-      <span data-pref-origin={`${item}-main`} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px]">
+      <span data-pref-origin={`${item}-main`} className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] ${writeError === undefined ? '' : ERROR_LINE}`}>
         {writeError === undefined ? null : (
           <span role="alert" className="flex flex-wrap items-center gap-1.5 text-danger">
             {t('st.spaces.origin.unsaved')}
@@ -180,7 +183,7 @@ function SpacePrefOriginContext({ item, label, target }: SpacePrefOriginProps & 
       // read: it completes, and the space's own undo covers the way back.
       const only = rows[0]!;
       if (rows.length === 1 && only.same_value && !only.conflict) {
-        const result = await api.apply(spaceId, { token: plan.token, selected: [only.id] });
+        const result = await runSpaceUpdate(identity.serverId, () => api.apply(spaceId, { token: plan.token, selected: [only.id] }));
         if (!active.current) return;
         remember(result.detail);
         setJustSaved(true);
@@ -208,13 +211,13 @@ function SpacePrefOriginContext({ item, label, target }: SpacePrefOriginProps & 
   ];
 
   return (
-    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5" data-pref-origin={`${item}-${fixed ? 'fixed' : 'follow'}`}>
+    <span className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 ${writeError === undefined && failure === null ? '' : ERROR_LINE}`} data-pref-origin={`${item}-${fixed ? 'fixed' : 'follow'}`}>
       <span className="text-[11.5px] text-ink-faint">{stateText}</span>
       {row.pending ? <span className="text-[11.5px] text-amber-ink">{t('st.spaces.origin.restart')}</span> : null}
       {saving ? <span className="text-[11.5px] text-ink-faint">{t('st.spaces.origin.saving')}</span> : null}
       {!saving && justSaved ? <span className="text-[11.5px] text-ink-faint">{t('st.spaces.origin.saved')}</span> : null}
       {writeError === undefined ? null : (
-        <span role="alert" className="flex items-center gap-1 text-[11.5px] text-danger">
+        <span role="alert" className="flex flex-wrap items-center gap-1 text-[11.5px] text-danger">
           {t('st.spaces.origin.unsaved')}
           <span className="text-ink-faint">{writeError}</span>
           {hasDraft ? (

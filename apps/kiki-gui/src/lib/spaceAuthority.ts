@@ -126,6 +126,7 @@ let writeSequence = 0;
 let confirmedVersion = 0;
 let latestWrites: Partial<Record<SpacePreferenceItem, number>> = {};
 let fieldVersions: Partial<Record<SpacePreferenceItem, number>> = {};
+let deviceImport: DeviceImport | undefined;
 const listeners = new Set<() => void>();
 
 function holdsIdentity(identity: SpaceIdentity): boolean {
@@ -136,6 +137,7 @@ function resetGeneration(): void {
   generation += 1;
   latestWrites = {};
   fieldVersions = {};
+  deviceImport = undefined;
 }
 
 export function subscribeSpaceAuthority(listener: () => void): () => void {
@@ -201,8 +203,15 @@ export function configureSpaceAuthority(identity: SpaceIdentity, detail: Prefere
   const same = holdsIdentity(identity);
   if (!same) resetGeneration();
   rememberValues(identity, detail);
+  let base = same ? state : IDLE;
+  // The space got its own values some other way: what a failed import was
+  // carrying is saved where it matches, and stays an unsaved choice where not.
+  if (detail.preference_authority && deviceImport?.error !== undefined) {
+    base = withoutUnsaved(base, ownedImportItems(deviceImport).filter((item) => sameValue(base.drafts[item], detail.preferences[item])));
+    deviceImport = undefined;
+  }
   publish({
-    ...(same ? state : IDLE),
+    ...base,
     identity,
     confirmed: detail.preferences,
     authoritative: detail.preference_authority,
@@ -326,7 +335,7 @@ export async function writeSpacePreferenceBatch(
 ): Promise<boolean> {
   const active = ports;
   if (active === undefined) return false;
-  const items = (Object.keys(SPACE_ITEM_IDS) as SpacePreferenceItem[]).filter((item) => values[item] !== undefined);
+  const items = preferenceItems(values);
   if (items.length === 0) return false;
   const client = active.client();
   const identity = active.identity();
@@ -354,40 +363,129 @@ export async function writeSpacePreferenceValues(
   values: Partial<SpacePreferenceValues>,
 ): Promise<boolean> {
   if (!holdsIdentity(identity)) return false;
-  const items = (Object.keys(SPACE_ITEM_IDS) as SpacePreferenceItem[]).filter((item) => values[item] !== undefined);
+  const items = preferenceItems(values);
   if (items.length === 0) return false;
-  const active = ports;
-  const startedGeneration = generation;
-  const version = confirmedVersion;
-  const sequence = ++writeSequence;
-  const drafts = { ...state.drafts };
-  const writes = { ...state.writes };
-  for (const item of items) {
-    latestWrites[item] = sequence;
-    drafts[item] = values[item];
-    writes[item] = { state: 'saving' };
+  // A first import that failed goes first: applying one edit to a space with no
+  // preferences of its own closes the door on the rest of this device's look.
+  resumeFailedImport();
+  const sequence = markSaving(items, values);
+  return queueWrite(client, identity, items, values, sequence);
+}
+
+// ---------------------------------------------------------------------------
+// One update at a time per server. The server holds a single lock around every
+// apply, import and undo, and refuses a second caller instead of queueing it.
+// ---------------------------------------------------------------------------
+
+interface QueuedWrite {
+  client: KikiClient;
+  readonly identity: SpaceIdentity;
+  readonly generation: number;
+  readonly ports: SpacePreferencePorts | undefined;
+  readonly values: Partial<Record<SpacePreferenceItem, unknown>>;
+  readonly sequences: Partial<Record<SpacePreferenceItem, number>>;
+  readonly waiters: ((saved: boolean) => void)[];
+}
+
+type QueuedJob = { readonly write: QueuedWrite } | { readonly task: () => Promise<void> };
+
+const queues = new Map<string, QueuedJob[]>();
+
+function enqueue(serverId: string, job: QueuedJob): void {
+  const queue = queues.get(serverId);
+  if (queue !== undefined) {
+    queue.push(job);
+    return;
   }
-  publish({ ...state, drafts, writes });
+  const started = [job];
+  queues.set(serverId, started);
+  void drain(serverId, started);
+}
+
+async function drain(serverId: string, queue: QueuedJob[]): Promise<void> {
+  // Yield once so the fields one click writes leave as one change.
+  await Promise.resolve();
+  for (let job = queue.shift(); job !== undefined; job = queue.shift()) {
+    if ('task' in job) {
+      await job.task();
+    } else {
+      const saved = await sendWrite(job.write);
+      for (const settle of job.write.waiters) settle(saved);
+    }
+  }
+  queues.delete(serverId);
+}
+
+/** Run any other change that takes the server's space lock in the same order. */
+export function runSpaceUpdate<T>(serverId: string, work: () => Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    enqueue(serverId, { task: async () => { try { resolve(await work()); } catch (error) { reject(error); } } });
+  });
+}
+
+/** An unsent change takes newer values, so only the latest of each field goes out. */
+function queueWrite(
+  client: KikiClient,
+  identity: SpaceIdentity,
+  items: readonly SpacePreferenceItem[],
+  values: Partial<SpacePreferenceValues>,
+  sequence: number,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const tail = queues.get(identity.serverId)?.at(-1);
+    const joined = tail !== undefined && 'write' in tail && tail.write.generation === generation
+      && spaceIdentityKey(tail.write.identity) === spaceIdentityKey(identity)
+      ? tail.write
+      : undefined;
+    const write: QueuedWrite = joined
+      ?? { client, identity, generation, ports, values: {}, sequences: {}, waiters: [] };
+    write.client = client;
+    write.waiters.push(resolve);
+    for (const item of items) {
+      write.values[item] = values[item];
+      write.sequences[item] = sequence;
+    }
+    if (joined === undefined) enqueue(identity.serverId, { write });
+  });
+}
+
+async function sendWrite(write: QueuedWrite): Promise<boolean> {
+  const { client, identity, sequences, ports: active, generation: startedGeneration } = write;
+  const values = write.values as Partial<SpacePreferenceValues>;
+  const items = preferenceItems(values);
+  const version = confirmedVersion;
   const current = () => generation === startedGeneration && holdsIdentity(identity);
-  const latest = () => items.filter((item) => latestWrites[item] === sequence);
+  const latest = () => items.filter((item) => latestWrites[item] === sequences[item]);
+  const blocked = new Map<SpacePreferenceItem, Error>();
+  const markFailed = (failed: readonly SpacePreferenceItem[], error: (item: SpacePreferenceItem) => unknown) => {
+    const owned = latest().filter((item) => failed.includes(item));
+    if (!current() || owned.length === 0) return;
+    const nextWrites = { ...state.writes };
+    for (const item of owned) nextWrites[item] = { state: 'error', error: error(item) };
+    publish({ ...state, writes: nextWrites });
+  };
   try {
     const api = spaceSettingsApi(client);
     const changes = items.map((item) => ({ id: SPACE_ITEM_IDS[item], value: values[item] }));
     const preview = await api.preview(identity.homeId, { action: 'edit', changes });
-    for (const change of changes) {
-      const row = preview.rows.find((candidate) => candidate.id === change.id);
+    // A refused field must not take the others that share this change down with it.
+    for (const item of items) {
+      const row = preview.rows.find((candidate) => candidate.id === SPACE_ITEM_IDS[item]);
       if (row === undefined || row.blocked_reason !== undefined) {
-        throw new Error(row?.blocked_reason ?? `The server returned no plan for ${change.id}`);
+        blocked.set(item, new Error(row?.blocked_reason ?? `The server returned no plan for ${SPACE_ITEM_IDS[item]}`));
       }
     }
-    const result = await api.apply(identity.homeId, { token: preview.token, selected: changes.map((change) => change.id) });
+    markFailed([...blocked.keys()], (item) => blocked.get(item));
+    const accepted = items.filter((item) => !blocked.has(item));
+    if (accepted.length === 0) return false;
+    const result = await api.apply(identity.homeId, { token: preview.token, selected: accepted.map((item) => SPACE_ITEM_IDS[item]) });
     if (!current()) {
       // A legal old-space apply can finish, but not replace a newer visit's cache.
       if (!holdsIdentity(identity)) rememberValues(identity, result.detail, false);
-      return true;
+      return blocked.size === 0;
     }
-    const settled = latest();
-    if (settled.length === 0) return true;
+    const settled = latest().filter((item) => !blocked.has(item));
+    if (settled.length === 0) return blocked.size === 0;
     const next = reconcileDetail(identity, result.detail, version, items.filter((item) => !settled.includes(item)));
     const nextDrafts = { ...state.drafts };
     const nextWrites = { ...state.writes };
@@ -401,39 +499,131 @@ export async function writeSpacePreferenceValues(
     publish({ ...state, confirmed: next.preferences, authoritative: next.preference_authority, loaded: true, drafts: nextDrafts, writes: nextWrites });
     const sinkIdentity = active?.identity();
     if (current() && sinkIdentity !== null && sinkIdentity !== undefined && spaceIdentityKey(sinkIdentity) === spaceIdentityKey(identity)) active?.onDetail?.(next);
-    return true;
+    return blocked.size === 0;
   } catch (error) {
-    if (current()) {
-      const nextWrites = { ...state.writes };
-      for (const item of latest()) nextWrites[item] = { state: 'error', error };
-      if (latest().length > 0) publish({ ...state, writes: nextWrites });
-    }
+    markFailed(items.filter((item) => !blocked.has(item)), () => error);
     return false;
   }
 }
 
-/** Send the draft again after a failed write. */
+function preferenceItems(values: Partial<Record<SpacePreferenceItem, unknown>>): SpacePreferenceItem[] {
+  return (Object.keys(SPACE_ITEM_IDS) as SpacePreferenceItem[]).filter((item) => values[item] !== undefined);
+}
+
+function sameValue(left: unknown, right: unknown): boolean {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Show these values as being saved, and make this the latest intent for them. */
+function markSaving(items: readonly SpacePreferenceItem[], values: Partial<Record<SpacePreferenceItem, unknown>>): number {
+  const sequence = ++writeSequence;
+  const drafts = { ...state.drafts };
+  const writes = { ...state.writes };
+  for (const item of items) {
+    latestWrites[item] = sequence;
+    drafts[item] = values[item];
+    writes[item] = { state: 'saving' };
+  }
+  publish({ ...state, drafts, writes });
+  return sequence;
+}
+
+function withoutUnsaved(from: SpaceAuthorityState, items: readonly SpacePreferenceItem[]): SpaceAuthorityState {
+  const drafts = { ...from.drafts };
+  const writes = { ...from.writes };
+  for (const item of items) {
+    delete drafts[item];
+    delete writes[item];
+  }
+  return { ...from, drafts, writes };
+}
+
+/** Send the draft again after a failed write, with whatever failed alongside it. */
 export function retrySpacePreferenceItem(item: SpacePreferenceItem): void {
-  const draft = state.drafts[item];
-  if (draft === undefined) return;
-  void writeSpacePreferenceItem(item, draft as SpacePreferenceValues[typeof item]);
+  if (state.drafts[item] === undefined || ports === undefined) return;
+  if (state.authoritative && deviceImport?.error !== undefined) deviceImport = undefined;
+  const error = state.writes[item]?.error;
+  const failed = error === undefined
+    ? [item]
+    : preferenceItems(state.drafts).filter((other) => state.writes[other]?.error === error);
+  const imported = deviceImport?.error === undefined ? [] : ownedImportItems(deviceImport);
+  const edits = Object.fromEntries(failed.filter((other) => !imported.includes(other)).map((other) => [other, state.drafts[other]]));
+  if (preferenceItems(edits).length > 0) void writeSpacePreferenceBatch(edits);
+  else resumeFailedImport();
 }
 
 // ---------------------------------------------------------------------------
 // Importing what this device already had (§6.2 step three)
 // ---------------------------------------------------------------------------
 
+interface DeviceImport {
+  client: KikiClient;
+  readonly identity: SpaceIdentity;
+  readonly deviceId: string;
+  readonly values: Partial<SpacePreferenceValues>;
+  /** The values that differ from what the space showed: unsaved until it lands. */
+  readonly items: readonly SpacePreferenceItem[];
+  sequence: number;
+  error?: unknown;
+}
+
+type ImportResult = { imported: boolean; conflict: boolean } | null;
+
+/** The imported fields that no later edit has taken over. */
+function ownedImportItems(record: DeviceImport): SpacePreferenceItem[] {
+  return record.items.filter((item) => latestWrites[item] === record.sequence);
+}
+
+function resumeFailedImport(): void {
+  const record = deviceImport;
+  if (record?.error === undefined) return;
+  // An import is refused once the space has preferences; what it still carries
+  // stays as ordinary unsaved choices, sent by their own retry.
+  if (state.authoritative) {
+    deviceImport = undefined;
+    return;
+  }
+  record.error = undefined;
+  record.client = ports?.client() ?? record.client;
+  record.sequence = markSaving(ownedImportItems(record), record.values);
+  void runSpaceUpdate(record.identity.serverId, () => sendImport(record));
+}
+
 /**
  * Only a space without its own authority accepts an import, and only this
  * device's older values go with it. Once authority exists the server refuses,
- * which is what `device_conflict` reports back.
+ * which is what `device_conflict` reports back. A failure resolves to `null`
+ * and stays on the affected items, to be retried like any other write.
  */
-export async function importDevicePreferences(
+export function importDevicePreferences(
   client: KikiClient,
   identity: SpaceIdentity,
   deviceId: string,
   values: Partial<SpacePreferenceValues>,
-): Promise<{ imported: boolean; conflict: boolean } | null> {
+): Promise<ImportResult> {
+  if (state.identity === null) {
+    resetGeneration();
+    publish({ ...state, identity });
+  }
+  if (!holdsIdentity(identity)) {
+    const record: DeviceImport = { client, identity, deviceId, values, items: [], sequence: 0 };
+    return runSpaceUpdate(identity.serverId, () => sendImport(record));
+  }
+  // This attempt replaces an earlier one. A choice still unsaved in this window
+  // is newer than the device's older value, and stays with its own write.
+  if (deviceImport !== undefined) publish(withoutUnsaved(state, ownedImportItems(deviceImport)));
+  const wanted = { ...values, ...state.drafts } as Partial<SpacePreferenceValues>;
+  const items = preferenceItems(wanted).filter(
+    (item) => state.drafts[item] === undefined && !sameValue(wanted[item], state.confirmed?.[item]),
+  );
+  const record: DeviceImport = { client, identity, deviceId, values: wanted, items, sequence: 0 };
+  deviceImport = record;
+  record.sequence = markSaving(items, wanted);
+  return runSpaceUpdate(identity.serverId, () => sendImport(record));
+}
+
+async function sendImport(record: DeviceImport): Promise<ImportResult> {
+  const { client, identity, deviceId, values } = record;
   const startedGeneration = generation;
   const version = confirmedVersion;
   const active = ports;
@@ -444,12 +634,17 @@ export async function importDevicePreferences(
       return { imported: result.imported, conflict: result.device_conflict };
     }
     const next = reconcileDetail(identity, result.detail, version);
-    if (state.identity === null) resetGeneration();
     confirmedVersion += 1;
     for (const item of Object.keys(SPACE_ITEM_IDS) as SpacePreferenceItem[]) fieldVersions[item] = confirmedVersion;
     rememberValues(identity, next);
+    // A failed edit whose value the import carried in is saved after all.
+    const carried = preferenceItems(state.drafts).filter(
+      (item) => state.writes[item]?.state === 'error' && sameValue(state.drafts[item], next.preferences[item]),
+    );
+    const settled = withoutUnsaved(state, [...ownedImportItems(record), ...carried]);
+    if (deviceImport === record) deviceImport = undefined;
     publish({
-      ...state,
+      ...settled,
       identity,
       confirmed: next.preferences,
       authoritative: next.preference_authority,
@@ -459,7 +654,13 @@ export async function importDevicePreferences(
     const sinkIdentity = active?.identity();
     if (holdsIdentity(identity) && sinkIdentity !== null && sinkIdentity !== undefined && spaceIdentityKey(sinkIdentity) === spaceIdentityKey(identity)) active?.onDetail?.(next);
     return { imported: result.imported, conflict: result.device_conflict };
-  } catch {
+  } catch (error) {
+    if (generation === startedGeneration && deviceImport === record) {
+      record.error = error;
+      const writes = { ...state.writes };
+      for (const item of ownedImportItems(record)) writes[item] = { state: 'error', error };
+      publish({ ...state, writes });
+    }
     return null;
   }
 }

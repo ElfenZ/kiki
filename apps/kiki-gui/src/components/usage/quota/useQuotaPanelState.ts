@@ -10,11 +10,9 @@ import {
   harnessQuotaQueryKey,
   isNativeQuotaNeverFetched,
   isSourceRefreshable,
-  mergeHarnessQuotaSnapshots,
   normalizeQuotaSources,
   pluginQuotaNextExpiryMs,
   pluginQuotaSnapshotStatus,
-  QUOTA_REFRESH_CONCURRENCY,
   quotaEngineScopeOf,
   readCachedHarnessQuota,
   signedOutProviderIds,
@@ -24,8 +22,8 @@ import {
 } from '../../../lib/providerQuota';
 import { useConnection } from '../../../state/connection';
 import type { Feedback } from '../../controls';
+import { joinQuotaRead, readPluginQuotaSource } from '../../../lib/quotaReads';
 import { asConfigRecord, EXECUTORS_QUERY_KEY, useExecutorCatalogQuery } from '../../settings/profileEditor/engines';
-import { runInQuotaScopeRefreshSlot } from './quotaModel';
 
 const EMPTY_PLUGIN_QUOTA_SOURCES: readonly PluginHarnessQuotaSnapshot[] = [];
 
@@ -83,13 +81,6 @@ export function useQuotaPanelState() {
   const mountedRef = useRef(true);
   const inFlightPluginReadsRef = useRef(new Map<string, Promise<void>>());
   const inFlightNativeReadsRef = useRef(new Map<string, Promise<unknown>>());
-  const refreshGateKey = `${scopeId}:${meta?.server_id ?? ''}`;
-
-  const runInSharedRefreshSlot = useCallback(
-    <T,>(work: () => Promise<T>): Promise<T> =>
-      runInQuotaScopeRefreshSlot(refreshGateKey, work, QUOTA_REFRESH_CONCURRENCY),
-    [refreshGateKey],
-  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -110,7 +101,7 @@ export function useQuotaPanelState() {
     if (existing !== undefined) return existing;
 
     setActiveRefreshSourceIds((prev) => (prev.includes(sourceId) ? prev : [...prev, sourceId]));
-    const task = runInSharedRefreshSlot(async () => quotas.refreshSource(sourceId)).finally(() => {
+    const task = joinQuotaRead({ queryClient, scopeId, serverId: meta?.server_id }, 'native', sourceId, async () => quotas.refreshSource(sourceId)).finally(() => {
       inFlightNativeReadsRef.current.delete(sourceId);
       if (mountedRef.current) {
         setActiveRefreshSourceIds((prev) => prev.filter((id) => id !== sourceId));
@@ -118,7 +109,7 @@ export function useQuotaPanelState() {
     });
     inFlightNativeReadsRef.current.set(sourceId, task);
     return task;
-  }, [quotas, runInSharedRefreshSlot]);
+  }, [meta?.server_id, queryClient, quotas, scopeId]);
 
   const refreshPluginSource = useCallback(async (pluginSourceId: string) => {
     const api = client.klient?.rest?.harnessQuota;
@@ -133,27 +124,14 @@ export function useQuotaPanelState() {
       delete next[pluginSourceId];
       return next;
     });
-    const task = runInSharedRefreshSlot(async () => {
-      try {
-        const updated = await api.read(pluginSourceId);
-        queryClient.setQueryData(pluginQuotaKey, (current: { readonly sources: readonly PluginHarnessQuotaSnapshot[] } | undefined) =>
-          mergeHarnessQuotaSnapshots(current, updated.sources),
-        );
-      } catch (error) {
-        const message = errorText(locale, error);
+    const task = readPluginQuotaSource({ queryClient, scopeId, serverId: meta?.server_id }, api, pluginSourceId)
+      .catch((error: unknown) => {
         if (mountedRef.current) {
-          setPluginErrors((prev) => ({ ...prev, [pluginSourceId]: message }));
+          setPluginErrors((prev) => ({ ...prev, [pluginSourceId]: errorText(locale, error) }));
         }
-        queryClient.setQueryData(pluginQuotaKey, (current: { readonly sources: readonly PluginHarnessQuotaSnapshot[] } | undefined) => {
-          if (current === undefined) return current;
-          return {
-            sources: current.sources.map((entry) =>
-              entry.id === pluginSourceId ? { ...entry, readings: undefined, error: HARNESS_QUOTA_UNAVAILABLE_MESSAGE } : entry,
-            ),
-          };
-        });
         throw error;
-      } finally {
+      })
+      .finally(() => {
         inFlightPluginReadsRef.current.delete(pluginSourceId);
         if (mountedRef.current) {
           setRefreshingPluginIds((prev) => {
@@ -162,11 +140,10 @@ export function useQuotaPanelState() {
             return next;
           });
         }
-      }
-    });
+      });
     inFlightPluginReadsRef.current.set(pluginSourceId, task);
     return task;
-  }, [client, locale, pluginQuotaKey, queryClient, runInSharedRefreshSlot]);
+  }, [client, locale, meta?.server_id, queryClient, scopeId]);
 
   const performPluginAction = useCallback(async (
     pluginSourceId: string,

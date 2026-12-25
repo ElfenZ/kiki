@@ -475,10 +475,16 @@ html[data-window-chrome='overlay'][data-kiki-bg] #root {
 /* Sticky group headers sit inside their block: no fill or blur of their own
  * (a blur over the translucent sidebar repaints its canvas a second time and
  * shows as a denser band). They read as a plain row of the block. */
-:root[data-kiki-bg-assist]:is([data-kiki-bg='window'], [data-kiki-bg='sidebar']) .app-sidebar .sticky.bg-canvas {
+:root[data-kiki-bg-assist]:is([data-kiki-bg='window'], [data-kiki-bg='sidebar']) .app-sidebar .sticky.bg-canvas:not([data-sticky-active]) {
   background-color: transparent;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+/* The header held over scrolling rows is the exception: without a ground their
+ * titles run through its own. */
+:root[data-kiki-bg-assist]:is([data-kiki-bg='window'], [data-kiki-bg='sidebar']) .app-sidebar .sticky.bg-canvas[data-sticky-active] {
+  -webkit-backdrop-filter: var(--kiki-reading-filter);
+  backdrop-filter: var(--kiki-reading-filter);
 }
 /* ---- separate papers: one material, split by geometry ----
  * A picture behind the app must not merge its blocks into one wash, and it must

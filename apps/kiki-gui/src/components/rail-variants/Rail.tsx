@@ -3,7 +3,7 @@
  * tabs (`Run` | `Config`).
  *
  *   Run        Live work & telemetry — Needs you, ProfileHead + Now, Usage,
- *              Branches, Todos (+ Plan), active Background tasks (only while
+ *              Account quota (cached, manual refresh), Branches, Todos (+ Plan), active Background tasks (only while
  *              running), Agents, and a bottom quiet history fold group
  *              (Working notes, settled Background tasks, Activity, Thread comms).
  *   Config     Live topology strip (0px when idle), compact first-screen
@@ -42,6 +42,7 @@ import { pushToast } from '../../lib/toasts';
 import { cssZoomFactor, unzoomedViewport } from '../../lib/uiZoom';
 import { usePromoteAgent } from '../../lib/usePromoteAgent';
 import { usageSessionDeepLink } from '../../lib/usageV2';
+import { readRailTab, writeRailTab } from '../../lib/windowViewMemory';
 import { useOptionalConnection } from '../../state/connection';
 import { AgentPanelContainer } from '../AgentPanelContainer';
 import { PluginPanelHost } from '../capabilities/PluginPanelHost';
@@ -72,6 +73,7 @@ import { ActivityFeed, CapabilitiesBlock, NeedsYouList, ProfileHead, SessionEnvi
 import { RailTodos } from './DefaultRail';
 import { RailLiveTopology } from './RailLiveTopology';
 import { LocalHeavyTasksStatus } from '../LocalHeavyTasksStatus';
+import { AccountQuotaSection } from './AccountQuotaSection';
 import { RunCronSection, SessionCronSection, useSessionCronTasks } from './SessionCronSection';
 import { SessionConfigSection } from './SessionConfigSection';
 import { useResolvedRailSession } from './useResolvedRailSession';
@@ -317,7 +319,29 @@ export const Rail = memo(function Rail({
   const navigate = useNavigate();
   const connection = useOptionalConnection();
   const queryClient = useContext(QueryClientContext);
-  const [requestedTab, setActiveTab] = useState<RailTab>('run');
+  const session = useResolvedRailSession(state.sessionId, state.session);
+  const focusedAgentId = selectedAgentId ?? MAIN_AGENT_ID;
+  // The tab a reader picked is remembered per window, server and conversation.
+  // An explicit jump (Needs you, a subagent) shows Run on top of that choice
+  // without replacing it.
+  const tabMemoryKey = `${connection?.scopeId ?? ''}\0${state.sessionId}`;
+  const tabIdentity = { serverId: connection?.meta?.server_home_id, workspaceId: session?.workspace_id };
+  const [, setTabRevision] = useState(0);
+  const [runJump, setRunJump] = useState<string | null>(() => (focusedAgentId === MAIN_AGENT_ID ? null : tabMemoryKey));
+  const [jumpAgentId, setJumpAgentId] = useState(focusedAgentId);
+  if (jumpAgentId !== focusedAgentId) {
+    setJumpAgentId(focusedAgentId);
+    setRunJump(focusedAgentId === MAIN_AGENT_ID ? null : tabMemoryKey);
+  }
+  const requestedTab: RailTab = runJump === tabMemoryKey
+    ? 'run'
+    : ((readRailTab(tabMemoryKey, tabIdentity) as RailTab | undefined) ?? 'run');
+  const chooseTab = (tab: RailTab) => {
+    writeRailTab(tabMemoryKey, { tab, ...tabIdentity });
+    setRunJump(null);
+    setTabRevision((revision) => revision + 1);
+  };
+  const jumpToRun = () => { setRunJump(tabMemoryKey); };
   const { slots: guiSlots } = usePluginGuiSlots({ sessionId: state.sessionId === '' ? undefined : state.sessionId });
   const pluginTabSlots = useMemo(() => selectInspectorTabSlots(guiSlots), [guiSlots]);
   const activePluginSlot = pluginTabSlots.find((slot) => pluginTabKey(slot) === requestedTab);
@@ -329,13 +353,11 @@ export const Rail = memo(function Rail({
     setVisitedPluginTabs(new Set(visitedPluginTabs).add(requestedTab));
   }
   const railTabIdPrefix = useId();
-  const session = useResolvedRailSession(state.sessionId, state.session);
   const [detailTask, setDetailTask] = useState<Task | null>(null);
   const [terminateSnapshot, setTerminateSnapshot] = useState<readonly Task[] | null>(null);
   const [terminatingAll, setTerminatingAll] = useState(false);
   const panelSlot = useLazyPanelSlot();
   const peekAgentId = useInspectorPeek();
-  const focusedAgentId = selectedAgentId ?? MAIN_AGENT_ID;
   const isMainAgent = focusedAgentId === MAIN_AGENT_ID;
   const sameAsCenter = focusedAgentId === surfaceAgentId;
   const isRoutedChildPage = focusedAgentId !== MAIN_AGENT_ID && sameAsCenter;
@@ -482,13 +504,13 @@ export const Rail = memo(function Rail({
   const taskOwner = taskOwnerAgentId ?? show.taskOwner;
 
   const selectAgent = (agentId: string) => {
-    setActiveTab('run');
+    jumpToRun();
     if (agentId === focusedAgentId) return;
     if (agentId === surfaceAgentId && onInspectSurface !== undefined) onInspectSurface();
     else onOpenSubagent(agentId);
   };
   const openAgentInRun = (agentId: string) => {
-    setActiveTab('run');
+    jumpToRun();
     onOpenSubagent(agentId);
   };
 
@@ -861,6 +883,7 @@ export const Rail = memo(function Rail({
 
   const runSections = ([
     ['overview', overviewSection],
+    ['quota', <AccountQuotaSection enabled={railSecondaryReady} className={SECTION} />],
     ['branches', branchesSection],
     ['todos', todosSection],
     ['tasks', runningTasksSection],
@@ -900,7 +923,7 @@ export const Rail = memo(function Rail({
             aria-controls={railPanelId(tab)}
             tabIndex={selected ? 0 : -1}
             data-rail-tab={tab}
-            onClick={() => { setActiveTab(tab); }}
+            onClick={() => { chooseTab(tab); }}
             onKeyDown={(event) => {
               const index = railTabs.indexOf(tab);
               let next: RailTab | undefined;
@@ -910,7 +933,7 @@ export const Rail = memo(function Rail({
               else if (event.key === 'End') next = railTabs.at(-1);
               if (next === undefined) return;
               event.preventDefault();
-              setActiveTab(next);
+              chooseTab(next);
               const nextEl = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[data-rail-tab]') ?? [])
                 .find((candidate) => candidate.dataset['railTab'] === next);
               nextEl?.focus();
@@ -948,7 +971,7 @@ export const Rail = memo(function Rail({
           title={t('inspector.needsYou')}
           aria-label={`${t('inspector.needsYou')} (${sessionPending.length})`}
           onClick={() => {
-            setActiveTab('run');
+            jumpToRun();
             const scroller = railScrollRef.current;
             if (scroller !== null) scroller.scrollTop = 0;
           }}
@@ -1146,14 +1169,14 @@ export const Rail = memo(function Rail({
                 activeCronTasks={isMainAgent ? activeCronTasks : undefined}
                 waitingAgentIds={waitingAgentIds}
                 pendingCount={topologyPendingCount}
-                onSwitchToRun={() => { setActiveTab('run'); }}
+                onSwitchToRun={jumpToRun}
                 onOpenAgent={openAgentInRun}
                 onOpenCron={() => {
                   const target = railScrollRef.current?.querySelector<HTMLElement>('[data-rail-section="cron"]');
                   if (target !== null && target !== undefined && typeof target.scrollIntoView === 'function') {
                     target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                   } else {
-                    setActiveTab('run');
+                    jumpToRun();
                   }
                 }}
               />

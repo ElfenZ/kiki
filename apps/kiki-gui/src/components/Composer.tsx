@@ -120,6 +120,7 @@ import { useLayerHistory } from '../lib/layerHistory';
 import { useSeatFileDrop } from './seatFileDrop';
 import { isCoarsePointer, usePhoneMode } from '../lib/layoutHooks';
 import { pushToast } from '../lib/toasts';
+import { OPEN_MODEL_PICKER_EVENT, useModelPickerShortcut } from '../lib/modelPickerShortcut';
 import { matchesShortcutAction } from '../lib/shortcuts';
 import { useRemoteConnections } from '../lib/remoteConnections';
 import { useDeferCatalogQueries, useDeferSecondaryBootQueries } from '../lib/bootHydrationGate';
@@ -1452,9 +1453,24 @@ function ComposerFull({
     if (next === 'plan' && !planMode) onChangePlanMode(true);
     if ((next === 'goal') !== goalArmed) setGoalArmed(next === 'goal');
   };
+  // A hand pick of Plan (a repeat of it included) is finished business: close
+  // the panel and hand the keyboard back to the draft. The free-pass switch is
+  // one tap away on the mode chip. Goal keeps the panel for its objective.
+  const pickRunMode = (next: RunMode) => {
+    changeRunMode(next);
+    if (next !== 'plan') return;
+    setAddView('closed');
+    if (isCoarsePointer()) return;
+    requestAnimationFrame(() => {
+      const input = textareaRef.current;
+      if (input !== null && !input.disabled) input.focus();
+    });
+  };
   const [menu, setMenu] = useState<ComposerMenu | null>(null);
   menuRef.current = menu;
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
+  const composerRootRef = useRef<HTMLDivElement>(null);
+  useModelPickerShortcut(composerRootRef);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const photosInputRef = useRef<HTMLInputElement | null>(null);
   useLayoutEffect(() => {
@@ -2122,7 +2138,10 @@ function ComposerFull({
   };
   const firstEnabledMenuIndex = useMemo(() => {
     if (menu?.kind === 'slash') {
-      const idx = filteredSlashItems.findIndex((item) => item.disabled !== true);
+      const exact = menu.query.length === menu.end - menu.start - 1
+        ? filteredSlashItems.findIndex((item) => item.disabled !== true && item.name.toLowerCase() === menu.query.toLowerCase())
+        : -1;
+      const idx = exact >= 0 ? exact : filteredSlashItems.findIndex((item) => item.disabled !== true);
       return Math.max(idx, 0);
     }
     if (menu?.kind === 'mention') {
@@ -2130,8 +2149,11 @@ function ComposerFull({
       return Math.max(idx, 0);
     }
     return 0;
-  }, [menu?.kind, filteredSlashItems, mentionRows]);
+  }, [menu, filteredSlashItems, mentionRows]);
+  // The query in which the arrows picked a row; that pick then beats the exact name.
+  const slashArrowQueryRef = useRef<string | null>(null);
   useEffect(() => {
+    slashArrowQueryRef.current = null;
     setActiveIndex(firstEnabledMenuIndex);
     setSlashHoverIndex(null);
   }, [menuQuery, menu?.kind, firstEnabledMenuIndex]);
@@ -2661,15 +2683,9 @@ function ComposerFull({
   const runAction = (action: SlashActionId) => {
     switch (action) {
       case 'plan':
-        // Plan and goal are exclusive: turning plan on disarms goal.
-        if (!planMode) {
-          onChangePlanMode(true);
-          if (onChangeGoalMode !== undefined && goalMode) onChangeGoalMode(false);
-          setLocalGoalArmed(false);
-        } else {
-          onChangePlanMode(false);
-        }
-        setAddView('mode');
+        // The command is the whole gesture: flip the mode (goal exclusivity
+        // included) and leave the caret in the draft.
+        changeRunMode(planMode ? 'normal' : 'plan');
         break;
       case 'goal':
         if (planMode) onChangePlanMode(false);
@@ -2698,31 +2714,56 @@ function ComposerFull({
   };
 
   /** Accept the highlighted slash item: skills keep composing args, actions run. */
-  const acceptSlashItem = (item: SlashItem) => {
+  /**
+   * Enter / Tab in the slash menu. A fully typed name is read from the editor
+   * itself, because the deferred list may still trail a fast paste.
+   */
+  const acceptHighlightedSlashItem = () => {
+    const live = liveTextRef.current;
+    const cursor = textareaRef.current?.selectionStart ?? live.length;
+    const trigger = parseSlashTrigger(live, cursor);
+    if (trigger !== null && trigger.end === cursor && slashArrowQueryRef.current !== trigger.query) {
+      const name = trigger.query.toLowerCase();
+      const exact = (trigger.inline ? skillMenuItems : slashItems)
+        .find((item) => item.disabled !== true && item.name.toLowerCase() === name);
+      if (exact !== undefined) {
+        acceptSlashItem(exact, { trigger, text: live });
+        return;
+      }
+    }
+    const item = filteredSlashItems[Math.min(activeIndex, filteredSlashItems.length - 1)];
+    if (item !== undefined) acceptSlashItem(item);
+  };
+
+  const acceptSlashItem = (
+    item: SlashItem,
+    typed?: { readonly trigger: { readonly start: number; readonly end: number }; readonly text: string },
+  ) => {
     if (item.disabled === true || composingRef.current) return;
-    const trigger = menu?.kind === 'slash' ? menu : null;
+    const trigger = typed?.trigger ?? (menu?.kind === 'slash' ? menu : null);
+    const draft = typed?.text ?? text;
     dismissedTriggerRef.current = null;
     setMenu(null);
     // In edit modes, never execute ordinary new-message slash commands (E20);
     // only complete the slash token text so the user can edit verbatim.
     if (queueEditing || messageEditing) {
       if (trigger === null) return;
-      const completed = completeSlashTrigger(text, trigger, item.name);
-      pushUndoSnapshot({ text, cursor: lastCursorRef.current });
+      const completed = completeSlashTrigger(draft, trigger, item.name);
+      pushUndoSnapshot({ text: draft, cursor: lastCursorRef.current });
       applyTextChange(completed.text, completed.cursor);
       return;
     }
     if (item.kind === 'skill') {
       if (trigger === null) return;
-      const completed = completeSlashTrigger(text, trigger, item.name);
-      pushUndoSnapshot({ text, cursor: lastCursorRef.current });
+      const completed = completeSlashTrigger(draft, trigger, item.name);
+      pushUndoSnapshot({ text: draft, cursor: lastCursorRef.current });
       applyTextChange(completed.text, completed.cursor);
       return;
     }
     if (item.kind === 'plugin') {
       if (item.argumentHint !== undefined && trigger !== null) {
-        const completed = completeSlashTrigger(text, trigger, item.name);
-        pushUndoSnapshot({ text, cursor: lastCursorRef.current });
+        const completed = completeSlashTrigger(draft, trigger, item.name);
+        pushUndoSnapshot({ text: draft, cursor: lastCursorRef.current });
         applyTextChange(completed.text, completed.cursor);
         return;
       }
@@ -3133,13 +3174,15 @@ function ComposerFull({
   }, [host]);
 
   const submitWithSlashItems = (items: readonly SlashItem[], catalogAvailable: boolean, draftText = liveTextRef.current) => {
+    // The draft ships as written (indentation and trailing lines are Markdown);
+    // only the goal objective, a one-line field of its own, is trimmed.
     const trimmed = draftText.trim();
-    const classified = classifySlashSubmission(items, trimmed);
+    const classified = classifySlashSubmission(items, draftText);
     const inlineMatches = skillActivationEnabled
-      ? extractSlashSkillTokens(items, trimmed, { includeLeading: false }).activations
+      ? extractSlashSkillTokens(items, draftText, { includeLeading: false }).activations
       : [];
     const allMatches = skillActivationEnabled
-      ? extractSlashSkillTokens(items, trimmed, { includeLeading: true }).activations
+      ? extractSlashSkillTokens(items, draftText, { includeLeading: true }).activations
       : [];
     if (classified !== null) {
       if (classified.kind === 'unknown' || classified.kind === 'disabled') {
@@ -3150,7 +3193,7 @@ function ComposerFull({
           });
           return;
         }
-        const builtin = parseSlashDraft(trimmed);
+        const builtin = parseSlashDraft(draftText);
         if (!skillCatalogReady && builtin?.query.toLowerCase() === 'kiki-ops' && onActivateSkill !== undefined) {
           activateSkill('kiki-ops', builtin.args);
           return;
@@ -3163,7 +3206,7 @@ function ComposerFull({
           }
           const skillsPayload: PromptSkillActivation[] = allMatches.map((match) => ({ name: match.skillName }));
           sendPrompt(
-            trimmed,
+            draftText,
             runMode === 'goal'
               ? { goalObjective: goalObjective !== '' ? goalObjective : trimmed, skills: skillsPayload }
               : { skills: skillsPayload },
@@ -3219,7 +3262,7 @@ function ComposerFull({
     // Goal mode: the message itself becomes the objective unless the draft
     // carries an explicit one.
     sendPrompt(
-      trimmed,
+      draftText,
       runMode === 'goal'
         ? { goalObjective: goalObjective !== '' ? goalObjective : trimmed, skills: inlineSkills }
         : inlineSkills !== undefined
@@ -3254,15 +3297,14 @@ function ComposerFull({
     // never to command classification, skill activation, or a fresh send.
     if (queueEditing || messageEditing) {
       setMenu(null);
-      const edited = prepareThreadRefContext(currentText.trim(), threadRefDirectory.info, roomRefInfoOf);
+      const edited = prepareThreadRefContext(currentText, threadRefDirectory.info, roomRefInfoOf);
       runAgentTurn(async () => {
         if (queueEditing) await onQueueEditConfirm?.(edited.text, attachments, edited.presentation);
         else await onSend(edited.text, attachments, { presentation: edited.presentation });
       });
       return;
     }
-    const trimmed = currentText.trim();
-    const localSlash = classifySlashSubmission(slashItems, trimmed);
+    const localSlash = classifySlashSubmission(slashItems, currentText);
     if (!isMain && localSlash?.kind === 'unknown' && MAIN_ONLY_COMMANDS.has(localSlash.name.toLowerCase())) {
       setMenu(null);
       setAttachmentError(locale === 'zh' ? `请在主线使用 /${localSlash.name}` : `Use /${localSlash.name} in the main conversation.`);
@@ -3278,8 +3320,7 @@ function ComposerFull({
     }
     if (menu !== null && menuRowCount > 0) {
       if (menu.kind === 'slash') {
-        const item = filteredSlashItems[Math.min(activeIndex, filteredSlashItems.length - 1)];
-        if (item !== undefined) acceptSlashItem(item);
+        acceptHighlightedSlashItem();
       } else {
         const row = mentionRows[Math.min(activeIndex, mentionRows.length - 1)];
         if (row !== undefined) acceptMentionRow(row);
@@ -3289,7 +3330,7 @@ function ComposerFull({
     setMenu(null);
     const needsColdCatalog = (
       (localSlash !== null && localSlash.kind !== 'resolved') ||
-      (skillActivationEnabled && hasInlineSlashCandidate(trimmed))
+      (skillActivationEnabled && hasInlineSlashCandidate(currentText))
     ) && skillCatalogReady && !skillsQuery.isSuccess;
     if (needsColdCatalog) {
       const owner = sendOwnerKey(sessionId);
@@ -3446,7 +3487,7 @@ function ComposerFull({
     lastCommittedRef.current = currentText;
     setSlashConfirm(null);
     setMenu(null);
-    sendPrompt(currentText.trim());
+    sendPrompt(currentText);
   };
 
   // ---- send-timing menu (busy only) ----
@@ -3709,6 +3750,7 @@ function ComposerFull({
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
         const delta = event.key === 'ArrowDown' ? 1 : -1;
+        if (menu.kind === 'slash') slashArrowQueryRef.current = menu.query;
         setActiveIndex((index) => {
           for (let step = 1; step <= menuRowCount; step += 1) {
             const candidate = ((index + delta * step) % menuRowCount + menuRowCount) % menuRowCount;
@@ -3721,8 +3763,7 @@ function ComposerFull({
       if (event.key === 'Tab') {
         event.preventDefault();
         if (menu.kind === 'slash') {
-          const item = filteredSlashItems[Math.min(activeIndex, filteredSlashItems.length - 1)];
-          if (item !== undefined) acceptSlashItem(item);
+          acceptHighlightedSlashItem();
         } else {
           const row = mentionRows[Math.min(activeIndex, mentionRows.length - 1)];
           if (row !== undefined) acceptMentionRow(row);
@@ -3779,8 +3820,7 @@ function ComposerFull({
           acceptMentionRow(row);
         }
       } else if (menu.kind === 'slash') {
-        const item = filteredSlashItems[Math.min(activeIndex, filteredSlashItems.length - 1)];
-        if (item !== undefined) acceptSlashItem(item);
+        acceptHighlightedSlashItem();
       } else {
         const row = mentionRows[Math.min(activeIndex, mentionRows.length - 1)];
         if (row !== undefined) acceptMentionRow(row);
@@ -3998,7 +4038,7 @@ function ComposerFull({
 
   const runModeControls: RunModeControls = {
     runMode,
-    onChangeRunMode: changeRunMode,
+    onChangeRunMode: pickRunMode,
     goalAvailable: onChangeGoalMode !== undefined || onChangeGoalObjective !== undefined,
     planGateFree: planGate === undefined || onChangePlanGate === undefined ? undefined : planGate === 'free',
     onChangePlanGateFree: onChangePlanGate === undefined ? undefined : (free) => { onChangePlanGate(free ? 'free' : 'gated'); },
@@ -4354,7 +4394,7 @@ function ComposerFull({
   return (
     <ComposerCardContext.Provider value={cardRef}>
     <div className="@container/composer-shell w-full min-w-0">
-    <div className={messageEditing ? 'group/composer' : 'group/composer px-3 pb-3 @[560px]/composer-shell:px-6 @[560px]/composer-shell:pb-5'} data-composer-variant={variant}>
+    <div ref={composerRootRef} className={messageEditing ? 'group/composer' : 'group/composer px-3 pb-3 @[560px]/composer-shell:px-6 @[560px]/composer-shell:pb-5'} data-composer-variant={variant}>
       {composerContextMenu}
       {ssh.dialog}
       {/* One width axis with the transcript: the conversation shell declares
@@ -5512,6 +5552,52 @@ function CompactModelSheet({
   const phoneMode = usePhoneMode();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  // The model shortcut skips this menu: the execution chip is mounted unseen
+  // where the trigger sits and only its picker shows, so one Escape is out.
+  const [direct, setDirect] = useState(false);
+  const directRef = useRef<HTMLDivElement>(null);
+  const directClickedRef = useRef(false);
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    if (trigger === null) return;
+    const openPicker = () => {
+      directClickedRef.current = false;
+      setOpen(false);
+      setDirect(true);
+    };
+    trigger.addEventListener(OPEN_MODEL_PICKER_EVENT, openPicker);
+    return () => { trigger.removeEventListener(OPEN_MODEL_PICKER_EVENT, openPicker); };
+  }, [phoneMode]);
+  useLayoutEffect(() => {
+    const host = directRef.current;
+    if (!direct || host === null) return;
+    let shown = false;
+    const sync = () => {
+      const chip = host.querySelector<HTMLButtonElement>('[data-execution-trigger]');
+      if (chip === null) return;
+      if (chip.getAttribute('aria-expanded') === 'true') {
+        shown = true;
+      } else if (shown) {
+        setDirect(false);
+      } else if (!directClickedRef.current) {
+        directClickedRef.current = true;
+        // A locked model has nothing to pick: show the menu that says so.
+        if (chip.disabled) {
+          setDirect(false);
+          setOpen(true);
+        } else chip.click();
+      }
+    };
+    const observer = new MutationObserver(sync);
+    observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded'] });
+    sync();
+    return () => { observer.disconnect(); };
+  }, [direct]);
+  const directPicker = direct ? (
+    <div ref={directRef} data-compact-model-direct="" className="pointer-events-none absolute inset-0 overflow-hidden opacity-0">
+      {executionNode}
+    </div>
+  ) : null;
   useLayerHistory('compact-model-sheet', open, () => { setOpen(false); });
   useEffect(() => subscribeFloatingGroup(COMPOSER_FLOATING_GROUP, 'compact-model-sheet', () => {
     setOpen(false);
@@ -5554,14 +5640,14 @@ function CompactModelSheet({
   };
   if (phoneMode) {
     return (
-      <div className="flex min-w-0 flex-1">
+      <div className="relative flex min-w-0 flex-1">
         <button
           ref={triggerRef}
           type="button"
           data-compact-model-sheet-trigger=""
           title={title}
           aria-label={ariaLabel}
-          aria-expanded={open}
+          aria-expanded={open || direct}
           onClick={() => { setOpen((prev) => !prev); }}
           className={`${STATUS_SEGMENT_CLASS} max-w-full overflow-hidden @max-[30rem]/toolbar:gap-1 @max-[30rem]/toolbar:px-1.5`}
         >
@@ -5585,18 +5671,19 @@ function CompactModelSheet({
             executionNode={executionNode}
           />
         ) : null}
+        {directPicker}
       </div>
     );
   }
   return (
-    <div className="flex min-w-0 flex-1">
+    <div className="relative flex min-w-0 flex-1">
       <button
         ref={triggerRef}
         type="button"
         data-compact-model-sheet-trigger=""
         title={title}
         aria-label={ariaLabel}
-        aria-expanded={open}
+        aria-expanded={open || direct}
         onClick={() => { setOpen((prev) => !prev); }}
         className={`${STATUS_SEGMENT_CLASS} max-w-full overflow-hidden @max-[30rem]/toolbar:gap-1 @max-[30rem]/toolbar:px-1.5`}
       >
@@ -5624,6 +5711,7 @@ function CompactModelSheet({
           {executionNode}
         </AnchoredFloatingPopover>
       ) : null}
+      {directPicker}
     </div>
   );
 }

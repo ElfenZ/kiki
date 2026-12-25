@@ -15,6 +15,7 @@ import {
   type SpaceSettingsTarget,
   spaceSettingsClientKey,
 } from '../../../lib/spaceSettings';
+import { runSpaceUpdate } from '../../../lib/spaceAuthority';
 import { FeedbackLine, Hint, InlineError, type Feedback } from '../../controls';
 import { Dialog, DIALOG_PANEL_BASE, DIALOG_PANEL_SIZES } from '../../Dialog';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../../ui';
@@ -37,6 +38,19 @@ const BODY: Record<DialogAction, 'st.spaces.change.followBody' | 'st.spaces.chan
   edit: 'st.spaces.change.editBody',
   exclude: 'st.spaces.change.fixedBody',
 };
+
+/** The list a failed apply showed, and what was ticked in it. */
+interface ReviewedPlan {
+  readonly action: DialogAction;
+  readonly rows: readonly SpacePreviewRow[];
+  readonly selected: ReadonlySet<string>;
+}
+
+function sameOutcome(reviewed: ReviewedPlan, row: SpacePreviewRow): boolean {
+  const before = reviewed.rows.find((candidate) => candidate.id === row.id);
+  return before !== undefined
+    && JSON.stringify([before.before, before.after, before.conflict]) === JSON.stringify([row.before, row.after, row.conflict]);
+}
 
 /**
  * One dialog for every way a space's setting can change (design §4.3–§4.5).
@@ -87,6 +101,10 @@ function SpaceChangeDialogContext({ target, spaceName, canPush, request, onClose
   const [feedback, setFeedback] = useState<Feedback>(null);
   const [error, setError] = useState<unknown>(null);
   const [nonce, setNonce] = useState(0);
+  // A plan gets one attempt: after a failure the list is read and confirmed
+  // again, never resubmitted.
+  const [stale, setStale] = useState(false);
+  const reviewedRef = useRef<ReviewedPlan | null>(null);
 
   // The request and the client are read at call time: the caller builds a
   // fresh object each render, and only its content should cause a new plan.
@@ -107,14 +125,20 @@ function SpaceChangeDialogContext({ target, spaceName, canPush, request, onClose
     setPreview(null);
     setSelected(new Set());
     setError(null);
+    setStale(false);
     void spaceSettingsApi(clientRef.current)
       .preview(spaceId, { action: next, items: current.items, groups: current.groups, changes: current.changes })
       .then((plan) => {
         if (!currentLoad()) return;
         setPreview(plan);
+        const reviewed = reviewedRef.current?.action === next ? reviewedRef.current : null;
+        reviewedRef.current = null;
         setSelected(new Set(plan.rows
           .filter((row) => {
             if (!spacePreviewSelectable(row)) return false;
+            // Reading again keeps the person's choices, except on a row whose
+            // values moved since they looked: that one needs a fresh tick.
+            if (reviewed !== null) return reviewed.selected.has(row.id) && sameOutcome(reviewed, row);
             // Pushing keeps the boxes the person already ticked; a row the main
             // space also changed is never chosen for them.
             if (next === ACTION.push) return !row.conflict && previous.has(row.id);
@@ -143,17 +167,30 @@ function SpaceChangeDialogContext({ target, spaceName, canPush, request, onClose
     });
   };
 
+  const reload = () => {
+    if (preview !== null) reviewedRef.current = { action, rows: preview.rows, selected };
+    setFeedback(null);
+    setNonce((value) => value + 1);
+  };
+
+  const switchAction = (next: DialogAction) => {
+    setFeedback(null);
+    setAction(next);
+  };
+
   const apply = async () => {
-    if (preview === null || !canApply) return;
+    if (preview === null || !canApply || stale) return;
     setBusy(true);
     setFeedback(null);
     try {
-      const result = await spaceSettingsApi(client).apply(spaceId, { token: preview.token, selected: [...selected] });
+      const result = await runSpaceUpdate(identity.serverId, () => spaceSettingsApi(client).apply(spaceId, { token: preview.token, selected: [...selected] }));
       if (!active.current) return;
       onApplied(result);
       onClose();
     } catch (error) {
-      if (active.current) setFeedback({ tone: 'error', text: t('st.spaces.change.failed', { reason: errorText(locale, error) }) });
+      if (!active.current) return;
+      setStale(true);
+      setFeedback({ tone: 'error', text: t('st.spaces.change.failed', { reason: errorText(locale, error) }) });
     } finally {
       if (active.current) setBusy(false);
     }
@@ -208,7 +245,7 @@ function SpaceChangeDialogContext({ target, spaceName, canPush, request, onClose
         {error !== null ? (
           <div className="mt-4 space-y-2">
             <InlineError error={error} />
-            <button type="button" className={SECONDARY_BUTTON} onClick={() => { setNonce((value) => value + 1); }}>{t('st.spaces.change.reload')}</button>
+            <button type="button" data-space-change-reload className={SECONDARY_BUTTON} onClick={reload}>{t('st.spaces.change.reload')}</button>
           </div>
         ) : null}
 
@@ -256,20 +293,26 @@ function SpaceChangeDialogContext({ target, spaceName, canPush, request, onClose
         <div className="mt-5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <div className="min-w-0">
             {action === ACTION.push ? (
-              <button type="button" data-space-change-back className={LINK_BUTTON} onClick={() => { setAction(ACTION.follow); }}>
+              <button type="button" data-space-change-back className={LINK_BUTTON} onClick={() => { switchAction(ACTION.follow); }}>
                 {t('st.spaces.change.back')}
               </button>
             ) : canPush && selectable > 0 ? (
-              <button type="button" data-space-change-push className={LINK_BUTTON} onClick={() => { setAction(ACTION.push); }}>
+              <button type="button" data-space-change-push className={LINK_BUTTON} onClick={() => { switchAction(ACTION.push); }}>
                 {t('st.spaces.change.pushAction')}
               </button>
             ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" data-space-change-cancel className={SECONDARY_BUTTON} disabled={busy} onClick={onClose}>{t('common.cancel')}</button>
-            <button type="button" data-space-change-apply className={PRIMARY_BUTTON} disabled={!canApply} onClick={() => { void apply(); }}>
-              {busy ? t('common.saving') : primaryLabel}
-            </button>
+            {stale ? (
+              <button type="button" data-space-change-reload className={PRIMARY_BUTTON} onClick={reload}>
+                {t('st.spaces.change.reload')}
+              </button>
+            ) : (
+              <button type="button" data-space-change-apply className={PRIMARY_BUTTON} disabled={!canApply} onClick={() => { void apply(); }}>
+                {busy ? t('common.saving') : primaryLabel}
+              </button>
+            )}
           </div>
         </div>
 

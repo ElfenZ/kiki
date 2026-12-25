@@ -3023,15 +3023,15 @@ describe('Sidebar workspace groups', () => {
     expect(container.querySelectorAll('[data-session-row]')).toHaveLength(0);
   });
 
-  it('keeps non-first workspace header top spacing consistent across collapse/expand while first and sticky headers omit it', async () => {
+  it('keeps header spacing through collapse and scrolling, so no row height depends on the scroll position', async () => {
     const wsC = workspace('ws_c', 'gamma');
     const wsD = workspace('ws_d', 'delta');
     const makeGroupSessions = (wsId: string, prefix: string, count: number) =>
       Array.from({ length: count }, (_, idx) => ({ ...session(`${prefix}${idx}`), workspace_id: wsId }));
-    const aItems = makeGroupSessions('ws_a', 'a', 5);
-    const bItems = makeGroupSessions('ws_b', 'b', 5);
-    const cItems = makeGroupSessions('ws_c', 'c', 5);
-    const dItems = makeGroupSessions('ws_d', 'd', 5);
+    const aItems = makeGroupSessions('ws_a', 'a', 8);
+    const bItems = makeGroupSessions('ws_b', 'b', 8);
+    const cItems = makeGroupSessions('ws_c', 'c', 8);
+    const dItems = makeGroupSessions('ws_d', 'd', 8);
 
     const { container } = await mount({
       ...grouped(),
@@ -3046,19 +3046,16 @@ describe('Sidebar workspace groups', () => {
     });
 
     const block = (key: string) => container.querySelector<HTMLElement>(`[data-session-group-block="${key}"]`)!;
-    const translateYOf = (key: string) => {
-      const transform = block(key).parentElement!.style.transform;
-      const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(transform);
-      return match ? Number(match[1]) : null;
-    };
+    const trackOf = (key: string) => block(key).closest<HTMLElement>('[data-sidebar-group-track]')!;
+    const topOf = (key: string) => Number.parseFloat(trackOf(key).style.top);
 
     // First workspace header omits top padding; non-first headers use pt-1.5.
     expect(block('ws_a').className).toBe('');
     expect(block('ws_b').className).toBe('pt-1.5');
     expect(block('ws_c').className).toBe('pt-1.5');
 
-    const wsBYExpanded = translateYOf('ws_b');
-    expect(wsBYExpanded).not.toBeNull();
+    const wsBYExpanded = topOf('ws_b');
+    expect(Number.isFinite(wsBYExpanded)).toBe(true);
 
     // Collapsing a non-first workspace keeps both its pt-1.5 spacing class and 38px virtualizer size.
     await act(async () => {
@@ -3066,8 +3063,8 @@ describe('Sidebar workspace groups', () => {
     });
     expect(block('ws_b').hasAttribute('data-session-group-folded')).toBe(true);
     expect(block('ws_b').className).toBe('pt-1.5');
-    expect(translateYOf('ws_b')).toBe(wsBYExpanded);
-    expect(translateYOf('ws_c')).toBe(wsBYExpanded! + 38);
+    expect(topOf('ws_b')).toBe(wsBYExpanded);
+    expect(topOf('ws_c')).toBe(wsBYExpanded + 38);
 
     // Expanding it again preserves the exact same top spacing class and position.
     await act(async () => {
@@ -3075,16 +3072,87 @@ describe('Sidebar workspace groups', () => {
     });
     expect(block('ws_b').hasAttribute('data-session-group-folded')).toBe(false);
     expect(block('ws_b').className).toBe('pt-1.5');
-    expect(translateYOf('ws_b')).toBe(wsBYExpanded);
+    expect(topOf('ws_b')).toBe(wsBYExpanded);
 
-    // When scrolled so ws_b becomes the active sticky header, it drops extra top padding.
+    // Headers stick natively inside a track that ends where the next group
+    // starts, and no inset keeps them below the top edge of the list.
     const listEl = container.querySelector<HTMLElement>('[data-session-list]')!;
-    await act(async () => {
-      listEl.scrollTop = wsBYExpanded! + 60;
-      listEl.dispatchEvent(new Event('scroll'));
+    expect(listEl.className).not.toMatch(/(?:^| )p[ty]?-\d/);
+    // Virtual rows are placed with `top`; a transform can leave text blurry.
+    const placed = [...container.querySelectorAll<HTMLElement>('[data-session-list-virtualized] [data-index]')];
+    expect(placed.length).toBeGreaterThan(4);
+    expect(placed.filter((row) => row.style.transform !== '')).toEqual([]);
+    expect(trackOf('ws_a').style.height).toBe(`${wsBYExpanded - topOf('ws_a')}px`);
+    const stuck = block('ws_b').parentElement!;
+    expect(stuck.classList.contains('sticky')).toBe(true);
+    expect(stuck.style.top).toBe('-6px');
+    const totalHeight = () => container.querySelector<HTMLElement>('[data-session-list-virtualized]')!.style.height;
+    const restingHeight = totalHeight();
+    for (const top of [wsBYExpanded + 3, wsBYExpanded + 60]) {
+      await act(async () => {
+        listEl.scrollTop = top;
+        listEl.dispatchEvent(new Event('scroll'));
+      });
+      expect(block('ws_b').className).toBe('pt-1.5');
+      expect(totalHeight()).toBe(restingHeight);
+      expect(stuck.hasAttribute('data-sticky-active')).toBe(true);
+    }
+  });
+
+  it('keeps the rows being read still when the list changes after further scrolling', async () => {
+    const wsC = workspace('ws_c', 'gamma');
+    const make = (wsId: string, prefix: string, count: number) =>
+      Array.from({ length: count }, (_, idx) => ({ ...session(`${prefix}${idx}`), workspace_id: wsId }));
+    const aItems = make('ws_a', 'a', 6);
+    const bItems = make('ws_b', 'b', 8);
+    const cItems = make('ws_c', 'c', 8);
+    // Two more groups so that 400px is a reachable scroll position.
+    const tail = ['ws_d', 'ws_e'].map((id) => ({ option: workspace(id, id), items: make(id, id, 8) }));
+    // The paged path the live app runs: buckets keep their identity between
+    // renders, so only a list change re-runs the anchoring.
+    const bucket = (key: string, label: string, items: typeof aItems) =>
+      ({ key, label, total: items.length, items: items.map(threadItem) });
+    const props = (a: typeof aItems) => ({
+      ...grouped(),
+      sessions: [...a, ...bItems, ...cItems, ...tail.flatMap((group) => group.items)],
+      workspaceOptions: [wsA, wsB, wsC, ...tail.map((group) => group.option)],
+      sessionGroups: [],
+      sidebarGroupsEnabled: true,
+      sidebarUnitBuckets: [
+        bucket('ws_a', 'alpha', a), bucket('ws_b', 'beta', bItems), bucket('ws_c', 'gamma', cItems),
+        ...tail.map((group) => bucket(group.option.id, group.option.name, group.items)),
+      ],
     });
-    expect(block('ws_b').parentElement?.hasAttribute('data-sticky-active')).toBe(true);
-    expect(block('ws_b').className).toBe('');
+    const { container, render } = await mount(props(aItems.slice(2)));
+    const listEl = container.querySelector<HTMLElement>('[data-session-list]')!;
+    const scrollTo = async (top: number) => {
+      await act(async () => {
+        listEl.scrollTop = top;
+        listEl.dispatchEvent(new Event('scroll'));
+      });
+    };
+    // One change near the top, then read much further down.
+    await scrollTo(50);
+    await render(props(aItems.slice(1)));
+    await scrollTo(400);
+    // One more row arrives above: the view moves by that row, not back to the top.
+    await render(props(aItems));
+    expect(listEl.scrollTop).toBe(432);
+  });
+
+  it('sizes a one-line row and a row with a facts line differently before they are measured', async () => {
+    const quiet = { ...session('quiet'), workspace_id: 'ws_a' };
+    const working = { ...session('working'), workspace_id: 'ws_a', busy: true, main_turn_active: true };
+    const next = { ...session('next'), workspace_id: 'ws_b' };
+    const height = async (first: Session) => {
+      const { container } = await mount({
+        ...grouped(),
+        sessions: [first, next],
+        sessionGroups: [{ key: 'ws_a', label: 'alpha', items: [first] }, { key: 'ws_b', label: 'beta', items: [next] }],
+      });
+      return Number.parseFloat(container.querySelector<HTMLElement>('[data-session-list-virtualized]')!.style.height);
+    };
+    expect(await height(working) - await height(quiet)).toBe(8);
   });
 
   it('keeps a stuck group header at the top of the list when its group is folded and unfolded', async () => {
@@ -3111,14 +3179,14 @@ describe('Sidebar workspace groups', () => {
       ],
     });
     const block = (key: string) => container.querySelector<HTMLElement>(`[data-session-group-block="${key}"]`)!;
-    const startOf = (key: string) => Number(/translateY\((-?\d+(?:\.\d+)?)px\)/.exec(block(key).parentElement!.style.transform)![1]);
+    const startOf = (key: string) => Number.parseFloat(block(key).closest<HTMLElement>('[data-sidebar-group-track]')!.style.top);
     const listEl = container.querySelector<HTMLElement>('[data-session-list]')!;
     const headerStart = startOf('ws_b');
     await act(async () => {
       listEl.scrollTop = headerStart + 60;
       listEl.dispatchEvent(new Event('scroll'));
     });
-    expect(block('ws_b').parentElement?.hasAttribute('data-sticky-active')).toBe(true);
+    expect(block('ws_b').parentElement?.classList.contains('sticky')).toBe(true);
     const stuckAtTop = vi.spyOn(block('ws_b'), 'getBoundingClientRect').mockReturnValue({ top: 0 } as DOMRect);
 
     await act(async () => { container.querySelector<HTMLButtonElement>('button[data-session-group="ws_b"]')!.click(); });

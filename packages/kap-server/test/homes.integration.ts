@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { join, normalize } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IBootstrapService } from '@kiki/agent-core-v2';
 
 import { startServer, type RunningServer } from '../src/start';
@@ -206,6 +207,30 @@ describe('space registration REST', () => {
     expect((await settings(main, id)).preferences).toEqual((await settings(reopened, id)).preferences);
   });
 
+  it('serializes main and child server writes and still rejects a competing stale preview', async () => {
+    const { main, child, path, id } = await pair();
+    const [mainPlan, childPlan] = await Promise.all([
+      preview(main, 'main', { action: 'edit', changes: [{ id: 'pref:theme', value: 'dark' }] }),
+      preview(child, id, { action: 'edit', changes: [{ id: 'pref:foldSteps', value: false }] }),
+    ]);
+    await Promise.all([apply(main, 'main', mainPlan), apply(child, id, childPlan)]);
+    expect((await settings(child, id)).preferences).toMatchObject({ theme: 'dark', foldSteps: false });
+
+    const clients = [main, child];
+    const themes = ['light', 'system'];
+    const plans = await Promise.all(clients.map((client, index) => preview(client, id, {
+      action: 'edit', changes: [{ id: 'pref:theme', value: themes[index] }],
+    })));
+    const results = await Promise.all(clients.map((client, index) => call(client, `/api/homes/${id}/settings/apply`, 'POST', {
+      token: plans[index]!.token, selected: ['pref:theme'],
+    })));
+    expect(results.map((result) => result.code).toSorted()).toEqual([0, 40001]);
+    expect(results.find((result) => result.code !== 0)).toMatchObject({ msg: expect.stringContaining('Settings changed; confirm a new preview') });
+    expect(JSON.parse(await readFile(join(path, 'space-preferences.json'), 'utf8')).preferences).toMatchObject({
+      theme: themes[results.findIndex((result) => result.code === 0)], foldSteps: false,
+    });
+  });
+
   it('keeps deselected group exceptions, cancels with zero writes and rejects either-side preview changes', async () => {
     const { main, child, path, id } = await pair();
     await edit(child, id, [{ id: 'pref:theme', value: 'dark' }, { id: 'pref:proseFont', value: 'sans' }]);
@@ -284,6 +309,47 @@ describe('space registration REST', () => {
     await rm(join(root!, 'skills/example'), { recursive: true });
     expect((await settings(reopened, id)).items.find((item) => item.id === resource)).toMatchObject({ available: false, effective: null });
     expect((await settings(main, 'main')).primary).toBe(true);
+  });
+
+  it('recovers a previous-boot empty lock and saves a theme without treating fresh or unknown entries as stale', async () => {
+    const { main, child, path, id } = await pair();
+    const lock = join(root!, '.space-preferences-lock');
+    const statePath = join(path, 'space-preferences.json');
+    const before = await readFile(statePath, 'utf8');
+    const previewTheme = () => preview(child, id, { action: 'edit', changes: [{ id: 'pref:theme', value: 'dark' }] });
+    let plan = await previewTheme();
+    const submit = () => call(child, `/api/homes/${id}/settings/apply`, 'POST', { token: plan.token, selected: ['pref:theme'] });
+    const busy = { code: 40001, msg: expect.stringContaining('Another space update is in progress') };
+    await mkdir(lock);
+    expect(await submit()).toMatchObject(busy);
+    expect(await readdir(lock)).toEqual([]);
+
+    vi.setSystemTime(Date.now() + uptime() * 1_000 + 39 * 86_400_000);
+    try {
+      plan = await previewTheme();
+      const owner = join(lock, 'owner');
+      const liveOwner = `${process.ppid} ${randomUUID()}`;
+      await writeFile(owner, liveOwner);
+      expect(await submit()).toMatchObject(busy);
+      expect(await readFile(owner, 'utf8')).toBe(liveOwner);
+      await writeFile(owner, 'partial unexpected owner');
+      expect(await submit()).toMatchObject(busy);
+      expect(await readFile(owner, 'utf8')).toBe('partial unexpected owner');
+      await rm(owner);
+      const unexpected = join(lock, 'unexpected');
+      await writeFile(unexpected, 'retain me');
+      expect(await submit()).toMatchObject(busy);
+      expect(await readFile(unexpected, 'utf8')).toBe('retain me');
+      expect(await readFile(statePath, 'utf8')).toBe(before);
+      await rm(unexpected);
+      expect((await apply(child, id, plan)).detail.preferences.theme).toBe('dark');
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(JSON.parse(await readFile(statePath, 'utf8')).preferences.theme).toBe('dark');
+    expect((await settings(main, id)).preferences.theme).toBe('dark');
+    await expect(stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(stat(join(path, '.space-preferences-lock'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('does not lose local overrides when resource dependencies or main publication fail', async () => {

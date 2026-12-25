@@ -518,6 +518,20 @@ return { output: text };
 
 对于插件自有密钥，使用 `await context.credentials.status("apiKey")` 和 `await context.credentials.set("apiKey", value)`。状态返回 `{ reference: { kind: "plugin-setting", setting: "apiKey" }, configured }`，不返回密钥。字符串替换原值，`null` 清除。仅接受声明为密钥的字段，写入须声明 `permissions.secrets`。这些操作沿用 Kiki 的凭据存储。设置读取返回 `secretsConfigured`；更新设置时，省略字段保留原值，传字符串替换，传 `null` 清除。
 
+### 面板视图状态
+
+切换对话会重建右栏里的面板。需要记住展开项和滚动位置的面板，可以把视图状态交给宿主保管：初始化消息的 `capabilities` 含 `plugin.viewState` 时，同时带有字符串 `viewStateScope`。用它发送请求：
+
+```js
+parent.postMessage({
+  channel: "kiki.panel.v1", kind: "request", id: 2,
+  method: "plugin.viewState.set", scope: viewStateScope, root: rootDirectory,
+  state: { expanded: ["src"], selected: "src/a.ts", scrollTop: 120 }
+}, "*");
+```
+
+`plugin.viewState.get` 带同样的 `scope` 与 `root`，响应为 `{ state }`，没有记录时为 `null`。记录按连接、服务器、插件、面板、对话（没有对话时按固定的工作区）和 `root` 区分，只存在当前窗口的内存里，窗口关闭或刷新后清空，不写入插件或服务器。`expanded` 与 `selected` 只接受 `root` 下的相对路径，最多保留 100 个展开项。`scope` 可以加在任何面板请求上，`plugin.call` 也一样：面板换到另一个对话或工作区后，携带旧 `scope` 的请求返回 `stale view`，不会执行。不带 `scope` 的面板，宿主按 `args.sessionId`、`args.workspaceId` 判断请求是否属于上一个对话。没有该能力的旧版宿主不发送这两个字段，面板应照常工作。
+
 ### 面板二进制流
 
 沙箱面板可通过 `plugin.openStream` 与插件后端交换视频和控制帧。iframe 保持 `sandbox="allow-scripts"`，不能自行连接网络；父页面建立经过认证的连接，再向面板转交 `MessagePort`。流目前要求 GUI 直连服务器，不经过远端连接代理。

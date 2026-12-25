@@ -758,6 +758,7 @@ export const commonZh = {
   'shortcuts.hint': 'Esc 关闭本面板 · Ctrl+/ 随时随地打开',
   'shortcuts.hintChord': 'Esc 关闭本面板 · {keys} 随时随地打开',
   'shortcuts.hintNoChord': 'Esc 关闭本面板',
+  'shortcuts.modelPicker': '打开模型选择器',
   'shortcuts.newSession': '新建会话',
   'shortcuts.newline': '输入框内换行',
   'shortcuts.nextSession': '下一个正在运行的线程',

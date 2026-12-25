@@ -25,6 +25,8 @@ describe('shortcut logic', () => {
       expect(matchesShortcut(key('k', true, false, true), bindings.switcher[0]!)).toBe(false);
       expect(matchesShortcut({ ...key('k', true), isComposing: true }, bindings.switcher[0]!)).toBe(false);
       expect(matchesShortcut(key('`', false, true), bindings['terminal-toggle'][0]!)).toBe(false);
+      expect(matchesShortcut(key('J', true), bindings['model-picker'][0]!)).toBe(true);
+      expect(matchesShortcut(key('j', false, true), bindings['model-picker'][0]!)).toBe(false);
     }
     expect(shortcutModifierLabel(resolveShortcutBindings(DEFAULT_SHORTCUT_PREFERENCES, 'macos').switcher[0]!, 'macos')).toBe('⌘/Ctrl');
   });
@@ -48,6 +50,14 @@ describe('shortcut logic', () => {
     conflicting.overrides.windows!['previous-session'] = [{ key: 'Tab', modifier: 'ctrl', shift: true, alt: false }];
     expect(detectShortcutConflicts(conflicting, 'windows')).toContainEqual({ platform: 'windows', actions: ['next-session', 'previous-session'], kind: 'duplicate', key: 'Tab' });
     expect(resolveShortcutBindings(resetShortcutPreferences(prefs, 'windows', 'previous-session'), 'windows')['next-session']).toEqual(bindings['next-session']);
+  });
+  it('yields the shipped model picker chord to existing overrides, but validates explicit conflicts', () => {
+    const prefs = shortcutPreferencesSchema.parse({ version: 1, overrides: { windows: { 'composer-mode': [{ key: 'J', modifier: 'mod' }] } } });
+    expect(resolveShortcutBindings(prefs, 'windows')['model-picker']).toEqual([]);
+    expect(detectShortcutConflicts(prefs, 'windows')).toEqual([]);
+    expect(resolveShortcutBindings(prefs, 'macos')['model-picker']).toHaveLength(1);
+    prefs.overrides.windows!['model-picker'] = [{ key: 'j', modifier: 'ctrl', shift: false, alt: false }];
+    expect(detectShortcutConflicts(prefs, 'windows')).toContainEqual({ platform: 'windows', actions: ['model-picker', 'composer-mode'], kind: 'duplicate', key: 'j' });
   });
   it('validates unknown actions/keys/versions and supports disable and scoped reset without mutation', () => {
     for (const value of [{ version: 2, overrides: {} }, { version: 1, overrides: { windows: { unknown: [] } } }, { version: 1, overrides: { macos: { switcher: [{ key: 'invalid' }] } } }]) {

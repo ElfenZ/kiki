@@ -15,6 +15,7 @@ import { readSpaceHome } from '@kiki/agent-core-v2/app/bootstrap/spaceHome';
 import { spacePresetDefaults } from '@kiki/agent-core-v2/app/bootstrap/spacePresets';
 import { splitConfigCredentials } from '@kiki/agent-core-v2/app/config/credentials';
 import { transformTomlData, camelToSnake, applySectionToToml } from '@kiki/agent-core-v2/app/config/toml';
+import { withSpacePreferencesLock } from './lock';
 import { listSpaceResources, resourceFiles, containsInlineMcpCredentials, type SpaceResource } from './resources';
 import { listLiveServerInstances } from '../../instanceRegistry';
 
@@ -108,27 +109,6 @@ async function removeDurable(path: string): Promise<void> {
 function stagedPath(path: string, id: string): string { return `${path}.space-${id}`; }
 function parseJournal(contents: string): z.infer<typeof journalSchema> | undefined {
   try { return journalSchema.parse(JSON.parse(contents)); } catch { return undefined; }
-}
-async function deadLockToken(lock: string): Promise<string | undefined> {
-  const [pid = '', token = pid] = (await text(join(lock, 'owner')).catch(() => undefined) ?? '').trim().split(/\s+/);
-  const owner = Number(pid);
-  if (!Number.isSafeInteger(owner) || owner <= 0 || owner === process.pid || !/^[\w-]+$/.test(token)) return undefined;
-  try { process.kill(owner, 0); return undefined; } catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH' ? token : undefined; }
-}
-async function reclaimStaleLock(lock: string): Promise<boolean> {
-  const token = await deadLockToken(lock);
-  if (token === undefined) return false;
-  const stalePath = `${lock}.stale-${token}`;
-  try {
-    await renameWithRetry(lock, stalePath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return true;
-    if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM') return false;
-    throw error;
-  }
-  await rm(stalePath, { recursive: true, force: true }).catch(() => undefined);
-  return true;
 }
 async function fileHash(path: string): Promise<string> { return hash(await readFile(path).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; })); }
 
@@ -632,19 +612,11 @@ export class SpacePreferencesStore {
     }
   }
 
-  private async locked<T>(home: string, main: string, work: () => Promise<T>): Promise<T> {
-    const lock = join(main, '.space-preferences-lock');
-    for (let attempt = 0; ; attempt += 1) {
-      try { await mkdir(lock); break; } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (attempt > 0 || !await reclaimStaleLock(lock)) throw new Error('Another space update is in progress; retry after it finishes', { cause: error });
-      }
-    }
-    try {
-      await writeDurable(join(lock, 'owner'), `${process.pid} ${randomUUID()}`);
+  private locked<T>(home: string, main: string, work: () => Promise<T>): Promise<T> {
+    return withSpacePreferencesLock(main, async () => {
       await this.recover(home, main);
-      return await work();
-    } finally { await rm(lock, { recursive: true, force: true }); }
+      return work();
+    });
   }
 
   private async recover(home: string, main: string): Promise<void> {

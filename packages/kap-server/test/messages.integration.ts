@@ -1559,8 +1559,10 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
   });
 
   it('edits and reruns a slash-origin prompt after compaction, preserving its voice part on rerun', async () => {
-    const { id, main } = await createTerminalPrompt('compact this prefix');
+    const originalText = '\n    /plan\n\nCompact this prefix.  \n\n';
+    const { id, main, submitted } = await createTerminalPrompt(originalText);
     const context = main.accessor.get(IAgentContextMemoryService);
+    expect(context.get().find(message => message.id === submitted.data.user_message_id)?.content).toEqual([{ type: 'text', text: originalText }]);
     const compactedCount = context.get().length;
     context.applyCompaction({ summary: 'Compacted prefix', compactedCount, tokensBefore: 20, tokensAfter: 5, keptUserMessageCount: 0, droppedCount: compactedCount });
     await main.accessor.get(IWireService).flush();
@@ -1580,12 +1582,13 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
     expect(regenerated.code, JSON.stringify(regenerated)).toBe(0);
     await waitForTerminal(main);
     expect(context.get().find(message => message.id === 'slash-input')?.content).toEqual([{ type: 'text', text: 'Slash input' }, voice]);
+    const replacement = '\n    /plan\n\n` /say ` is literal.  \n\n';
     const edited = await postJson<PromptWire>(`/api/sessions/${id}/messages/slash-input:edit`, {
-      content: [{ type: 'text', text: 'Plain replacement' }], expected_cursor: await stableCursor(id),
+      content: [{ type: 'text', text: replacement }], expected_cursor: await stableCursor(id),
     });
     expect(edited.code, JSON.stringify(edited)).toBe(0);
     await waitForTerminal(main);
-    expect(context.get().find(message => message.id === 'slash-input')).toMatchObject({ origin: { kind: 'user' }, content: [{ type: 'text', text: 'Plain replacement' }] });
+    expect(context.get().find(message => message.id === 'slash-input')).toMatchObject({ origin: { kind: 'user' }, content: [{ type: 'text', text: replacement }] });
     expect(context.get().some(message => message.origin?.kind === 'compaction_summary')).toBe(true);
   });
 

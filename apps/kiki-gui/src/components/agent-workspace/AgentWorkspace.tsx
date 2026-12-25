@@ -1957,11 +1957,11 @@ function ChildAgentWorkspace({
       return;
     }
     if (!canFaithfullyRetryUserBlock(failedUserBlock, false)) {
-      const text = failedUserBlock.text.trim();
-      if (text !== '') setDraft(text);
+      const text = failedUserBlock.text;
+      if (text.trim() !== '') setDraft(text);
       return;
     }
-    void handleComposerSendRef.current(failedUserBlock.text.trim(), []);
+    void handleComposerSendRef.current(failedUserBlock.text, []);
   }, [agentId, canRewrite, nativeBranch, controller, setDraft, t]);
   const dockScopeRef = useRef<HTMLDivElement>(null);
   const { handleQueueEditCancel } = queue;

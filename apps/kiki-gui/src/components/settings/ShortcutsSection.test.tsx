@@ -110,7 +110,7 @@ describe('ShortcutsSection', () => {
   it('lists every remappable action for the client platform', async () => {
     const container = await render();
     expect(client.readShortcuts).toHaveBeenCalledWith('windows');
-    expect(container.querySelectorAll('[data-shortcut-row]')).toHaveLength(18);
+    expect(container.querySelectorAll('[data-shortcut-row]')).toHaveLength(19);
     expect(container.querySelector('[data-shortcut-row="previous-session"]')?.textContent).toContain('Previous running thread');
     expect(container.querySelector('[data-shortcut-row="next-session"]')?.textContent).toContain('Next running thread');
     expect(container.querySelector('[data-shortcut-row="switcher"]')?.textContent).toContain('Ctrl');
@@ -201,7 +201,7 @@ describe('ShortcutsSection', () => {
     connectionState.connectionSource = 'app-shell';
     const container = await render();
     expect(client.readShortcuts).toHaveBeenCalledWith('windows');
-    expect(container.querySelectorAll('[data-shortcut-row]')).toHaveLength(18);
+    expect(container.querySelectorAll('[data-shortcut-row]')).toHaveLength(19);
     const chord = container.querySelector<HTMLButtonElement>('[data-shortcut-row="switcher"] [data-shortcut-chord="0"]')!;
     expect(chord.disabled).toBe(true);
     expect(container.querySelector('[data-shortcut-add]')).toBeNull();

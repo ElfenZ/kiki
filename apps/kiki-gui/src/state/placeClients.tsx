@@ -34,6 +34,7 @@ import { Icon, Spinner } from '../components/icons';
 import { SpaceStamp } from '../components/SpaceStamp';
 import { useHost } from '../host';
 import { useI18n } from '../i18n';
+import { subscribePluginFreshness } from '../lib/pluginFreshness';
 import { ApiError, KikiClient, createLocalHomeSpaceClient, createRemoteSpaceClient } from '../lib/client';
 import { stripPlacePrefix } from '../lib/placeRoutes';
 import { MAIN_SPACE_ID, currentSpaceId, type SpaceListItem } from '../lib/spaces';
@@ -578,8 +579,17 @@ export function PlaceClientProvider({
     return () => { cancelled = true; };
   }, [entry, targetPoolKey, isLocalHomeMode, homeId, spaceRecord?.name, expectedHomeId, localServerHomeId, host, attempt, t]);
 
-  // Bind live WS status for the open place conversation only while mounted.
   const isWaking = metaState.targetKey === targetPoolKey && metaState.waking;
+  // A plugin turned off in the open space must drop what its queries still hold,
+  // quota accounts included. Conversation switches keep this subscription.
+  useEffect(() => {
+    if (entry === null || isWaking) return;
+    const klient = entry.client.klient;
+    if (typeof klient.events?.on !== 'function') return;
+    return subscribePluginFreshness(klient, entry.queryClient);
+  }, [entry, isWaking]);
+
+  // Bind live WS status for the open place conversation only while mounted.
   useEffect(() => {
     if (entry === null || isWaking) return;
     setWsStatus('connecting');

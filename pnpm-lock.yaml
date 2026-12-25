@@ -182,6 +182,9 @@ importers:
       '@codemirror/commands':
         specifier: ^6.11.0
         version: 6.11.0
+      '@codemirror/lang-markdown':
+        specifier: ^6.5.2
+        version: 6.5.2
       '@codemirror/language':
         specifier: ^6.12.4
         version: 6.12.4
@@ -230,6 +233,9 @@ importers:
       '@kiki/transcript':
         specifier: workspace:^
         version: link:../../packages/transcript
+      '@lezer/markdown':
+        specifier: ^1.7.2
+        version: 1.7.2
       '@streamdown/cjk':
         specifier: ^1.0.3
         version: 1.0.3(@types/mdast@4.0.4)(micromark-util-types@2.0.2)(micromark@4.0.2)(react@19.2.5)(unified@11.0.5)
@@ -1048,6 +1054,9 @@ importers:
       '@kiki/transcript':
         specifier: workspace:^
         version: link:../transcript
+      '@lezer/markdown':
+        specifier: ^1.7.2
+        version: 1.7.2
       croner:
         specifier: ^11.0.1
         version: 11.0.1

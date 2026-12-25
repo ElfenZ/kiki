@@ -1750,6 +1750,12 @@ describe('live composer mode controls', () => {
     await act(async () => button!.click());
   }
 
+  // A hand pick of Plan closes the panel; the chip and ＋ reopen it.
+  async function openModes() {
+    await click('[data-add-menu-trigger]');
+    await click('[data-add-menu-mode]');
+  }
+
   it('writes a permission pick immediately while the current turn is busy', async () => {
     await mountLiveComposer();
     await click('[data-mode-select] button[aria-label^="Approvals:"]');
@@ -1761,10 +1767,10 @@ describe('live composer mode controls', () => {
 
   it('writes plan entry and exit without sending a prompt', async () => {
     await mountLiveComposer();
-    await click('[data-add-menu-trigger]');
-    await click('[data-add-menu-mode]');
+    await openModes();
     await click('[data-mode-switch="plan"]');
     expect(fixture.updateSessionProfile).toHaveBeenNthCalledWith(1, 'session-example', { agent_config: { plan_mode: true } });
+    await openModes();
     expect(document.querySelector('[data-mode-switch="plan"]')?.getAttribute('aria-checked')).toBe('true');
     await click('[data-mode-switch="normal"]');
     expect(fixture.updateSessionProfile).toHaveBeenNthCalledWith(2, 'session-example', { agent_config: { plan_mode: false } });
@@ -1797,9 +1803,9 @@ describe('live composer mode controls', () => {
 
   it('saves the plan gate immediately and rolls a failed change back', async () => {
     await mountLiveComposer();
-    await click('[data-add-menu-trigger]');
-    await click('[data-add-menu-mode]');
+    await openModes();
     await click('[data-mode-switch="plan"]');
+    await openModes();
     await click('[data-mode-switch="planGate"]');
     expect(fixture.updateSessionProfile).toHaveBeenLastCalledWith('session-example', { agent_config: { plan_gate: 'gated' } });
     expect(document.querySelector('[data-mode-switch="planGate"]')?.getAttribute('aria-checked')).toBe('false');
@@ -1812,9 +1818,9 @@ describe('live composer mode controls', () => {
   it('rolls back a failed plan entry', async () => {
     fixture.updateSessionProfile.mockRejectedValue(new Error('plan write failed'));
     await mountLiveComposer();
-    await click('[data-add-menu-trigger]');
-    await click('[data-add-menu-mode]');
+    await openModes();
     await click('[data-mode-switch="plan"]');
+    await openModes();
     expect(document.querySelector('[data-mode-switch="normal"]')?.getAttribute('aria-checked')).toBe('true');
     expect(fixture.pushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: 'error', text: expect.stringContaining('plan write failed') }));
   });

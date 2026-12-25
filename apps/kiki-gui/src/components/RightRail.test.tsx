@@ -17,6 +17,7 @@ import { AgentBreadcrumb, AgentRelations } from './AgentBreadcrumb';
 import { PreviewFocusBridge } from './SessionView';
 import { useInspectorFocusTracking } from './inspectorFocus';
 import { LiveControllerRegistry } from '../state/connection';
+import { resetWindowViewMemory } from '../lib/windowViewMemory';
 
 // The profile head and capability block read the agent panel over the
 // connection; these fixtures have none, so they render as plain stand-ins.
@@ -122,6 +123,7 @@ afterEach(async () => {
   connectionHolder.current = null;
   pluginSlotsHolder.current = [];
   localStorage.removeItem('kiki.railMode');
+  resetWindowViewMemory();
 });
 afterAll(() => {
   actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
@@ -292,6 +294,36 @@ describe('RightRail Run | Config tabs and decluttered layout', () => {
       rail.querySelector<HTMLButtonElement>(`[data-rail-tab="${tab}"]`)!.click();
     });
   }
+
+  it('remembers the chosen tab per conversation outside the rail and survives late plugin registration', async () => {
+    const slot = {
+      slot: 'inspector-tab', pluginId: 'kiki-filetree', id: 'filetree-inspector',
+      title: { default: 'File Tree', zh: '目录树' }, panelId: 'filetree', bridge: 'kiki.panel.v1', order: 10,
+    };
+    const tabKey = 'plugin:kiki-filetree:filetree-inspector';
+    const selected = (rail: Element) => rail.querySelector<HTMLElement>('[data-session-rail]')!.dataset['railActiveTab'];
+
+    pluginSlotsHolder.current = [slot];
+    const first = await renderRail();
+    expect(selected(first)).toBe('run');
+    await selectTab(first, tabKey);
+
+    const other = await renderRail({ stateOverrides: { sessionId: 'sess-2' } });
+    expect(selected(other)).toBe('run');
+    await selectTab(other, 'config');
+    expect(selected(await renderRail())).toBe(tabKey);
+    expect(selected(await renderRail({ stateOverrides: { sessionId: 'sess-2' } }))).toBe('config');
+
+    // Not registered yet (or gone): Run shows, the choice stays for when it returns.
+    pluginSlotsHolder.current = [];
+    expect(selected(await renderRail())).toBe('run');
+    pluginSlotsHolder.current = [slot];
+    expect(selected(await renderRail())).toBe(tabKey);
+
+    // A subagent jump shows Run without replacing the remembered tab.
+    expect(selected(await renderRail({ subagent: context }))).toBe('run');
+    expect(selected(await renderRail())).toBe(tabKey);
+  });
 
   it('adds a plugin-declared inspector tab after Config, and keeps it mounted once opened', async () => {
     pluginSlotsHolder.current = [{

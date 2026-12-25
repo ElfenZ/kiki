@@ -41,6 +41,14 @@ describe('parseSlashDraft', () => {
     expect(parseSlashDraft('/review --fix')).toEqual({ query: 'review', args: '--fix' });
     expect(parseSlashDraft('/review   --fix  now ')).toEqual({ query: 'review', args: '--fix  now' });
   });
+
+  it('scans a long CRLF prefix and only treats Markdown paragraph indentation as a leading command', () => {
+    const blankLines = '\r\n'.repeat(16_384) + ' \t\r\n';
+    expect(parseSlashDraft(`${blankLines}ordinary text`)).toBeNull();
+    expect(parseSlashDraft(`${blankLines}   /plan`)).toEqual({ query: 'plan', args: '' });
+    expect(parseSlashDraft(`${blankLines}    /plan`)).toBeNull();
+    expect(parseSlashDraft(`${blankLines}\t/plan`)).toBeNull();
+  });
 });
 
 describe('parseSlashTrigger / completeSlashTrigger', () => {
@@ -201,10 +209,10 @@ describe('classifySlashSubmission', () => {
     });
   });
 
-  it('classifies a runnable client shortcut', () => {
-    const classified = classifySlashSubmission(items, '/PLAN');
-    expect(classified?.kind).toBe('resolved');
-    if (classified?.kind === 'resolved') expect(classified.item.action).toBe('plan');
+  it('classifies a runnable client shortcut on the first nonblank line', () => {
+    const text = '\n  /PLAN  ';
+    expect(classifySlashSubmission(items, text)).toMatchObject({ kind: 'resolved', item: { action: 'plan' } });
+    expect(parseSlashTrigger(text, 8)).toEqual({ start: 3, end: 8, query: 'PLAN', inline: false });
   });
 
   it('treats leading file paths and GUI route links as plain text, not an unknown command', () => {
@@ -265,6 +273,19 @@ describe('findInlineSkillTokens / extractSlashSkillTokens / removeSkillToken', (
     ]);
   });
 
+  it('keeps an indented first-line token inline for TUI completion but leading for GUI submission', () => {
+    const text = '  /nb-writing';
+    expect(findInlineSkillTokens(text, { isKnownSkill: () => true })).toEqual([
+      { commandName: 'nb-writing', start: 2, end: text.length },
+    ]);
+    expect(hasInlineSlashCandidate(text)).toBe(false);
+    expect(extractSlashSkillTokens(items, text).activations).toEqual([]);
+    expect(extractSlashSkillTokens(items, `${text} and /reader-first-writing`).activations.map(({ skillName }) => skillName))
+      .toEqual(['reader-first-writing']);
+    expect(extractSlashSkillTokens(items, text, { includeLeading: true }).activations.map(({ skillName }) => skillName))
+      .toEqual(['nb-writing']);
+  });
+
   it('supports skill: fallback for inline reserved names while keeping leading shortcuts intact', () => {
     const leadingShortcut = extractSlashSkillTokens(items, '/plan inspect this', { includeLeading: true });
     expect(leadingShortcut.activations).toEqual([]);
@@ -272,6 +293,32 @@ describe('findInlineSkillTokens / extractSlashSkillTokens / removeSkillToken', (
     const inlineFallback = extractSlashSkillTokens(items, 'please /plan and /skill:plan this', { includeLeading: true });
     expect(inlineFallback.activations.map((entry) => entry.skillName)).toEqual(['plan']);
     expect(inlineFallback.occurrences).toHaveLength(2);
+  });
+
+  it.each([
+    '    /plan /nb-writing  ',
+    '\t/plan /nb-writing\t',
+    '```sh\n/plan /nb-writing\n```',
+    '```\n/plan /nb-writing',
+    '> ~~~sh\n> /plan /nb-writing\n> ~~~',
+    '- shell example\n\n      /plan /nb-writing',
+    'Use `` /plan /nb-writing ` literally `` here.',
+    '| Example |\n| --- |\n| ` /plan /nb-writing ` |',
+  ])('treats command-shaped source literally in Markdown code: %j', (text) => {
+    expect(classifySlashSubmission(items, text)).toBeNull();
+    expect(parseSlashTrigger(text, text.indexOf('/plan') + '/plan'.length)).toBeNull();
+    expect(parseSlashTrigger(text, text.indexOf('/nb-writing') + '/nb-writing'.length)).toBeNull();
+    expect(hasInlineSlashCandidate(text)).toBe(false);
+    expect(extractSlashSkillTokens(items, text, { includeLeading: true }).occurrences).toEqual([]);
+  });
+
+  it('retains prose skills after code and in ordinary indented paragraph continuations', () => {
+    const text = '```\n/plan /nb-writing\n```\n\nContinue with\n    /nb-writing and /plan next';
+    const matches = extractSlashSkillTokens(items, text, { includeLeading: true }).occurrences;
+    expect(matches.map(({ start, skillName }) => ({ start, skillName }))).toEqual([
+      { start: text.lastIndexOf('/nb-writing'), skillName: 'nb-writing' },
+      { start: text.lastIndexOf('/plan'), skillName: 'plan' },
+    ]);
   });
 
   it('excludes reference skills, GUI route links, paths, URLs, and fractions', () => {

@@ -12,6 +12,10 @@ A running session has an active main or subagent turn, or background work. A pen
 
 Switching conversations through these shortcuts, the sidebar, or the quick switcher focuses the current editable composer once it is ready. Drafts and unchanged draft selections are retained without scrolling the transcript to the composer. Open dialogs and terminal input keep their focus; ordinary Tab, Shift-Tab and IME text input keep their usual behavior.
 
+## Desktop and web model picker
+
+In the GUI, `Ctrl-J` (**Open the model picker**) opens the model picker of the current input box. It works from the input and the conversation body; other text fields, the terminal, open dialogs and IME composition keep the key. `Esc` closes the picker and puts focus back. The GUI inserts a newline with `Shift-Enter` (and with `Enter` when sending is set to `Ctrl-Enter`). Rebind it in Settings → Shortcuts; if you already gave `Ctrl-J` to another action, this one stays unbound. VS Code itself uses `Ctrl-J` to toggle its bottom panel, so rebind it there if they collide. The TUI keys below are unaffected.
+
 ## General Shortcuts
 
 The following keys are always available in the input box:

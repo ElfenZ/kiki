@@ -28,7 +28,11 @@ import {
   PANEL_CHANNEL as CHANNEL,
   PluginPanelStreamBridge,
   isPluginPanelStreamName,
+  admitPanelRequest,
+  rebindPanel,
+  type PanelBinding,
 } from './pluginPanelBridge';
+import { parsePanelViewState, readPanelViewState, writePanelViewState } from '../../lib/windowViewMemory';
 import { scopeKey } from './pluginUsage';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { pluginPrerequisites, type PluginPrerequisiteView } from '../../lib/pluginCatalog';
@@ -164,6 +168,22 @@ export function PluginPanelHost({
   const lastVisibilityRef = useRef<{ readonly loadSeq: number; readonly visible: boolean } | null>(null);
   const previewSessionId = effectiveTarget !== undefined && 'session_id' in effectiveTarget ? effectiveTarget.session_id : undefined;
   const supportsFilePreview = openFile !== undefined && (previewSessionId !== undefined || streamWorkspaceId !== undefined);
+  // The conversation and workspace this panel serves. Each change gets a new
+  // scope token: requests written for the previous one are not executed, and
+  // view state (folders, selection, scroll) is remembered per binding.
+  const boundSessionId = sessionId !== undefined && sessionId !== '' ? sessionId : previewSessionId;
+  const boundWorkspaceId = streamWorkspaceId !== undefined && streamWorkspaceId !== '' ? streamWorkspaceId : undefined;
+  const viewIdentity = boundSessionId === undefined && boundWorkspaceId === undefined
+    ? undefined
+    : `${documentIdentity}\0${boundSessionId ?? ''}\0${boundWorkspaceId ?? ''}`;
+  const bindingRef = useRef<{ identity: string | undefined; binding: PanelBinding }>({
+    identity: viewIdentity,
+    binding: { version: 1, sessionId: boundSessionId, workspaceId: boundWorkspaceId, former: new Set(), acked: true, aware: false },
+  });
+  if (bindingRef.current.identity !== viewIdentity) {
+    bindingRef.current = { identity: viewIdentity, binding: rebindPanel(bindingRef.current.binding, boundSessionId, boundWorkspaceId) };
+  }
+  const viewScopeToken = viewIdentity === undefined ? undefined : String(bindingRef.current.binding.version);
   const fileScope = useRef({ client, documentIdentity, previewSessionId });
   if (fileScope.current.client !== client || fileScope.current.documentIdentity !== documentIdentity
     || fileScope.current.previewSessionId !== previewSessionId) {
@@ -175,12 +195,17 @@ export function PluginPanelHost({
   useEffect(() => {
     if (loadSeq === 0) return;
     const init = { channel: CHANNEL, kind: 'init', sessionId: sessionId ?? null, visible: visibleRef.current };
+    const capabilities = [
+      ...(supportsFilePreview ? ['plugin.openFile'] : []),
+      ...(viewScopeToken !== undefined ? ['plugin.viewState'] : []),
+    ];
     post({
       ...init,
       ...(supportsFilePreview || streamWorkspaceId !== undefined ? { workspaceId: streamWorkspaceId ?? null } : {}),
-      ...(supportsFilePreview ? { capabilities: ['plugin.openFile'] } : {}),
+      ...(capabilities.length > 0 ? { capabilities } : {}),
+      ...(viewScopeToken !== undefined ? { viewStateScope: viewScopeToken } : {}),
     });
-  }, [loadSeq, sessionId, streamWorkspaceId, previewSessionId, post, supportsFilePreview]);
+  }, [loadSeq, sessionId, streamWorkspaceId, previewSessionId, post, supportsFilePreview, viewScopeToken]);
 
   // Notify an already-loaded panel whenever host tab/workspace visibility changes.
   useEffect(() => {
@@ -208,6 +233,37 @@ export function PluginPanelHost({
         if (!isCurrent()) return;
         post({ channel: CHANNEL, kind: 'response', id: request.id, ok, ...payload });
       };
+      const { identity: viewKey, binding } = bindingRef.current;
+      if (!admitPanelRequest(binding, request)) {
+        respond(false, { error: 'stale view' });
+        return;
+      }
+      // Answered from this window's memory: never reaches the server and does
+      // not spend the bridge request budget a restore needs for its listings.
+      if (request.method === 'plugin.viewState.get' || request.method === 'plugin.viewState.set') {
+        const root = request.root;
+        if (viewKey === undefined || request.scope !== String(binding.version)) {
+          respond(false, { error: 'stale view' });
+          return;
+        }
+        if (typeof root !== 'string' || root.length === 0 || root.length > 4096) {
+          respond(false, { error: 'invalid root' });
+          return;
+        }
+        const key = `${viewKey}\0${root}`;
+        if (request.method === 'plugin.viewState.get') {
+          respond(true, { result: { state: readPanelViewState(key) ?? null } });
+          return;
+        }
+        const next = parsePanelViewState(request.state);
+        if (next === undefined) {
+          respond(false, { error: 'invalid view state' });
+          return;
+        }
+        writePanelViewState(key, next);
+        respond(true, { result: { saved: true } });
+        return;
+      }
       const now = Date.now();
       recent.current = recent.current.filter((stamp) => now - stamp < RATE_WINDOW_MS);
       if (recent.current.length >= MAX_REQUESTS_PER_WINDOW) {

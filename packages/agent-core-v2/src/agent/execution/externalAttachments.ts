@@ -166,28 +166,24 @@ export async function resolveAcpAttachmentsDetailed(
   return { blocks, promotedParts };
 }
 
-/** Removes only promoted synthetic attachment-notice substrings from the assembled prompt while preserving host prefixes and user prose. */
+/** Drops promoted attachment-only text parts, keeping the host prefix and all remaining text intact. */
 export function promptTextWithoutPromotedAttachments(
   content: readonly ContentPart[] | undefined,
   promotedParts: ReadonlySet<ContentPart>,
   fallbackPrompt: string,
 ): string {
   if (content === undefined || promotedParts.size === 0) return fallbackPrompt;
-  let stripped = fallbackPrompt;
-  for (const part of content) {
-    if (part.type !== 'text' || !promotedParts.has(part) || part.text.length === 0) continue;
-    const index = stripped.indexOf(part.text);
-    if (index < 0) continue;
-    const end = index + part.text.length;
-    if (stripped[end] === '\n' && (index === 0 || stripped[index - 1] === '\n')) {
-      stripped = `${stripped.slice(0, index)}${stripped.slice(end + 1)}`;
-    } else if (end === stripped.length && index > 0 && stripped[index - 1] === '\n') {
-      stripped = stripped.slice(0, index - 1);
-    } else {
-      stripped = `${stripped.slice(0, index)}${stripped.slice(end)}`;
-    }
-  }
-  return stripped.replaceAll(/\n{3,}/g, '\n\n').trim();
+  const textParts = content.filter((part) => part.type === 'text');
+  const texts = textParts.map((part) => part.text);
+  const concatenated = texts.join('');
+  const lineSeparated = texts.join('\n');
+  const separator = fallbackPrompt === lineSeparated || !fallbackPrompt.endsWith(concatenated) ? '\n' : '';
+  const originalBody = separator === '' ? concatenated : lineSeparated;
+  if (originalBody === '' || !fallbackPrompt.endsWith(originalBody)) return fallbackPrompt;
+
+  const prefix = fallbackPrompt.slice(0, fallbackPrompt.length - originalBody.length);
+  const remainingBody = textParts.filter((part) => !promotedParts.has(part)).map((part) => part.text).join(separator);
+  return remainingBody === '' && prefix.endsWith('\n\n') ? prefix.slice(0, -2) : prefix + remainingBody;
 }
 
 export function codexAttachments(parts: readonly ContentPart[]): readonly Record<string, unknown>[] {

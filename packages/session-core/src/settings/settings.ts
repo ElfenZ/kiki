@@ -193,6 +193,8 @@ export interface DesktopSettings {
   defaultPlanMode: boolean;
   sendShortcut: SendShortcut;
   draftPersistence: boolean;
+  /** Format Markdown in place inside the composer; off keeps the draft as plain text. */
+  composerMarkdown: boolean;
   defaultModel: string | undefined;
   defaultEffort: string | undefined;
   closeToTray: boolean;
@@ -550,6 +552,7 @@ const DEFAULTS: DesktopSettings = {
   defaultPlanMode: false,
   sendShortcut: 'enter',
   draftPersistence: true,
+  composerMarkdown: true,
   defaultModel: undefined,
   defaultEffort: undefined,
   closeToTray: true,
@@ -648,6 +651,8 @@ function normalizeSettings(stored: Partial<DesktopSettings>): DesktopSettings {
       typeof stored.draftPersistence === 'boolean'
         ? stored.draftPersistence
         : DEFAULTS.draftPersistence,
+    composerMarkdown:
+      typeof stored.composerMarkdown === 'boolean' ? stored.composerMarkdown : DEFAULTS.composerMarkdown,
     defaultModel: typeof stored.defaultModel === 'string' && stored.defaultModel !== ''
       ? stored.defaultModel
       : undefined,
@@ -2835,7 +2840,7 @@ export const SETTINGS_SEARCH_SPEC: readonly SettingsSearchSpecEntry[] = [
   { section: 'permissions', cardId: 'st-card-reviewer', titleKey: 'st.reviewer.title', keywordKeys: ['st.reviewer.model', 'st.reviewer.categories'], synonyms: ['approve for me', '替我审批', 'TypeSafe', 'Jev'] },
   { section: 'sessions', cardId: 'st-card-archived', titleKey: 'st.sessions.card.archive', keywordKeys: ['st.sessions.archivedHint', 'st.sessions.archivedOpen', 'st.sessions.archive.view'], synonyms: ['archive', 'archived', 'archived conversation', 'delete archived', '归档', '归档对话', '删除归档'] },
   { section: 'sessions', cardId: 'st-card-questions', titleKey: 'st.sessions.questionsTitle', keywordKeys: ['st.sessions.ask.label', 'st.composer.questions', 'st.composer.questionsBlock'], synonyms: ['ask user question', 'AskUserQuestion', '提问', '问题'] },
-  { section: 'general', cardId: 'st-card-composer', titleKey: 'st.composer.title', keywordKeys: ['st.composer.sendShortcut', 'st.composer.persistDrafts', 'st.communication.appendTimingTitle'], synonyms: ['send shortcut', '发送快捷键', 'draft', '草稿', 'queue', '排队消息'] },
+  { section: 'general', cardId: 'st-card-composer', titleKey: 'st.composer.title', keywordKeys: ['st.composer.sendShortcut', 'st.composer.markdown', 'st.composer.markdownHint', 'st.composer.persistDrafts', 'st.communication.appendTimingTitle'], synonyms: ['send shortcut', '发送快捷键', 'markdown', 'live preview', '实时排版', '所见即所得', 'draft', '草稿', 'queue', '排队消息'] },
   { section: 'general', cardId: 'st-card-timeline', titleKey: 'st.timeline.title', keywordKeys: ['st.timeline.crossThread', 'st.timeline.roomMessage', 'st.timeline.midTurnProse', 'st.timeline.settledErrors', 'st.timeline.expandActiveSteps', 'st.transcript.foldSteps'], synonyms: ['timeline', '时间线', 'transcript', '会话记录', 'fold', 'fold steps', 'fold reads', '折叠', '工具步骤', '连续读取', 'expand active steps', 'keep active steps expanded', '展开进行中步骤', '展开步骤', 'cross-thread', 'cross thread', '跨线程', 'room', 'group chat', '群聊', '房间', 'mid-turn prose', '过渡话术', '轮中话术', 'errors', 'settled errors', '失败', '报错', '已处理'] },
   { section: 'general', cardId: 'st-card-ui-behavior', titleKey: 'st.uiBehavior.title', keywordKeys: ['st.layout.railOpenByDefault', 'st.composer.worktreeConfirm'], synonyms: ['right panel', 'inspector', '右侧栏', '侧栏', 'worktree'] },
   { section: 'shortcuts', cardId: 'st-card-shortcuts', titleKey: 'st.shortcuts.title', keywordKeys: ['st.shortcuts.intro', 'st.shortcuts.platform', 'st.shortcuts.reset'], synonyms: ['shortcut', 'shortcuts', 'keybinding', 'keyboard', 'hotkey', '快捷键', '键位', '按键', '热键'] },

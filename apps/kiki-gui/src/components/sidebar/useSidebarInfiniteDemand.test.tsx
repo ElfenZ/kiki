@@ -15,7 +15,7 @@ let root: Root;
 
 beforeEach(() => {
   container = document.createElement('div');
-  document.body.appendChild(container);
+  document.body.append(container);
   root = createRoot(container);
 });
 
@@ -132,6 +132,51 @@ describe('useSidebarInfiniteDemand', () => {
       await Promise.resolve();
     });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read the list keeping its rows still as the reader scrolling on', async () => {
+    const fetchFn = vi.fn().mockResolvedValue(undefined);
+    const base: UseSidebarInfiniteDemandOptions = {
+      active: true,
+      queryGeneration: 'gen-rebase',
+      measuredViewportHeight: 600,
+      visibleContentHeight: 2000,
+      overscanPx: 368,
+      scrollTop: 0,
+      lastVirtualIndex: 20,
+      contentRowCount: 50,
+      target: { sourceKey: 'main', cursor: 'c1', fetch: fetchFn },
+      isFetchingNext: false,
+    };
+    const harness = renderDemand(base);
+    // One render per step: leaving and re-entering the end zone must both commit.
+    const step = async (props: UseSidebarInfiniteDemandOptions, scroll?: () => void) => {
+      await act(async () => {
+        scroll?.();
+        harness.update(props);
+        await Promise.resolve();
+      });
+    };
+    await step({ ...base, lastVirtualIndex: 49 }, () => {
+      harness.state.notifyScroll(1400);
+      harness.state.notifyScroll(1500);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // The page lands above the reader; the list moves itself down by the same
+    // amount, which takes the range out of the end zone and back into it.
+    const landed = { ...base, contentRowCount: 80, target: { sourceKey: 'main', cursor: 'c2', fetch: fetchFn } };
+    await step({ ...landed, lastVirtualIndex: 49 });
+    await step({ ...landed, lastVirtualIndex: 79 }, () => {
+      harness.state.rebaseScroll(2460);
+      harness.state.notifyScroll(2460);
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // The reader leaving and coming back down still asks for the next page.
+    await step({ ...landed, lastVirtualIndex: 49 }, () => { harness.state.notifyScroll(1500); });
+    await step({ ...landed, lastVirtualIndex: 79 }, () => { harness.state.notifyScroll(2460); });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('stops underfill probes after one zero-growth page (coldFold) and surfaces retry on error', async () => {
