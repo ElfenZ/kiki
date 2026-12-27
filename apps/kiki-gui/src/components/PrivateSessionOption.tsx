@@ -11,15 +11,16 @@ import type { NewSessionDraftState } from './NewSessionDraft';
 export function PrivateSessionOption({ state }: { readonly state: NewSessionDraftState }) {
   const { t } = useI18n();
   const checked = state.privateSession;
+  const locked = state.busy || state.hasCreationIntent;
   return (
     <div data-new-private={checked || undefined} className="mt-2 flex min-w-0 flex-col items-start">
-      <label className={`inline-flex min-h-7 items-center gap-2 pointer-coarse:min-h-11 ${state.busy ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+      <label className={`inline-flex min-h-7 items-center gap-2 pointer-coarse:min-h-11 ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
         <input
           type="checkbox"
           data-new-private-toggle
           className="peer sr-only"
           checked={checked}
-          disabled={state.busy}
+          disabled={locked}
           aria-describedby={checked ? 'new-private-hint' : undefined}
           onChange={(event) => { state.setPrivateSession(event.target.checked); }}
         />
@@ -35,7 +36,7 @@ export function PrivateSessionOption({ state }: { readonly state: NewSessionDraf
             }`}
           />
         </span>
-        <span className={`text-[12px] leading-4 ${state.busy ? 'text-ink-faint' : checked ? 'text-ink' : 'text-ink-soft'}`}>
+        <span className={`text-[12px] leading-4 ${locked ? 'text-ink-faint' : checked ? 'text-ink' : 'text-ink-soft'}`}>
           {t('private.newToggle')}
         </span>
       </label>

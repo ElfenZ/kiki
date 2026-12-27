@@ -17,8 +17,8 @@ import {
   collectDraftAnnotationTargets,
   collectTimelineAnnotations,
   getAnnotationOverride,
-  getAnnotationOverridesSnapshot,
   subscribeAnnotationOverrideChanges,
+  writeAnnotationOverride,
   type AnnotationOverride,
   type SelectionSourceAnchor,
   type TimelineAnnotation,
@@ -79,13 +79,13 @@ function sameAnnotation(
 
 function applyOverridesToList(
   list: readonly TimelineAnnotation[],
-  overrides: Readonly<Record<string, AnnotationOverride>>,
+  draftKey: string | undefined,
 ): readonly TimelineAnnotation[] {
   let changed = false;
   const resolved: TimelineAnnotation[] = [];
   for (let index = 0; index < list.length; index += 1) {
     const annotation = list[index]!;
-    const override = overrides[annotation.id];
+    const override = getAnnotationOverride(annotation.id, draftKey);
     if (override?.deleted === true) {
       changed = true;
       continue;
@@ -101,6 +101,7 @@ function applyOverridesToList(
 }
 
 export class TranscriptAnnotationTargetStore {
+  draftKey: string | undefined;
   private blocks: readonly TimelineBlockLike[] | null = null;
   private timelineBlocks: readonly TimelineBlockLike[] | null = null;
   private draftStore: ConversationAnnotationStore | undefined;
@@ -130,8 +131,10 @@ export class TranscriptAnnotationTargetStore {
     timelineBlocks: readonly TimelineBlockLike[],
     draftStore: ConversationAnnotationStore | undefined,
     draftProp: readonly TimelineAnnotation[] | undefined,
+    draftKey?: string,
   ): void {
-    const blocksChanged = this.blocks !== blocks;
+    const blocksChanged = this.blocks !== blocks || this.draftKey !== draftKey;
+    this.draftKey = draftKey;
     const timelineBlocksChanged = this.timelineBlocks !== timelineBlocks;
     const nextDrafts = draftStore !== undefined ? draftStore.getSnapshot() : (draftProp ?? []);
     const draftsChanged = this.currentDrafts !== nextDrafts;
@@ -152,6 +155,10 @@ export class TranscriptAnnotationTargetStore {
     if (blocksChanged || timelineBlocksChanged || draftsChanged) {
       this.reconcileAllBlocks(false);
     }
+  }
+
+  setOverride(id: string, patch: AnnotationOverride): void {
+    writeAnnotationOverride(id, { ...getAnnotationOverride(id, this.draftKey), ...patch }, this.draftKey);
   }
 
   /** Activate external subscriptions for overrides and the draft store. */
@@ -265,19 +272,17 @@ export class TranscriptAnnotationTargetStore {
         this.sentBlockByAnnotationId.set(list[index]!.id, blockId);
       }
     }
-    const overrides = getAnnotationOverridesSnapshot();
     this.effectiveSentByBlock.clear();
     for (const [blockId, list] of this.rawSentByBlock) {
-      const resolved = applyOverridesToList(list, overrides);
+      const resolved = applyOverridesToList(list, this.draftKey);
       if (resolved.length > 0) this.effectiveSentByBlock.set(blockId, resolved);
     }
   }
 
   private rebuildAllEffectiveSent(notify: boolean): void {
-    const overrides = getAnnotationOverridesSnapshot();
     this.effectiveSentByBlock.clear();
     for (const [blockId, list] of this.rawSentByBlock) {
-      const resolved = applyOverridesToList(list, overrides);
+      const resolved = applyOverridesToList(list, this.draftKey);
       if (resolved.length > 0) this.effectiveSentByBlock.set(blockId, resolved);
     }
     this.reconcileAllBlocks(notify);
@@ -293,7 +298,7 @@ export class TranscriptAnnotationTargetStore {
     const nextSent: TimelineAnnotation[] = [];
     for (let index = 0; index < rawList.length; index += 1) {
       const annotation = rawList[index]!;
-      const override = getAnnotationOverride(annotation.id);
+      const override = getAnnotationOverride(annotation.id, this.draftKey);
       if (override?.deleted === true) continue;
       if (override?.comment !== undefined && override.comment !== annotation.comment) {
         nextSent.push({ ...annotation, comment: override.comment });

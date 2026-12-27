@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { issueText } from '../i18n/locale';
 import {
@@ -8,6 +8,8 @@ import {
   fileToImageAttachment,
   formatBytes,
   hasMention,
+  isPendingUploadAttachment,
+  materializeDeferredUploads,
   MAX_FILE_BYTES,
   MAX_IMAGE_BYTES,
   mentionToken,
@@ -281,6 +283,22 @@ describe('reserveUploadFiles', () => {
     expect(issueText('en', problem!)).toContain('big.iso');
     expect(issueText('zh', problem!)).toContain('上限');
   });
+});
+
+it('uploads private source files only on materialization, retries a failure and does not reuse an id in another session', async () => {
+  const file = new File(['PDF'], 'source.pdf', { type: 'application/pdf' });
+  const ready: UploadAttachment = { ...upload(file.name, file.size), localFile: file };
+  const save = vi.fn().mockRejectedValueOnce(new Error('upload failed'))
+    .mockResolvedValueOnce({ id: 'first-file' }).mockResolvedValueOnce({ id: 'second-file' });
+  expect(isPendingUploadAttachment(ready)).toBe(false);
+  expect(buildPromptContent('', [ready])).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+  await expect(materializeDeferredUploads([ready], 'temporary-a', save)).rejects.toThrow('upload failed');
+  const sent = await materializeDeferredUploads([ready], 'temporary-a', save);
+  expect(sent).toEqual([{ ...upload(file.name, file.size), fileId: 'first-file' }]);
+  expect(await materializeDeferredUploads([ready], 'temporary-a', save)).toEqual(sent);
+  expect(await materializeDeferredUploads([ready], 'temporary-b', save)).toEqual([{ ...upload(file.name, file.size), fileId: 'second-file' }]);
+  expect(save).toHaveBeenCalledTimes(3);
 });
 
 describe('buildPromptContent with uploads', () => {

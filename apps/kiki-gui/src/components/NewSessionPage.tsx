@@ -408,6 +408,7 @@ export function NewSessionPage({
   dailyPersonaId?: string;
 }) {
   const location = useLocation();
+  const { scopeId, spaceKey } = useConnection();
   // The local-session detail is URL-addressed (useDetailParam), so the detail
   // param must not re-key the page: remounting would drop the surface that
   // just opened. Every other search change keeps the remount.
@@ -415,7 +416,7 @@ export function NewSessionPage({
   contentSearch.delete('localSession');
   return (
     <NewSessionPageContent
-      key={contentSearch.toString() + ':' + (dailyPersonaId ?? '')}
+      key={JSON.stringify([scopeId, spaceKey, contentSearch.toString(), dailyPersonaId])}
       onToggleSidebar={onToggleSidebar ?? (() => {})}
       prefillNavigationKey={location.key}
       dailyPersonaId={dailyPersonaId}
@@ -570,6 +571,9 @@ function NewSessionPageContent({
           fsSearch={fsSearch}
           attachments={state.attachments}
           onChangeAttachments={state.setAttachments}
+          attachmentScopeKey={state.attachmentScopeKey}
+          draftOwnsAttachmentReads
+          deferAttachmentUploads={state.ephemeral}
           mentionScopeKey={mentionScopeKey}
           onChangeModel={state.setModelOverride}
           onChangePermissionMode={state.setPermissionMode}
@@ -612,6 +616,8 @@ function NewSessionPageContent({
       state.agentProfileCatalogMode,
       fsSearch,
       state.attachments,
+      state.attachmentScopeKey,
+      state.ephemeral,
       state.setAttachments,
       mentionScopeKey,
       state.setModelOverride,

@@ -1,3 +1,6 @@
+import type { ConversationPersistence } from '@kiki/session-core/settings/temporaryInboxState';
+import { inboxRouteSession, isTemporaryInboxRoute } from './temporaryInboxRoute';
+
 export interface NavScopeIdentity {
   readonly homeId: string;
   readonly scopeId: string;
@@ -29,6 +32,7 @@ export interface NavHistoryEntry {
   readonly visitId: string;
   /** Confirmed whole-entity deletion; retain its Router ordinal, not a second stack. */
   readonly missing?: true;
+  readonly sessionPersistence?: ConversationPersistence;
   readonly key?: string;
   readonly pathname: string;
   readonly search: string;
@@ -83,6 +87,8 @@ function isEntry(value: unknown): value is NavHistoryEntry {
     typeof value['hash'] === 'string' && isScope(value['scope']) &&
     (value['key'] === undefined || typeof value['key'] === 'string') &&
     (value['missing'] === undefined || value['missing'] === true) &&
+    (value['sessionPersistence'] === undefined || value['sessionPersistence'] === 'unknown' ||
+      value['sessionPersistence'] === 'temporary' || value['sessionPersistence'] === 'saved') &&
     (value['label'] === undefined || typeof value['label'] === 'string');
 }
 
@@ -199,14 +205,21 @@ function persist(): void {
   try {
     // An unserializable adapter snapshot must not prevent history metadata saving.
     // Reuse per-snapshot validated clones so ordinary navigations avoid O(N) deep cloning.
+    const visitsById = new Map(entries.map((entry) => [entry.visitId, entry]));
     const serializable: NavSnapshot[] = [];
     for (const snapshot of snapshots.values()) {
+      const visit = visitsById.get(snapshot.visitId);
+      const containsSession = visit?.sessionPersistence !== undefined || inboxRouteSession(snapshot.pathname, snapshot.scope.homeId) !== undefined;
+      if (containsSession && visit?.sessionPersistence !== 'saved') continue;
       const copy = cachedSerializableSnapshot(snapshot);
       if (copy !== null) serializable.push(copy);
     }
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
       version: 1,
-      entries,
+      entries: entries.map((entry) => entry.sessionPersistence === undefined || entry.sessionPersistence === 'saved' ? entry : {
+        visitId: entry.visitId, key: entry.key, pathname: '', search: '', hash: '',
+        scope: entry.scope, sessionPersistence: entry.sessionPersistence, missing: true,
+      }),
       currentIndex,
       snapshots: serializable,
     }));
@@ -232,6 +245,7 @@ export function recordNavigation(params: {
   label?: string;
   action?: 'PUSH' | 'POP' | 'REPLACE';
   replace?: boolean;
+  sessionPersistence?: ConversationPersistence;
 }): NavHistoryEntry {
   hydrate();
   const { location, scope } = params;
@@ -272,6 +286,18 @@ export function recordNavigation(params: {
     previous.pathname === location.pathname && previous.search === location.search && previous.hash === location.hash &&
     !isCrossScopeNavigation(previous.scope, scope);
 
+  const session = inboxRouteSession(location.pathname, scope.homeId);
+  const observedPersistence = session === undefined ? undefined : (
+    state?.['ephemeral'] === true || isTemporaryInboxRoute(location.pathname, scope.homeId) ? 'temporary' : params.sessionPersistence
+  );
+  const persistenceFor = (prior?: NavHistoryEntry): ConversationPersistence | undefined => {
+    if (session === undefined) return undefined;
+    if (observedPersistence !== undefined) return observedPersistence;
+    if (prior !== undefined && (prior.pathname === location.pathname || prior.pathname === '') && !isCrossScopeNavigation(prior.scope, scope)) {
+      return prior.sessionPersistence ?? 'unknown';
+    }
+    return 'unknown';
+  };
   let entry: NavHistoryEntry;
   if (action === 'POP' && matchedIndex !== -1) {
     currentIndex = matchedIndex;
@@ -280,18 +306,21 @@ export function recordNavigation(params: {
     const verifiedScope = isCrossScopeNavigation(matched.scope, scope) ? matched.scope :
       { ...matched.scope, serverHomeId: scope.serverHomeId ?? matched.scope.serverHomeId, connectionRef: scope.connectionRef ?? matched.scope.connectionRef };
     entry = { ...matched, scope: verifiedScope, key: location.key ?? matched.key, pathname: location.pathname,
-      search: location.search, hash: location.hash, label: label ?? matched.label };
+      search: location.search, hash: location.hash, label: label ?? matched.label,
+      sessionPersistence: persistenceFor(matched),
+      missing: matched.pathname === '' && matched.sessionPersistence !== undefined ? undefined : matched.missing };
     entries[currentIndex] = entry;
   } else if ((action === 'REPLACE' || sameObservation) && previous !== undefined) {
     const visitId = suppliedId === undefined || suppliedId === previous.visitId ? previous.visitId :
       entries.some((candidate) => candidate.visitId === suppliedId) ? newVisitId() : suppliedId;
     entry = { visitId, key: location.key, pathname: location.pathname, search: location.search,
-      hash: location.hash, scope: cloneNavScope(scope), label: label ?? previous.label };
+      hash: location.hash, scope: cloneNavScope(scope), label: label ?? previous.label,
+      sessionPersistence: persistenceFor(previous) };
     entries[currentIndex] = entry;
   } else {
     const visitId = suppliedId !== undefined && !entries.some((candidate) => candidate.visitId === suppliedId) ? suppliedId : newVisitId();
     entry = { visitId, key: location.key, pathname: location.pathname, search: location.search,
-      hash: location.hash, scope: cloneNavScope(scope), label };
+      hash: location.hash, scope: cloneNavScope(scope), label, sessionPersistence: persistenceFor() };
     if (action === 'POP') {
       // An untracked POP may be outside Kiki or predates observation. Its
       // relative position is unknown, so start a safe segment, never append it.
@@ -312,6 +341,16 @@ export function recordNavigation(params: {
   persist();
   notifyNavigation();
   return entry;
+}
+
+/** Resolve an admitted session visit without ever storing its URL while the type is unknown. */
+export function confirmNavSessionPersistence(key: string, pathname: string, persistence: 'saved' | 'temporary'): void {
+  const index = entries.findIndex((entry) => entry.key === key && entry.pathname === pathname);
+  const entry = entries[index];
+  if (entry === undefined || entry.sessionPersistence === undefined || entry.sessionPersistence === persistence) return;
+  entries[index] = { ...entry, sessionPersistence: persistence };
+  persist();
+  notifyNavigation();
 }
 
 export function canGoBack(): boolean {

@@ -82,6 +82,8 @@ export interface DispatchRunOptions {
   readonly selectorCall?: DispatchSelectorCall;
   readonly sourceRef?: string;
   readonly ownerTurnId?: number;
+  readonly recoverFailedTaskId?: string;
+  readonly recoverModelSwitchId?: string;
   readonly capturedLaunchPolicy?: import('./launchPolicy').DispatchLaunchPolicy;
   readonly signal: AbortSignal;
   readonly requesterAgentId?: string;

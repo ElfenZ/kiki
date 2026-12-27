@@ -75,7 +75,7 @@ import { setStopActiveWorkTimeoutForTesting } from '../src/services/messages/sto
 import { SessionEventBroadcaster } from '../src/transport/ws/v1/sessionEventBroadcaster';
 import { SessionViewTarget } from '../src/transport/klient/sessionViewTarget';
 import type { EventEnvelope } from '../src/transport/ws/v1/sessionEventJournal';
-import { ErrorCode } from '@kiki/protocol';
+import { ErrorCode, type StoppedPromptResponse } from '@kiki/protocol';
 import { PROMPT_BODY_LIMIT_BYTES } from '../src/routes/prompts';
 import { TEST_HOST_IDENTITY } from './helpers/hostIdentity';
 import { authHeaders } from './helpers/auth';
@@ -121,7 +121,7 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
   let seeds: ScopeSeed | undefined;
   let modelRequestCount = 0;
   let lastModelInput: readonly ContextMessage[] = [];
-  let modelRequestMode: 'complete' | 'pending' | 'fail' | 'timeout' = 'complete';
+  let modelRequestMode: 'complete' | 'pending' | 'pending-empty' | 'fail' | 'timeout' = 'complete';
   let onModelRequest: ((model: Model, input: ModelRequestInput) => void) | undefined;
   let modelRequestStarted: (() => void) | undefined;
   let modelRequestGate: Promise<void> | undefined;
@@ -177,9 +177,9 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
           }
           if (modelRequestMode === 'fail') throw new Error('fixture failure before assistant output');
           if (modelRequestMode === 'timeout') throw new APITimeoutError('fixture provider timed out before assistant output');
-          if (modelRequestMode === 'pending') {
+          if (modelRequestMode === 'pending' || modelRequestMode === 'pending-empty') {
             modelRequestStarted?.();
-            yield { type: 'part' as const, part: { type: 'text' as const, text: 'partial answer' } };
+            if (modelRequestMode === 'pending') yield { type: 'part' as const, part: { type: 'text' as const, text: 'partial answer' } };
             await new Promise<void>((resolve) => {
               if (signal?.aborted === true) resolve();
               else signal?.addEventListener('abort', () => resolve(), { once: true });
@@ -2470,6 +2470,149 @@ describe('server-v2 /api/sessions/{sid}/messages', () => {
       expect(reconcile).toHaveBeenCalledTimes(2);
     } finally {
       reconcile.mockRestore();
+    }
+  });
+
+  it.each([false, true])('conditionally edits a stopped prompt without interrupting a concurrent client (%s)', async (concurrent) => {
+    const { id, main, submitted: earlier } = await createTerminalPrompt('Earlier history');
+    const path = `/api/sessions/${id}`;
+    modelRequestMode = 'pending-empty';
+    const first = await postJson<PromptWire>(`${path}/prompts`, { content: [{ type: 'text', text: 'original' }] });
+    expect(first.code, JSON.stringify(first)).toBe(0);
+    const promptId = first.data.prompt_id;
+    const stoppedPath = `${path}/stopped-prompts/${promptId}`;
+    expect((await getJson<StoppedPromptResponse>(stoppedPath)).body.data).toEqual({ kind: 'pending' });
+    expect((await postJson(`${path}/prompts/${promptId}:abort`, {})).data).toEqual({ aborted: true });
+    await waitForTerminal(main);
+    const evidence = (await getJson<StoppedPromptResponse>(stoppedPath)).body;
+    expect(evidence.code, JSON.stringify(evidence)).toBe(0);
+    expect(evidence.data).toMatchObject({ kind: 'edit', prompt_id: promptId, user_message_id: first.data.user_message_id,
+      content: [{ type: 'text', text: 'original' }] });
+    if (evidence.data.kind !== 'edit') throw new Error('Expected a stopped edit candidate');
+    const editPath = `${path}/messages/${first.data.user_message_id}:edit`;
+    const edit = { content: [{ type: 'text' as const, text: 'revised' }], expected_cursor: evidence.data.expected_cursor,
+      operation_id: 'conditional-replacement', stopped_prompt: { prompt_id: promptId, turn_id: evidence.data.turn_id } };
+    const client = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    try {
+      if (concurrent) {
+        const commands = client.session(id).commands;
+        const session = getLiveSessionById(server!.core.accessor, id)!;
+        const historyMutation = session.accessor.get(ISessionHistoryMutationService);
+        const lease = await historyMutation.acquire();
+        const admission = vi.spyOn(historyMutation, 'acquire');
+        const nextRequest = commands.submit({ content: [{ type: 'text', text: 'second client' }] });
+        let editRequest: Promise<Envelope<unknown>>;
+        try {
+          await vi.waitFor(() => expect(admission).toHaveBeenCalledTimes(1));
+          editRequest = postJson(editPath, edit);
+          await vi.waitFor(() => expect(admission).toHaveBeenCalledTimes(2));
+        } finally {
+          lease.dispose();
+          admission.mockRestore();
+        }
+        const next = await nextRequest;
+        const refused = await editRequest;
+        expect(refused.code, JSON.stringify(refused)).toBe(ErrorCode.SESSION_BUSY);
+        await commands.submit({ content: [{ type: 'text', text: 'queued after second' }] });
+        expect(main.accessor.get(IAgentPromptService).list()).toMatchObject({ active: { id: next.prompt_id }, pending: [{ state: 'pending' }] });
+        expect((await readMainWireRecords(main)).some((record) => record.type === 'context.undo')).toBe(false);
+        modelRequestMode = 'complete';
+        await commands.abort(next.prompt_id);
+      } else {
+        modelRequestMode = 'complete';
+        const accepted = await client.session(id).commands.edit(first.data.user_message_id, edit);
+        expect(accepted).toMatchObject({ prompt_id: edit.operation_id, user_message_id: first.data.user_message_id });
+        await waitForTerminal(main);
+        expect(await client.session(id).commands.edit(first.data.user_message_id, edit)).toEqual(accepted);
+        const messages = main.accessor.get(IAgentContextMemoryService).get().filter(isUndoAnchor);
+        expect(messages.map((message) => [message.id, message.content[0]])).toEqual([
+          [earlier.data.user_message_id, { type: 'text', text: 'Earlier history' }],
+          [first.data.user_message_id, { type: 'text', text: 'revised' }],
+        ]);
+      }
+      await waitForTerminal(main);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('only retrieves a prompt cancelled before its turn could be recorded', async () => {
+    const { id, main } = await createTerminalPrompt('Earlier history');
+    const prompt = main.accessor.get(IAgentPromptService);
+    const hold = prompt.beginHistoryRewrite!();
+    const path = `/api/sessions/${id}`;
+    try {
+      const content = [{ type: 'text', text: 'stopped before launch' }];
+      const pending = await postJson<PromptWire>(`${path}/prompts`, { content });
+      expect(pending.data.status).toBe('queued');
+      const promptId = pending.data.prompt_id;
+      expect((await postJson(`${path}/prompts/${promptId}:abort`, {})).data).toEqual({ aborted: true });
+      const result = await getJson<StoppedPromptResponse>(`${path}/stopped-prompts/${promptId}`);
+      expect(result.body.data).toEqual({ kind: 'retrieve', prompt_id: promptId, user_message_id: pending.data.user_message_id, content });
+    } finally {
+      await hold.dispose();
+    }
+  });
+
+  it('conditionally regenerates only the latest failed user turn on the model the client switched to', async () => {
+    const { id, main, submitted: earlier } = await createTerminalPrompt('Earlier history');
+    const path = `/api/sessions/${id}`;
+    modelRequestMode = 'fail';
+    const failed = await postJson<PromptWire>(`${path}/prompts`, { content: [{ type: 'text', text: 'Retry exactly this' }] });
+    expect(failed.code, JSON.stringify(failed)).toBe(0);
+    await waitForTerminal(main);
+    const turnId = main.accessor.get(IAgentPromptService).lookup(failed.data.prompt_id)!.turnId!;
+    const expected_cursor = await stableCursor(id);
+    expect((await postJson(`${path}/messages/${earlier.data.user_message_id}:regenerate`, {
+      expected_cursor, expected_failed_turn_id: turnId,
+    })).code).toBe(ErrorCode.MESSAGE_ACTION_UNAVAILABLE);
+    const switches = `${path}/agents/main/model-switches`;
+    const expectedModel = 'fixture-image-a';
+    const winningModel = 'fixture-image-b';
+    expect((await postJson(switches, { operationId: 'recovery-model', mode: 'direct', model: expectedModel })).data)
+      .toMatchObject({ state: 'completed', binding: { model: expectedModel } });
+    const recoveryCursor = await stableCursor(id);
+    const remote = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    try {
+      const remoteAgent = remote.session(id).agent('main');
+      expect(await remoteAgent.switchModel({ operationId: 'other-window-model', mode: 'direct', model: winningModel }))
+        .toMatchObject({ state: 'completed', binding: { model: winningModel } });
+      modelRequestMode = 'complete';
+      const regenerate = `${path}/messages/${failed.data.user_message_id}:regenerate`;
+      const request = { expected_cursor: recoveryCursor, expected_failed_turn_id: turnId, model: expectedModel };
+      const refused = await postJson(regenerate, request);
+      expect(refused).toMatchObject({ code: ErrorCode.MESSAGE_ACTION_UNAVAILABLE, details: { reason: 'model_changed_since_switch' } });
+      expect(main.accessor.get(IAgentProfileService).getModel()).toBe(winningModel);
+      expect((await readMainWireRecords(main)).some((record) => record.type === 'context.undo')).toBe(false);
+      expect((await postJson(switches, { operationId: 'restore-recovery-model', mode: 'direct', model: expectedModel })).data)
+        .toMatchObject({ state: 'completed', binding: { model: expectedModel } });
+      const result = await postJson<PromptWire>(regenerate, { ...request, expected_cursor: await stableCursor(id) });
+      expect(result.code, JSON.stringify(result)).toBe(0);
+      expect(result.data).toMatchObject({ user_message_id: failed.data.user_message_id });
+      await waitForTerminal(main);
+      expect(main.accessor.get(IAgentProfileService).getModel()).toBe(expectedModel);
+      expect(modelRequestCount).toBe(3);
+    } finally {
+      await remote.close();
+    }
+  });
+
+  it('keeps the stopped draft unavailable when output arrived before terminal cancellation', async () => {
+    const { id, main } = await createTerminalPrompt('Earlier history');
+    const path = `/api/sessions/${id}`;
+    modelRequestMode = 'pending';
+    const submitted = await postJson<PromptWire>(`${path}/prompts`, { content: [{ type: 'text', text: 'stop after output' }] });
+    expect(submitted.code).toBe(0);
+    await vi.waitFor(async () => {
+      expect((await readActionBlocks(id)).some((block) => block.kind === 'assistant' && block.text === 'partial answer')).toBe(true);
+    }, { timeout: 4_000 });
+    expect((await postJson(`${path}/prompts/${submitted.data.prompt_id}:abort`, {})).data).toEqual({ aborted: true });
+    await waitForTerminal(main);
+    const client = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    try {
+      expect(await client.session(id).commands.readStoppedPrompt(submitted.data.prompt_id)).toEqual({ kind: 'unavailable' });
+    } finally {
+      await client.close();
     }
   });
 

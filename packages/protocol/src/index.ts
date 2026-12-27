@@ -32,6 +32,7 @@ export * from './skill';
 export * from './skin';
 export * from './appearance';
 export * from './task';
+export * from './transientTurnFailure';
 export * from './fs';
 export * from './file';
 export * from './media-preview';

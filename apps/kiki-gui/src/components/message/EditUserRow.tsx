@@ -118,10 +118,13 @@ export function EditUserRow({
   block,
   rowActions,
   onClose,
+  dock,
 }: {
   block: UserBlock;
   rowActions: Pick<TranscriptRowActions, 'onEditMessage' | 'loadEditAttachments'> & Partial<Pick<TranscriptRowActions, 'disabled' | 'disabledReason'>>;
   onClose: () => void;
+  /** Present when the editor takes over the composer seat instead of a timeline row. */
+  dock?: EditorDock;
 }) {
   useRegisterEditingBlock(block.id);
   const display = useMemo(() => displayUserMessageText(block), [block]);
@@ -131,12 +134,16 @@ export function EditUserRow({
     if (display.text === block.text) return bodyText;
     return editableUserMessageText(block);
   }, [display.text, block, bodyText]);
-  const initialSeed = useMemo(() => seedAttachmentsFromBlock(block), [block]);
+  const initialSeed = useMemo(
+    () => dock === undefined ? seedAttachmentsFromBlock(block) : { attachments: dock.attachments, pendingDetails: [] },
+    [block, dock?.attachments],
+  );
   const threadRefDirectory = useThreadRefDirectory(
     useMemo(() => findThreadRefs(bodyText).map((ref) => ref.sessionId), [bodyText]),
   );
   return (
     <UserMessageEditor
+      dock={dock}
       messageKey={block.userMessageId ?? block.id}
       blockText={block.text}
       initialText={editInitialText}
@@ -162,7 +169,17 @@ export function EditUserRow({
   );
 }
 
+export interface EditorDock {
+  readonly sessionId: string;
+  readonly agentId: string;
+  readonly title: string;
+  readonly submitLabel: string;
+  /** The sent attachments, already in send order; the loader only adds previews. */
+  readonly attachments: readonly ComposerAttachment[];
+}
+
 function UserMessageEditor({
+  dock,
   messageKey,
   blockText,
   initialText,
@@ -174,6 +191,7 @@ function UserMessageEditor({
   onSubmit,
   onCancel,
 }: {
+  dock?: EditorDock;
   messageKey: string;
   blockText: string;
   initialText: string;
@@ -191,7 +209,8 @@ function UserMessageEditor({
   onCancel: () => void;
 }) {
   const { t, locale } = useI18n();
-  const target = useTranscriptTarget();
+  const rowTarget = useTranscriptTarget();
+  const target = dock ?? rowTarget;
   const tailSignature = useTranscriptTailSignature();
   const sessionCursor = useTranscriptCursor();
   const draftKey = messageEditDraftKey(target?.sessionId, target?.agentId, messageKey);
@@ -480,13 +499,14 @@ function UserMessageEditor({
             : undefined;
 
   return (
-    <div data-edit-editor className="w-full max-w-[85%]">
+    <div data-edit-editor className={dock === undefined ? 'w-full max-w-[85%]' : 'w-full min-w-0'}>
       <Composer
         busy={false}
         disabled={submitting}
         sendDisabled={effectiveSendDisabled}
         sendDisabledTitle={effectiveSendDisabledTitle}
         variant="subagent" messageEditing autoFocus
+        messageEditBanner={dock}
         sessionId={target?.sessionId} agentId={target?.agentId}
         attachmentScopeKey={`edit:${messageKey}`}
         value={text}
@@ -607,7 +627,7 @@ function UserMessageEditor({
           className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-danger/30 bg-danger/[0.06] px-2.5 py-1.5 text-[11.5px] text-danger"
         >
           <span className="min-w-0 flex-1">
-            <span>{t('action.editFailed', { detail: submitError })}</span>
+            <span>{dock === undefined ? t('action.editFailed', { detail: submitError }) : submitError}</span>
             {submitGoalPaused ? (
               <span data-edit-goal-paused className="mt-1 block text-ink-soft">
                 {t('transcript.goalRemainsPausedOnErrorNotice')}

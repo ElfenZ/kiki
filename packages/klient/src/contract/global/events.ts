@@ -83,6 +83,7 @@ export interface KlientEventPayloads {
   'plugins.changed': Record<string, never>;
   'personas.changed': Record<string, never>;
   'session.created': SessionCreatedPayload;
+  'session.temporaryInboxChanged': { readonly saved?: boolean; readonly ended?: boolean };
   'session.archived': SessionArchivedPayload;
   'session.metaUpdated': SessionMetaUpdatedPayload;
   'session.workChanged': SessionWorkChangedPayload;
@@ -94,6 +95,8 @@ export interface KlientEventPayloads {
 }
 
 export type KlientEventName = keyof KlientEventPayloads;
+
+export const temporaryInboxChangedSchema = /* @__PURE__ */ z.object({ saved: z.boolean().optional(), ended: z.boolean().optional() });
 
 const configChangedSchema = /* @__PURE__ */ z.object({
   domain: z.string(),
@@ -223,6 +226,10 @@ export const globalEvents = {
   }), 'kind', 'type', 'schema'),
   'personas.changed': /* @__PURE__ */ lazyContract(() => ({
     ...globalEventDescriptors['personas.changed'], schema: /* @__PURE__ */ z.object({}).strict(),
+  }), 'kind', 'type', 'schema'),
+  'session.temporaryInboxChanged': /* @__PURE__ */ lazyContract(() => ({
+    ...globalEventDescriptors['session.temporaryInboxChanged'],
+    schema: temporaryInboxChangedSchema,
   }), 'kind', 'type', 'schema'),
   'session.created': /* @__PURE__ */ lazyContract(() => ({
     ...globalEventDescriptors['session.created'],

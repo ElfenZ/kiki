@@ -1400,6 +1400,10 @@ export class KikiClient {
     return this.run(() => this.rest.sessions.getTask(sessionId, taskId, query));
   }
 
+  recoverSubagentTask(sessionId: string, taskId: string, body: import('@kiki/protocol').RecoverSubagentTaskRequest): Promise<import('@kiki/protocol').RecoverSubagentTaskResult> {
+    return this.runSessionMutation(sessionId, () => this.rest.sessions.recoverSubagentTask(sessionId, taskId, body));
+  }
+
   cancelTask(
     sessionId: string,
     taskId: string,
@@ -1420,6 +1424,26 @@ export class KikiClient {
    */
   startSideQuestion(sessionId: string): Promise<string> {
     return this.run(() => this.klient.session(sessionId).btw.start());
+  }
+
+  /** Persisted owner and most recent dispatch task for an existing subordinate agent. */
+  async getSubagentRunBinding(sessionId: string, agentId: string): Promise<{
+    ownerAgentId?: string;
+    latestTaskId?: string;
+    error?: string;
+    resultSummary?: string;
+  } | undefined> {
+    const agents = await this.run(() => this.klient.session(sessionId).agents());
+    const agent = agents[agentId];
+    if (agent?.type !== 'sub' || agent.labels?.['branch'] === 'true') return undefined;
+    return {
+      ownerAgentId: agent.delegator === undefined
+        ? agent.labels?.['parentAgentId'] || agent.parentAgentId || undefined
+        : agent.delegator.kind === 'agent' ? agent.delegator.agentId : undefined,
+      latestTaskId: agent.labels?.['collaborationLatestTaskId'],
+      error: agent.error,
+      resultSummary: agent.resultSummary,
+    };
   }
 
   /** Whether `agentId` runs on kiki's own engine (steerable) or an external executor (mailbox only). */
@@ -1461,11 +1485,7 @@ export class KikiClient {
       if (content?.some((part) => part.type !== 'text')) {
         throw new ExternalAgentAttachmentUnsupportedError();
       }
-      return this.run(() => session.sendUserAgentMessageReceipt({
-        targetAgentId: agentId,
-        content: text,
-        idempotencyKey,
-      }));
+      return this.sendExternalAgentMessage(sessionId, agentId, text, idempotencyKey);
     }
     const promptContent = content === undefined ? [{ type: 'text' as const, text }] : [...content];
     const keyedNativeChild = agentId !== MAIN_AGENT_ID && promptContent.every((part) => part.type === 'text');
@@ -1489,6 +1509,15 @@ export class KikiClient {
       throw error;
     }
     return null;
+  }
+
+  /** Send text to a confirmed existing external child through its durable mailbox. */
+  sendExternalAgentMessage(sessionId: string, agentId: string, text: string, idempotencyKey: string): Promise<AgentMessageReceipt> {
+    return this.run(() => this.klient.session(sessionId).sendUserAgentMessageReceipt({
+      targetAgentId: agentId,
+      content: text,
+      idempotencyKey,
+    }));
   }
 
   /** Rebind a live agent's model (agent-scoped profile call). */

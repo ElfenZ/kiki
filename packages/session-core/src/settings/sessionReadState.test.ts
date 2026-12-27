@@ -2,6 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { configureSpaceStorage } from '../storage/spaceStorage';
+import { applyTemporaryInboxSnapshot, temporaryInboxSnapshot } from './temporaryInboxState';
+import { archiveConversationTriage, clearChangedTriageMarks, retainPendingConversations, snoozeConversation } from './sessionTriage';
 
 import {
   beginOpenConversation,
@@ -30,6 +32,43 @@ afterEach(() => {
   resetConversationSeen();
   localStorage.clear();
   window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }));
+});
+
+it('keeps temporary read, pending, snooze and remove state volatile and space-scoped', () => {
+  const main = { spaceKey: 'main', kind: 'session', id: 'same-id' } as const;
+  const remote = { ...main, spaceKey: 'remote:lab' };
+  const mainKey = encodeConversationRef(main);
+  const remoteKey = encodeConversationRef(remote);
+  const keys = new Set([mainKey, remoteKey]);
+  const cursor = { epoch: 'live', seq: 12 };
+  applyTemporaryInboxSnapshot(new Set(), new Map([[mainKey, {}], [remoteKey, {}]]));
+  try {
+    markConversationSeen(main, cursor, 'temporary');
+    markConversationSeen(remote, cursor, 'unknown');
+    retainPendingConversations([{ ref: main, cursor, persistence: 'temporary' }], 10);
+    snoozeConversation(remote, cursor, 1000, 'completed', 10, 'temporary');
+    expect(temporaryInboxSnapshot()).toMatchObject({
+      seen: { [mainKey]: cursor },
+      triage: { [mainKey]: { s: 'pending' }, [remoteKey]: { s: 'snoozed' } },
+    });
+    expect(temporaryInboxSnapshot().seen[remoteKey]).toBeUndefined();
+    archiveConversationTriage(main, cursor, 'completed', 11, 'temporary');
+    expect(temporaryInboxSnapshot().triage[mainKey]?.s).toBe('archived');
+    clearChangedTriageMarks([{ ref: remote, cursor: { ...cursor, seq: 13 }, persistence: 'temporary' }]);
+    expect(temporaryInboxSnapshot().triage[remoteKey]).toBeUndefined();
+    markConversationSeen(main, cursor);
+    markConversationsSeen([{ ref: remote, cursor }]);
+    expect(conversationSeenSnapshot()).toEqual({});
+    expect(Object.values(localStorage).join('')).not.toContain('same-id');
+
+    applyTemporaryInboxSnapshot(new Set([mainKey]), new Map());
+    markConversationSeen(main, cursor, 'temporary');
+    expect(temporaryInboxSnapshot().seen[mainKey]).toBeUndefined();
+    markConversationSeen(main, cursor, 'saved');
+    expect(conversationSeenSnapshot()[mainKey]).toMatchObject(cursor);
+  } finally {
+    applyTemporaryInboxSnapshot(keys, new Map());
+  }
 });
 
 describe('markSessionsSeen', () => {

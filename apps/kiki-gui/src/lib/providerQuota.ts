@@ -5,8 +5,9 @@ import {
   type HarnessQuotaReading, type PluginHarnessQuotaSnapshot, type ProviderCatalogItem,
   type ProviderQuotaMeter, type ProviderQuotaSnapshot, type ProviderQuotaSource,
 } from '@kiki/protocol';
-import { useConnection } from '../state/connection';
-import { isLocalOwnerRequiredError } from './peerAccess';
+import { useConnection, type ConnectionValue } from '../state/connection';
+import { isLocalOwnerRequiredError, isPeerConnectionSource } from './peerAccess';
+import { providerQuotaQueryKey } from './quotaQueryKeys';
 import {
   asConfigRecord, configuredEngineDescriptors, engineDisplayOf, engineOverridesOf, engineVisibilityOf,
 } from '../components/settings/profileEditor/engines';
@@ -20,6 +21,10 @@ export {
 export type ProviderQuotaStatus = ProviderQuotaSource['status'];
 
 export { HARNESS_QUOTA_QUERY_KEY, harnessQuotaQueryKey } from './quotaQueryKeys';
+
+export function isQuotaReadOnly(connection: Pick<ConnectionValue, 'connectionId' | 'connectionSource'>): boolean {
+  return Boolean(connection.connectionId) || isPeerConnectionSource(connection.connectionSource);
+}
 
 export function isUnsupportedHarnessQuotaError(error: unknown): boolean {
   if (isLocalOwnerRequiredError(error)) return true;
@@ -45,11 +50,17 @@ export async function readCachedHarnessQuota(
 
 export type PluginQuotaStatus = 'ready' | 'unqueried' | 'expired' | 'error' | 'missing';
 
-function effectivePluginQuotaIntervalMs(minRefreshIntervalMs: number): number {
+export function effectivePluginQuotaIntervalMs(minRefreshIntervalMs: number): number {
   return Math.max(
     HARNESS_QUOTA_MIN_REFRESH_MS,
     Number.isFinite(minRefreshIntervalMs) ? minRefreshIntervalMs : HARNESS_QUOTA_MIN_REFRESH_MS,
   );
+}
+
+export function pluginQuotaRefreshAfter(snapshot: PluginHarnessQuotaSnapshot): number | undefined {
+  if (snapshot.readAt === undefined) return undefined;
+  const readAt = Date.parse(snapshot.readAt);
+  return Number.isFinite(readAt) ? readAt + effectivePluginQuotaIntervalMs(snapshot.minRefreshIntervalMs) : undefined;
 }
 
 export function isPluginQuotaSnapshotFresh(
@@ -57,10 +68,8 @@ export function isPluginQuotaSnapshotFresh(
   now = Date.now(),
 ): boolean {
   if (snapshot.readings === undefined) return false;
-  if (snapshot.readAt === undefined) return true;
-  const readAtMs = Date.parse(snapshot.readAt);
-  if (!Number.isFinite(readAtMs)) return true;
-  return now - readAtMs < effectivePluginQuotaIntervalMs(snapshot.minRefreshIntervalMs);
+  const refreshAfter = pluginQuotaRefreshAfter(snapshot);
+  return refreshAfter === undefined || refreshAfter > now;
 }
 
 export function pluginQuotaNextExpiryMs(
@@ -69,11 +78,9 @@ export function pluginQuotaNextExpiryMs(
 ): number | undefined {
   let nextExpiry: number | undefined;
   for (const snapshot of sources) {
-    if (snapshot.readings === undefined || snapshot.error !== undefined || snapshot.readAt === undefined) continue;
-    const readAtMs = Date.parse(snapshot.readAt);
-    if (!Number.isFinite(readAtMs)) continue;
-    const expiresAt = readAtMs + effectivePluginQuotaIntervalMs(snapshot.minRefreshIntervalMs);
-    if (expiresAt > now && (nextExpiry === undefined || expiresAt < nextExpiry)) {
+    if (snapshot.readings === undefined || snapshot.error !== undefined) continue;
+    const expiresAt = pluginQuotaRefreshAfter(snapshot);
+    if (expiresAt !== undefined && expiresAt > now && (nextExpiry === undefined || expiresAt < nextExpiry)) {
       nextExpiry = expiresAt;
     }
   }
@@ -280,6 +287,21 @@ export function statusBadgeInfo(status: ProviderQuotaStatus): {
 
 export function normalizeQuotaSources(snapshot: ProviderQuotaSnapshot | null | undefined): readonly ProviderQuotaSource[] {
   return snapshot?.sources ?? [];
+}
+
+/** Refresh responses include the whole catalog; only the requested source belongs to this read. */
+export function mergeProviderQuotaSource(
+  current: ProviderQuotaSnapshot | undefined,
+  response: ProviderQuotaSnapshot,
+  sourceId: string,
+): ProviderQuotaSnapshot | undefined {
+  const fresh = response.sources.find((source) => source.id === sourceId);
+  const cached = current?.sources.find((source) => source.id === sourceId);
+  if (current === undefined || fresh === undefined || cached?.enabled !== true || cached.revision !== fresh.revision) return current;
+  // Order catalog changes against the last full snapshot. Revocation clears
+  // checked_at; only actual readings are ordered by that timestamp.
+  if (response.generated_at < current.generated_at || (fresh.enabled && (cached.checked_at ?? '') > (fresh.checked_at ?? ''))) return current;
+  return { ...current, sources: current.sources.map((source) => source.id === sourceId ? fresh : source) };
 }
 
 export function isSourceLocked(source: ProviderQuotaSource, now = Date.now()): boolean {
@@ -617,9 +639,9 @@ export function quotaLocalUsageHref(source: ProviderQuotaSource, provider?: Prov
 }
 
 export function useProviderQuotas(options?: { readonly enabled?: boolean }) {
-  const { client, scopeId, wsStatus } = useConnection();
+  const { client, scopeId, meta, wsStatus } = useConnection();
   const queryClient = useQueryClient();
-  const queryKey = ['provider-quotas', scopeId];
+  const queryKey = providerQuotaQueryKey(scopeId, meta?.server_id);
   const query = useQuery({
     queryKey,
     queryFn: () => client.getProviderQuotas(),
@@ -627,13 +649,20 @@ export function useProviderQuotas(options?: { readonly enabled?: boolean }) {
     retry: false,
     enabled: options?.enabled ?? true,
   });
+  // Mutation options can change while a request is in flight. Keep its server
+  // and cache with the request, not with the observer's current connection.
+  const mutationScope = { client, queryClient, queryKey };
+  type SourceMutation = typeof mutationScope & { sourceId: string };
   const refreshMutation = useMutation({
-    mutationFn: (sourceId: string) => client.refreshProviderQuota(sourceId),
-    onSuccess: (data) => { queryClient.setQueryData(queryKey, data); },
+    mutationFn: (request: SourceMutation) => request.client.refreshProviderQuota(request.sourceId),
+    onSuccess: (data, request) => {
+      request.queryClient.setQueryData<ProviderQuotaSnapshot>(request.queryKey,
+        (current) => mergeProviderQuotaSource(current, data, request.sourceId));
+    },
   });
   const setEnabledMutation = useMutation({
-    mutationFn: ({ sourceId, enabled }: { sourceId: string; enabled: boolean }) => client.setProviderQuotaEnabled(sourceId, enabled),
-    onSuccess: (data) => { queryClient.setQueryData(queryKey, data); },
+    mutationFn: (request: SourceMutation & { enabled: boolean }) => request.client.setProviderQuotaEnabled(request.sourceId, request.enabled),
+    onSuccess: (data, request) => { request.queryClient.setQueryData(request.queryKey, data); },
   });
   return {
     snapshot: query.data,
@@ -643,9 +672,9 @@ export function useProviderQuotas(options?: { readonly enabled?: boolean }) {
     stale: query.isError || wsStatus !== 'open',
     refetch: query.refetch,
     isRefetching: query.isRefetching,
-    refreshSource: (sourceId: string) => refreshMutation.mutateAsync(sourceId),
+    refreshSource: (sourceId: string) => refreshMutation.mutateAsync({ ...mutationScope, sourceId }),
     isRefreshingSource: refreshMutation.isPending,
-    refreshingSourceId: refreshMutation.isPending ? refreshMutation.variables : undefined,
-    setSourceEnabled: (sourceId: string, enabled: boolean) => setEnabledMutation.mutateAsync({ sourceId, enabled }),
+    refreshingSourceId: refreshMutation.isPending ? refreshMutation.variables?.sourceId : undefined,
+    setSourceEnabled: (sourceId: string, enabled: boolean) => setEnabledMutation.mutateAsync({ ...mutationScope, sourceId, enabled }),
   };
 }

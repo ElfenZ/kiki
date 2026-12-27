@@ -24,6 +24,8 @@ import {
   type ConversationRef,
 } from './sessionReadState';
 
+import { hasTemporaryInboxEntry, updateTemporaryInbox, type ConversationPersistence } from './temporaryInboxState';
+
 const TRIAGE_STORAGE_KEY = 'kiki.conversationTriage.v1';
 const STALE_TRIAGE_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -64,6 +66,7 @@ export interface TriageClassifyInput {
 export interface TriageCursorEntry {
   readonly ref: ConversationRef;
   readonly cursor: AttentionCursor;
+  readonly persistence?: ConversationPersistence;
 }
 
 const VALID_REASONS: ReadonlySet<string> = new Set<InboxReason>([
@@ -372,6 +375,7 @@ function writeTriageRecord(
   reason: InboxReason | undefined,
   untilMs: number | undefined,
   nowMs: number,
+  persistence: ConversationPersistence,
 ): void {
   const normalizedRef = normalizeRef(ref);
   const normalizedCursor = normalizeCursor(cursor);
@@ -388,6 +392,11 @@ function writeTriageRecord(
     ...(untilMs !== undefined ? { u: Math.max(0, Math.trunc(untilMs)) } : {}),
     t: stamp,
   };
+  if (persistence === 'temporary') {
+    updateTemporaryInbox(key, (state) => recordsEqual(state.triage, record) ? state : { ...state, triage: record });
+    return;
+  }
+  if (persistence === 'unknown' || hasTemporaryInboxEntry(key)) return;
   updateTriageMap((latest) => {
     const base = recordsEqual(latest[key], record) ? latest : { ...latest, [key]: record };
     return pruneTriageMap(base, stamp);
@@ -401,28 +410,37 @@ export function retainPendingConversations(
 ): void {
   if (entries.length === 0) return;
   const stamp = Number.isFinite(nowMs) ? Math.max(0, Math.trunc(nowMs)) : Date.now();
+  const saved: Array<{ key: string; pending: TriageRecord }> = [];
+  const canRetain = (record: TriageRecord | undefined, cursor: AttentionCursor) => record === undefined || (
+    record.s === 'snoozed' && record.u !== undefined && record.u <= stamp && isAttentionCursorSame(cursor, record)
+  );
+  for (const { ref, cursor, reason, persistence = 'saved' } of entries) {
+    const normalizedRef = normalizeRef(ref);
+    const normalizedCursor = normalizeCursor(cursor);
+    if (normalizedRef === undefined || normalizedCursor === undefined) continue;
+    const key = encodeConversationRef(normalizedRef);
+    const pending: TriageRecord = { s: 'pending', ...normalizedCursor, reason: parseReason(reason), t: stamp };
+    if (persistence === 'temporary') {
+      updateTemporaryInbox(key, (state) => canRetain(state.triage, pending) ? { ...state, triage: pending } : state);
+    } else if (persistence === 'saved' && !hasTemporaryInboxEntry(key)) {
+      saved.push({ key, pending });
+    }
+  }
+  if (saved.length === 0) return;
   updateTriageMap((latest) => {
     let next: Record<string, TriageRecord> | undefined;
-    for (const { ref, cursor, reason } of entries) {
-      const normalizedRef = normalizeRef(ref);
-      const normalizedCursor = normalizeCursor(cursor);
-      if (normalizedRef === undefined || normalizedCursor === undefined) continue;
-      const key = encodeConversationRef(normalizedRef);
-      const record = (next ?? latest)[key];
-      if (record !== undefined && !(
-        record.s === 'snoozed' && record.u !== undefined && record.u <= stamp
-        && isAttentionCursorSame(normalizedCursor, record)
-      )) continue;
+    for (const { key, pending } of saved) {
+      if (!canRetain((next ?? latest)[key], pending)) continue;
       next ??= { ...latest };
-      next[key] = { s: 'pending', ...normalizedCursor, reason: parseReason(reason), t: stamp };
+      next[key] = pending;
     }
     return next ?? latest;
   });
 }
 
 /** Restore a previous triage record, e.g. when undoing a manual action. */
-export function restoreConversationTriage(ref: ConversationRef, record: TriageRecord): void {
-  writeTriageRecord(ref, record, record.s, record.reason, record.u, record.t);
+export function restoreConversationTriage(ref: ConversationRef, record: TriageRecord, persistence: ConversationPersistence = 'saved'): void {
+  writeTriageRecord(ref, record, record.s, record.reason, record.u, record.t, persistence);
 }
 
 /** Mark a conversation settled at its current attention cursor. */
@@ -431,8 +449,9 @@ export function settleConversation(
   cursor: AttentionCursor,
   reason?: InboxReason,
   nowMs: number = Date.now(),
+  persistence: ConversationPersistence = 'saved',
 ): void {
-  writeTriageRecord(ref, cursor, 'settled', reason, undefined, nowMs);
+  writeTriageRecord(ref, cursor, 'settled', reason, undefined, nowMs, persistence);
 }
 
 /** Snooze a conversation until an explicit timestamp or preset duration. */
@@ -442,12 +461,13 @@ export function snoozeConversation(
   untilMsOrPreset: number | SnoozePreset,
   reason?: InboxReason,
   nowMs: number = Date.now(),
+  persistence: ConversationPersistence = 'saved',
 ): void {
   const stamp = Number.isFinite(nowMs) ? Math.max(0, Math.trunc(nowMs)) : Date.now();
   const untilMs = typeof untilMsOrPreset === 'string'
     ? computeSnoozeUntilMs(untilMsOrPreset, new Date(stamp))
     : untilMsOrPreset;
-  writeTriageRecord(ref, cursor, 'snoozed', reason, untilMs, stamp);
+  writeTriageRecord(ref, cursor, 'snoozed', reason, untilMs, stamp, persistence);
 }
 
 /** Hide a conversation in the inbox `archived` bucket at its current cursor (reversible, auto-wakes). */
@@ -456,15 +476,21 @@ export function archiveConversationTriage(
   cursor: AttentionCursor,
   reason?: InboxReason,
   nowMs: number = Date.now(),
+  persistence: ConversationPersistence = 'saved',
 ): void {
-  writeTriageRecord(ref, cursor, 'archived', reason, undefined, nowMs);
+  writeTriageRecord(ref, cursor, 'archived', reason, undefined, nowMs, persistence);
 }
 
 /** Remove a conversation's triage mark (unarchive / unsnooze / unsettle). */
-export function clearConversationTriage(ref: ConversationRef): void {
+export function clearConversationTriage(ref: ConversationRef, persistence: ConversationPersistence = 'saved'): void {
   const normalizedRef = normalizeRef(ref);
   if (normalizedRef === undefined) return;
   const key = encodeConversationRef(normalizedRef);
+  if (persistence === 'temporary') {
+    updateTemporaryInbox(key, (state) => state.triage === undefined ? state : { ...state, triage: undefined });
+    return;
+  }
+  if (persistence === 'unknown' || hasTemporaryInboxEntry(key)) return;
   updateTriageMap((latest) => {
     if (!(key in latest)) return latest;
     const next = { ...latest };
@@ -485,28 +511,41 @@ export function clearChangedTriageMarks(
     | readonly TriageCursorEntry[],
 ): number {
   const pairs: Array<readonly [string, AttentionCursor]> = [];
+  const isObsolete = (record: TriageRecord, cursor: AttentionCursor) => (
+    cursor.epoch !== undefined && record.epoch !== undefined && cursor.epoch !== record.epoch
+  ) || cursor.seq > record.seq;
+  let cleared = 0;
   if (cursors instanceof Map) {
     for (const [key, cursor] of cursors) pairs.push([key, cursor]);
   } else if (Array.isArray(cursors)) {
     for (const entry of cursors) {
       const normalizedRef = normalizeRef(entry.ref);
-      if (normalizedRef !== undefined) pairs.push([encodeConversationRef(normalizedRef), entry.cursor]);
+      if (normalizedRef === undefined || entry.persistence === 'unknown') continue;
+      const key = encodeConversationRef(normalizedRef);
+      if (entry.persistence === 'temporary') {
+        const cursor = normalizeCursor(entry.cursor);
+        if (cursor === undefined) continue;
+        updateTemporaryInbox(key, (state) => {
+          if (state.triage === undefined || !isObsolete(state.triage, cursor)) return state;
+          cleared += 1;
+          return { ...state, triage: undefined };
+        });
+      } else {
+        pairs.push([key, entry.cursor]);
+      }
     }
   } else {
     for (const [key, cursor] of Object.entries(cursors)) pairs.push([key, cursor]);
   }
-  if (pairs.length === 0) return 0;
-
-  let cleared = 0;
+  if (pairs.length === 0) return cleared;
   updateTriageMap((latest) => {
     let next: Record<string, TriageRecord> | undefined;
     for (const [key, cursor] of pairs) {
       const record = latest[key];
       const normalized = normalizeCursor(cursor);
-      if (record === undefined || normalized === undefined) continue;
+      if (record === undefined || normalized === undefined || hasTemporaryInboxEntry(key)) continue;
       // Another window may have stored a mark after observing a newer cursor.
-      const epochChanged = normalized.epoch !== undefined && record.epoch !== undefined && normalized.epoch !== record.epoch;
-      if (!epochChanged && normalized.seq <= record.seq) continue;
+      if (!isObsolete(record, normalized)) continue;
       next ??= { ...latest };
       delete next[key];
       cleared += 1;

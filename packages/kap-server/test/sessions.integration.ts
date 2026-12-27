@@ -2111,17 +2111,25 @@ describe('server-v2 /api/sessions', () => {
     const original = manager.listEphemeral()[0]!;
     const metadata = original.accessor.get(ISessionMetadata);
     const meta = await metadata.read();
-    const handles = Array.from({ length: 65 }, (_, index) => ({ ...original, id: `temporary-${String(index).padStart(3, '0')}`, accessor: { get: (service: ServiceIdentifier<unknown>) => service === ISessionMetadata ? { read: async () => ({ ...meta, id: `temporary-${String(index).padStart(3, '0')}`, title: '临时😀'.repeat(1000) }) } : original.accessor.get(service) } })) as unknown as ReturnType<typeof manager.listEphemeral>;
+    const readPreview = vi.fn(async (id: string) => ({ ...meta, id, title: '临时😀'.repeat(1000) }));
+    const handles = Array.from({ length: 65 }, (_, index) => {
+      const id = `temporary-${String(index).padStart(3, '0')}`;
+      return { ...original, id, accessor: { get: (service: ServiceIdentifier<unknown>) => service === ISessionMetadata
+        ? { read: () => readPreview(id) } : original.accessor.get(service) } };
+    }) as unknown as ReturnType<typeof manager.listEphemeral>;
     vi.spyOn(manager, 'listEphemeral').mockReturnValue(handles);
     const grouped = (await getJson<PageWire>('/api/sessions?include_ephemeral=true')).body;
     expect(grouped.code).toBe(0);
     expect(Buffer.byteLength(JSON.stringify(grouped))).toBeLessThan(64 * 1024);
     expect(grouped.data.ephemeral_has_more).toBe(true);
     expect(grouped.data.ephemeral_next_cursor).toBeDefined();
+    expect(readPreview.mock.calls.length).toBeLessThanOrEqual(grouped.data.ephemeral!.length + 1);
     const ids = grouped.data.ephemeral!.map((row) => row.id);
     let cursor = grouped.data.ephemeral_next_cursor;
     while (cursor !== undefined) {
+      readPreview.mockClear();
       const page = (await getJson<PageWire>(`/api/sessions/ephemeral?before_id=${encodeURIComponent(cursor)}`)).body;
+      expect(readPreview.mock.calls.length).toBeLessThanOrEqual(page.data.items.length + 2);
       expect(page.code).toBe(0);
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(64 * 1024);
       expect(page.data.items.length).toBeLessThanOrEqual(50);

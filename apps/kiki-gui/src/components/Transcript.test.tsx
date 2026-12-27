@@ -3775,7 +3775,7 @@ describe('message row actions', () => {
       media: [{ kind: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }] });
     const onRetryFailedTurn = vi.fn();
     const turnTail = {
-      state: 'failed' as const, turnId: 'turn-photo', error: 'Upstream timeout', endedAt: '2026-01-01T00:00:03.000Z',
+      state: 'failed' as const, turnId: 'turn-photo', error: 'Tool step limit reached', endedAt: '2026-01-01T00:00:03.000Z',
       durationMs: undefined, ttftMs: undefined, usage: undefined, tokensPerSecond: undefined,
     };
     const props = { agentId: 'child', onRetryFailedTurn };
@@ -7198,7 +7198,7 @@ describe('virtualized transcript scrolling', () => {
         ttftMs: undefined,
         usage: undefined,
         tokensPerSecond: undefined,
-        error: 'Upstream timeout',
+        error: 'Tool step limit reached',
       },
     };
     await act(async () => {
@@ -7243,6 +7243,66 @@ describe('virtualized transcript scrolling', () => {
     expect(onRetryFailedTurn).toHaveBeenCalledTimes(1);
     expect(onRetryCompaction).toHaveBeenNthCalledWith(1, 'summarize');
     expect(onRetryCompaction).toHaveBeenNthCalledWith(2, 'relay');
+  });
+
+  it('keeps one retry per transient failure: the tail card for the turn, the end row for the agent', async () => {
+    const reset = 'Connection error. (ECONNRESET, stage=socket: read ECONNRESET)';
+    const controller = { sessionId: 'session_test', getAgentState: () => state, contentRefsFor: () => [], retainHistoryPreview: () => () => {}, beginContentRead: () => () => {}, subscribeContent: () => () => {}, getContentRevision: () => 0 };
+    const note: Extract<Block, { kind: 'system' }> = {
+      kind: 'system', id: 'note-run', variant: 'task', turnId: 't2', createdAt: '2026-01-01T00:00:01.000Z',
+      text: `Background agent failed\nTitle: run failed. Reason: ${reset}`,
+      taskId: 'task-run',
+    } as Extract<Block, { kind: 'system' }>;
+    let state: SessionViewState = {
+      ...transcriptState([
+        userBlock({ id: 'u-dispatch', text: 'Start the helper', userMessageId: 'um-1', turnId: 't1' }),
+        note,
+        { kind: 'assistant', id: 'a-2', text: 'Noted the failure.', turnId: 't2', streaming: false, createdAt: '2026-01-01T00:00:02.000Z' } as Block,
+      ]),
+      tasks: [{
+        id: 'task-run', session_id: 'session_test', kind: 'subagent', agent_id: 'agent-run', status: 'failed',
+        description: 'helper run', created_at: '2026-01-01T00:00:00.000Z', started_at: '2026-01-01T00:00:00.000Z', stop_reason: reset,
+      }] as unknown as SessionViewState['tasks'],
+      turnTail: {
+        turnId: 't2', state: 'failed', error: reset, endedAt: '2026-01-01T00:00:03.000Z',
+        durationMs: undefined, ttftMs: undefined, usage: undefined, tokensPerSecond: undefined,
+      },
+    };
+    const connection = { client: { baseUrl: 'http://example.test', klient: {} }, scopeId: 'scope' } as unknown as ConnectionValue;
+    const view = (readOnly: boolean) => (
+      <ConnectionContext.Provider value={connection}>
+        <TranscriptDetailProvider controller={controller as unknown as SessionController} loads={{}} sessionId="session_test" agentId="main">
+          <Transcript state={state} readOnly={readOnly} onLoadOlder={async () => false} onResolveApproval={noopActions}
+            onAnswerQuestion={noopActions} onDismissQuestion={noopActions}
+            onContinueFailedTurn={() => undefined} onRetryFailedTurn={() => undefined} />
+        </TranscriptDetailProvider>
+      </ConnectionContext.Provider>
+    );
+    const { TranscriptDetailProvider } = await import('./transcriptDetail');
+    const { root, container } = makeRoot();
+    await renderSettled(root, view(false));
+    const tail = container.querySelector('[data-turn-tail-state="failed"]')!;
+    expect(tail.querySelectorAll('[data-error-action]')).toHaveLength(1);
+    expect(tail.querySelector('[data-turn-tail-recovery="continue"]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-subagent-ended="agent-run"] [data-subagent-run-retry]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-subagent-run-retry]')).toHaveLength(1);
+
+    await renderSettled(root, view(true));
+    expect(container.querySelector('[data-turn-tail-retry-now], [data-subagent-run-retry]')).toBeNull();
+
+    // A system-dispatched turn projects its instruction as a user row without a
+    // message id: it still continues in place, never resends or restores a draft.
+    state = {
+      ...state,
+      blocks: [userBlock({ id: 'u-system', text: 'Do the assigned slice', turnId: 't5' })],
+      tasks: [],
+      nonUserTurnIds: ['t5'],
+      turnTail: { ...state.turnTail!, turnId: 't5' },
+    };
+    await renderSettled(root, view(false));
+    const systemTail = container.querySelector('[data-turn-tail-state="failed"]')!;
+    expect([...systemTail.querySelectorAll('[data-error-action]')].map((button) => button.getAttribute('data-error-action'))).toEqual(['retry']);
+    expect(systemTail.querySelector('[data-turn-tail-recovery="continue"]')).not.toBeNull();
   });
 
   it('finishes reset restoration when a same-version delta lands before its frame', async () => {

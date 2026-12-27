@@ -27,6 +27,7 @@ function visit(pathname: string, key: string, options: {
   search?: string;
   hash?: string;
   replace?: boolean;
+  sessionPersistence?: 'saved';
 } = {}): NavHistoryEntry {
   return nav.recordNavigation({
     location: { pathname, key, search: options.search ?? '', hash: options.hash ?? '', state: options.state },
@@ -34,6 +35,7 @@ function visit(pathname: string, key: string, options: {
     action: options.action,
     label: options.label,
     replace: options.replace,
+    sessionPersistence: options.sessionPersistence,
   });
 }
 
@@ -62,6 +64,31 @@ afterEach(() => {
 });
 
 describe('Router-aligned visits', () => {
+  it('keeps temporary inbox navigation and snapshots in memory without persisting the session ID', async () => {
+    const { applyTemporaryInboxSnapshot } = await import('@kiki/session-core/settings/temporaryInboxState');
+    const { encodeConversationRef } = await import('@kiki/session-core/settings/sessionReadState');
+    const key = encodeConversationRef({ spaceKey: 'remote:lab', kind: 'session', id: 'transient-visit' });
+    applyTemporaryInboxSnapshot(new Set(), new Map([[key, {}]]));
+    try {
+      const first = visit('/new', 'first');
+      const temporary = visit('/p/lab/s/transient-visit/agent/reviewer', 'mid', { label: 'private preview' });
+      nav.saveUiSnapshot(temporary.visitId, { sessionId: 'transient-visit' });
+      const last = visit('/s/regular', 'last', { sessionPersistence: 'saved' });
+      expect(nav.getBackEntry()?.pathname).toBe(temporary.pathname);
+      expect(nav.getVisitDelta(first.visitId, last)).toBe(-2);
+      applyTemporaryInboxSnapshot(new Set([key]), new Map());
+      nav.saveUiSnapshot(last.visitId, { regular: true });
+      const raw = storage.getItem(storageKey)!;
+      expect(raw).not.toContain('transient-visit');
+      expect(raw).not.toContain('private preview');
+      expect(raw).toContain('/s/regular');
+      const persisted = JSON.parse(raw);
+      expect(persisted.entries[1]).toMatchObject({ visitId: temporary.visitId, missing: true, pathname: '' });
+      expect(persisted.snapshots.some((snapshot: { visitId: string }) => snapshot.visitId === temporary.visitId)).toBe(false);
+    } finally {
+      applyTemporaryInboxSnapshot(new Set([key]), new Map());
+    }
+  });
   it('notifies subscribers after PUSH, REPLACE, POP and clear have committed', () => {
     const observed: Array<{ revision: number; back: boolean; path?: string }> = [];
     const unsubscribe = nav.subscribeNavHistory(() => {
@@ -300,13 +327,13 @@ describe('visit snapshots', () => {
   it('evicts the least recently read or written snapshot beyond 100, not history metadata', () => {
     const visits: NavHistoryEntry[] = [];
     for (let i = 0; i < 100; i++) {
-      const entry = visit(`/s/example-${i}`, `key-${i}`);
+      const entry = visit(`/s/example-${i}`, `key-${i}`, { sessionPersistence: 'saved' });
       visits.push(entry);
       nav.saveUiSnapshot(entry.visitId, { index: i });
     }
     nav.getSnapshot(visits[0]!.visitId);
     nav.saveUiSnapshot(visits[1]!.visitId, { touched: true });
-    const newest = visit('/s/example-100', 'key-100');
+    const newest = visit('/s/example-100', 'key-100', { sessionPersistence: 'saved' });
     nav.saveUiSnapshot(newest.visitId, { index: 100 });
     expect(nav.getSnapshot(visits[2]!.visitId)).toBeUndefined();
     expect(nav.getSnapshot(visits[0]!.visitId)).toBeDefined();
@@ -321,6 +348,20 @@ describe('visit snapshots', () => {
 });
 
 describe('sessionStorage survivability', () => {
+  it('redacts an unknown deep link until its own read confirms saved, and never writes a known temporary visit', () => {
+    const unknown = visit('/s/unverified-session', 'u', { search: '?interaction=gate', label: 'unverified title' });
+    nav.saveUiSnapshot(unknown.visitId, { sessionId: 'unverified-session' });
+    expect(unknown.sessionPersistence).toBe('unknown');
+    expect(storage.getItem(storageKey)).not.toMatch(/unverified|interaction=gate/);
+    nav.confirmNavSessionPersistence('other-visit', unknown.pathname, 'saved');
+    expect(storage.getItem(storageKey)).not.toContain('unverified-session');
+    nav.confirmNavSessionPersistence('u', unknown.pathname, 'saved');
+    expect(storage.getItem(storageKey)).toContain('unverified-session');
+
+    const temporary = visit('/s/known-temporary', 'temp', { state: { ephemeral: true } });
+    expect(temporary.sessionPersistence).toBe('temporary');
+    expect(storage.getItem(storageKey)).not.toContain('known-temporary');
+  });
   it('restores sequence, forward entries, UI, and scroll after a confirmed reload', async () => {
     const a = visit('/activity', 'a');
     const b = visit('/usage', 'b');

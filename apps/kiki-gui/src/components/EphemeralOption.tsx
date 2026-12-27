@@ -1,8 +1,7 @@
 /**
  * The /new opt-in for a temporary conversation: kept out of history, search
- * and memory, deleted when it ends. Off by default; the choice holds for this
- * window only, so a fresh window never starts temporary unasked. Same switch
- * shape as the worktree option beside it.
+ * and memory, deleted when it ends. This choice follows the current draft
+ * while its window is open; a new draft starts with it off.
  */
 
 import { useI18n } from '../i18n';
@@ -11,15 +10,16 @@ import type { NewSessionDraftState } from './NewSessionDraft';
 export function EphemeralOption({ state }: { state: NewSessionDraftState }) {
   const { t } = useI18n();
   const checked = state.ephemeral;
+  const locked = state.busy || state.hasCreationIntent;
   return (
     <div data-new-ephemeral={checked || undefined} className="mt-2 flex min-w-0 flex-col items-start">
-      <label className={`inline-flex min-h-7 items-center gap-2 pointer-coarse:min-h-11 ${state.busy ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+      <label className={`inline-flex min-h-7 items-center gap-2 pointer-coarse:min-h-11 ${locked ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
         <input
           type="checkbox"
           data-new-ephemeral-toggle
           className="peer sr-only"
           checked={checked}
-          disabled={state.busy}
+          disabled={locked}
           aria-describedby={checked ? 'new-ephemeral-hint' : undefined}
           onChange={(event) => { state.setEphemeral(event.target.checked); }}
         />
@@ -35,7 +35,7 @@ export function EphemeralOption({ state }: { state: NewSessionDraftState }) {
             }`}
           />
         </span>
-        <span className={`text-[12px] leading-4 ${state.busy ? 'text-ink-faint' : checked ? 'text-ink' : 'text-ink-soft'}`}>
+        <span className={`text-[12px] leading-4 ${locked ? 'text-ink-faint' : checked ? 'text-ink' : 'text-ink-soft'}`}>
           {t('ephemeral.newToggle')}
         </span>
       </label>

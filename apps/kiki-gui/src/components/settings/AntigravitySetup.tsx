@@ -25,7 +25,7 @@ import { SettingsSegmented } from './SettingsPrimitives';
 import { EXECUTORS_QUERY_KEY } from './profileEditor/engines';
 import { isImeKeyEvent } from '../../lib/shortcuts';
 
-export const ANTIGRAVITY_ID = 'antigravity-acp';
+import { ANTIGRAVITY_ID } from '../../lib/engineDiscovery';
 
 function binariesKey(instanceId?: string) {
   return instanceId === undefined
@@ -557,8 +557,8 @@ function AntigravitySignIn({
       setNow(Date.now());
       setPasteValue('');
       await openPage(result.auth_url);
-    } catch (failure) {
-      setError(errorText(locale, failure));
+    } catch (error) {
+      setError(errorText(locale, error));
     } finally { setWorking(null); }
   };
 
@@ -581,8 +581,8 @@ function AntigravitySignIn({
       }
       if (!outcome.retryable) setPending(null);
       setError(t(loginOutcomeKey(outcome, activeFlowKind)), outcome.message);
-    } catch (failure) {
-      setError(errorText(locale, failure));
+    } catch (error) {
+      setError(errorText(locale, error));
     } finally { setWorking(null); }
   };
 
@@ -601,8 +601,8 @@ function AntigravitySignIn({
     try {
       await client.logoutAntigravity(instanceId);
       onProfileChanged(undefined, false);
-    } catch (failure) {
-      setError(errorText(locale, failure));
+    } catch (error) {
+      setError(errorText(locale, error));
     } finally { setWorking(null); }
   };
 

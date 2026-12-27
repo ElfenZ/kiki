@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import type {
   DeferredAppendTiming,
@@ -8,12 +8,10 @@ import type {
   QuestionAnswer,
 } from '@kiki/protocol';
 import { SessionController, createViewState, type SessionViewState } from '@kiki/session-core/session';
-import { sessionAttentionCursor } from '@kiki/session-core/sessions';
 import { API_CODES, isSessionLockedMessage } from '@kiki/session-core/transport';
 
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
-import { commitPendingConversationOpen } from '../../lib/conversationOpen';
 import { pushActionableModelOrErrorToast } from '../../lib/modelConfigError';
 import { pushToast } from '../../lib/toasts';
 import { useControllerRegistry, useOptionalConnection } from '../../state/connection';
@@ -63,16 +61,21 @@ export function useMobileSessionStream(
     () => new SessionController(client.sessions, client.sessionView(sessionId), sessionId, { scopeId }),
     [client, sessionId, scopeId],
   );
-  const [controller, setController] = useState<SessionController | null>(null);
+  // A lease remembers what it was taken for: the render right after a switch
+  // must not read the previous conversation's state as this one.
+  const [held, setHeld] = useState<{ controller: SessionController; client: KikiClient; sessionId: string; scopeId: string } | null>(null);
+  const controller = held !== null && held.client === client && held.sessionId === sessionId && held.scopeId === scopeId
+    ? held.controller
+    : null;
   const emptyState = useMemo(() => createViewState(sessionId), [sessionId]);
 
   useLayoutEffect(() => {
     const lease = registry.acquire(sessionId, client, createController, 'main');
-    setController(lease.controller);
+    setHeld({ controller: lease.controller, client, sessionId, scopeId });
     return () => {
       lease.release();
     };
-  }, [client, createController, registry, sessionId]);
+  }, [client, createController, registry, sessionId, scopeId]);
 
   const subscribe = useCallback(
     (listener: () => void) => (controller === null ? NOOP_UNSUBSCRIBE : controller.subscribe(listener)),
@@ -80,15 +83,6 @@ export function useMobileSessionStream(
   );
   const getSnapshot = useCallback(() => controller?.getState() ?? emptyState, [controller, emptyState]);
   const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-
-  useEffect(() => {
-    if (!state.loaded || state.session === undefined) return;
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-    commitPendingConversationOpen(
-      { spaceKey, kind: 'session', id: sessionId },
-      sessionAttentionCursor(state.session),
-    );
-  }, [sessionId, spaceKey, state.loaded, state.session]);
 
   const loadOlder = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
     if (controller === null || loadingOlder || !state.hasMoreHistory) return false;

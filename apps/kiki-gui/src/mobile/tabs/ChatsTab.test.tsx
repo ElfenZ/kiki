@@ -45,6 +45,7 @@ function makeItem(overrides: Partial<UnifiedInboxItem> & { sessionId: string; ti
     unread: overrides.unread ?? false,
     needsYou: overrides.needsYou ?? false,
     preview: overrides.preview,
+    ephemeral: overrides.ephemeral,
   };
 }
 
@@ -93,6 +94,53 @@ it('opens Needs You details on the originating thread and raw interaction, inclu
 });
 
 describe('ChatsTab pagination and multi-space search', () => {
+  it('marks temporary rows, never archives their session and keeps them out of search', async () => {
+    const calls: string[] = [];
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    containers.push(container);
+
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <ChatsTab
+            spaceLabel="All spaces"
+            spaceStatusTone="online"
+            items={[
+              makeItem({ sessionId: 's-temp-done', title: 'Temp finished', ephemeral: true, unread: true, triageClass: 'active' }),
+              makeItem({ sessionId: 's-temp-wait', title: 'Temp waiting', ephemeral: true, needsYou: true, reason: 'approval', triageClass: 'active' }),
+              makeItem({ sessionId: 's-temp-read', title: 'Temp out of inbox', ephemeral: true }),
+              makeItem({ sessionId: 's-kept', title: 'Temp named but saved' }),
+            ]}
+            showSpaceTag={false}
+            onOpenSpaceSheet={() => {}}
+            onOpenItem={(item) => { calls.push(`open:${item.sessionId}`); }}
+            onMarkRead={(item) => { calls.push(`read:${item.sessionId}`); }}
+            onArchive={(item) => { calls.push(`archive:${item.sessionId}`); }}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const row = (id: string) => container.querySelector<HTMLButtonElement>(`[data-mobile-chat-row="${id}"]`);
+    const actions = (id: string) => row(id)!.parentElement!;
+    expect(row('s-temp-done')?.querySelector('[data-ephemeral-mark]')).not.toBeNull();
+    expect(row('s-kept')?.querySelector('[data-ephemeral-mark]')).toBeNull();
+    expect(actions('s-temp-done').querySelector('[data-mobile-chat-archive="inbox"]')).not.toBeNull();
+    expect(actions('s-temp-wait').querySelector('[data-mobile-chat-archive]')).toBeNull();
+    expect(actions('s-temp-read').querySelector('[data-mobile-chat-archive]')).toBeNull();
+    expect(actions('s-kept').querySelector('[data-mobile-chat-archive="session"]')).not.toBeNull();
+    await act(async () => { row('s-temp-done')!.click(); });
+    expect(calls).toEqual(['open:s-temp-done']);
+
+    await act(async () => { container.querySelector<HTMLButtonElement>('header button:last-of-type')!.click(); });
+    await act(async () => { setNativeInputValue(container.querySelector<HTMLInputElement>('input[type="search"]')!, 'temp'); });
+    expect(row('s-temp-done')).toBeNull();
+    expect(row('s-kept')).not.toBeNull();
+  });
+
   it('loads older conversations beyond the initial page via onLoadMore', async () => {
     let loadMoreCount = 0;
     const container = document.createElement('div');

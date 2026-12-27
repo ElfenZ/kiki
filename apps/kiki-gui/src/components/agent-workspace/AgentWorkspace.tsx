@@ -84,6 +84,7 @@ import { useInteractionTray } from './useInteractionTray';
 import { useConversationQueue } from './useConversationQueue';
 import { useQueueEditState } from './useQueueEditor';
 import { useMessageRewrites } from './useMessageRewrites';
+import { StoppedPromptSeat } from '../message/StoppedPromptSeat';
 import { useComposerWorking } from '../composerWorking';
 import type { ContextMeterUsage } from '../ContextMeter';
 import { InteractionPlacementContext } from '../Interactions';
@@ -174,6 +175,7 @@ export interface AgentWorkspaceProps {
   readonly forest: AgentForest;
   readonly navigation: AgentWorkspaceNavigation;
   readonly railOpen: boolean;
+  readonly railOpenIntent?: object;
   readonly focusedAgentId?: string;
   readonly onInspectSurface?: () => void;
   /** True where the rail floats over the conversation. Below lg the rail is
@@ -848,6 +850,7 @@ function ChildAgentWorkspace({
   forest,
   navigation,
   railOpen,
+  railOpenIntent,
   focusedAgentId,
   onInspectSurface,
   railIsOverlay,
@@ -958,6 +961,8 @@ function ChildAgentWorkspace({
     onBeforeFlushUnmount: queueEditor.restoreBeforeUnmount,
     mountHost: 'dock',
     storageKey: draftKey,
+    draftPersistence: sessionState.session === undefined ? undefined
+      : sessionState.session.ephemeral === true || sessionState.session.ephemeral_save_pending === true ? 'temporary' : 'saved',
     sendScope,
     visible: transcriptVisible,
     sessionState,
@@ -1628,7 +1633,11 @@ function ChildAgentWorkspace({
     try {
       if (runningAgentTask !== undefined) await client.stopAgentTask(sessionId, ownerAgentId, runningAgentTask.id);
       else if (externalExecutor) await klient.session(sessionId).agent(agentId).cancelExecution();
-      else await klient.session(sessionId).agent(agentId).cancel();
+      // A branch's own prompt is stopped through the controller, which reports
+      // whether it can be edited again; anything else is a plain cancel.
+      else if (nativeBranch && controller !== null && controller.getAgentState(agentId).abortablePromptId !== undefined) {
+        await controller.abortActive(agentId);
+      } else await klient.session(sessionId).agent(agentId).cancel();
     } catch (error) {
       pushToast({
         tone: 'error',
@@ -2090,6 +2099,15 @@ function ChildAgentWorkspace({
             <p className="px-1 text-[12px] text-ink-faint">{t('subagent.runtimeModesExternal')}</p>
           </ConversationDockColumn>
         ) : null}
+        <StoppedPromptSeat
+          controller={controller}
+          sessionId={sessionId}
+          agentId={agentId}
+          loadAttachments={loadMessageEditAttachments}
+          busy={headerBusy}
+          held={queueEdit !== null || agentState.pendingInteraction !== 'none'}
+          disabled={sendDisabled}
+        >
         <Composer
           {...core.composerProps}
           variant={nativeBranch ? (embedded ? 'branch-embedded' : 'branch') : 'subagent'}
@@ -2133,11 +2151,12 @@ function ChildAgentWorkspace({
           abortPending={stoppingTaskId !== null}
           secondaryQueriesReady={agentState.loaded || agentLiveState.blocks.length > 0}
         />
+        </StoppedPromptSeat>
       </div>}
       rail={railOpen ? (
         <WorkspaceInspector
           controller={controller} sessionState={sessionState} surfaceAgentId={agentId}
-          focusedAgentId={focusedAgentId} onInspectSurface={onInspectSurface}
+          focusedAgentId={focusedAgentId} onInspectSurface={onInspectSurface} openIntent={railOpenIntent}
           onOpenFile={(path) => { (ambientMediaPreview ?? effectivePreviewRef.current)?.openFile(path); }}
           onResolveApproval={timelineActions.resolveApproval}
           className={`app-rail ${railOpen ? 'open' : ''}`} state={agentState} forest={forest}

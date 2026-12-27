@@ -5,7 +5,6 @@ import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 're
 
 import type { Session } from '@kiki/protocol';
 import {
-  buildUnifiedInbox,
   hasSemanticAttentionCursor,
   isConversationUnread,
   mergeSessionFirstPage,
@@ -18,7 +17,6 @@ import {
 } from '@kiki/session-core/sessions';
 import {
   encodeConversationRef,
-  markConversationSeen,
   writeLayoutPreferences,
 } from '@kiki/session-core/settings';
 
@@ -44,6 +42,7 @@ import {
   spaceScopeToKey,
   useMultiSpaceSessions,
 } from '../lib/useMultiSpaceSessions';
+import { useInboxTriageState } from '../lib/useInboxTriageState';
 import { useAppearancePacks } from '../lib/skins/useAppearancePacks';
 import { useUserSkins } from '../lib/skins/useUserSkins';
 import { useSpacePreferencesFrame } from '../lib/spacePreferences';
@@ -148,6 +147,7 @@ function projectChatItemsFromEntries(
       workspaceId: session.workspace_id,
       workspaceName: entry.workspaceName,
       sessionId: session.id,
+      ephemeral: session.ephemeral === true || undefined,
       title: session.title?.trim() || fallbackTitle,
       reason: pending !== 'none' ? pending : session.busy ? 'running' : 'completed',
       at: session.updated_at,
@@ -344,20 +344,44 @@ export function MobileAppShell() {
     [activeScope, allEntries],
   );
 
-  const globalInbox = useMemo(
-    () => buildUnifiedInbox(allEntries, seenMap, {}),
-    [allEntries, seenMap],
-  );
-  const scopedInbox = useMemo(
-    () => buildUnifiedInbox(scopedEntries, seenMap, {}),
-    [scopedEntries, seenMap],
-  );
+  // Same controller as the desktop sidebar, fed with `inboxSources` so badges,
+  // the Needs-you sheet and the chat list see temporary conversations too.
+  const inboxTriage = useInboxTriageState({
+    sources: multiSpace.inboxSources,
+    currentSpaceKey: multiSpace.localSpaceKey,
+    spaceScope: activeScope,
+  });
+  const scopedInbox = inboxTriage.inbox;
+  const globalInbox = inboxTriage.allSpacesInbox;
 
-  // Full conversation list for ChatsTab (including read conversations, newest first).
-  const allChatItems = useMemo<readonly UnifiedInboxItem[]>(
-    () => projectChatItemsFromEntries(scopedEntries, seenMap, t('mobile.chats.title')),
-    [scopedEntries, seenMap, t],
-  );
+  // Full conversation list for ChatsTab (including read conversations, newest
+  // first). A phone has no separate Temporary block, so every live temporary
+  // conversation is listed here too: leaving the inbox must not strand it. A
+  // saved copy wins over a stale temporary one.
+  const allChatItems = useMemo<readonly UnifiedInboxItem[]>(() => {
+    const fallbackTitle = t('mobile.chats.title');
+    const listed = projectChatItemsFromEntries(scopedEntries, seenMap, fallbackTitle);
+    const listedKeys = new Set(listed.map((item) => item.encodedKey));
+    const temporaryEntries = entriesFromSources(multiSpace.inboxSources).filter(
+      (entry) => entry.kind === 'session'
+        && entry.session.ephemeral === true
+        && matchesSpaceScope(activeScope, entry.spaceKey),
+    );
+    if (temporaryEntries.length === 0) return listed;
+    // Read state of a temporary conversation lives in the inbox, not in the
+    // saved marks: a row the inbox no longer holds counts as read.
+    const held = new Map(
+      [...scopedInbox.active, ...scopedInbox.working].map((item) => [item.encodedKey, item]),
+    );
+    const temporary = projectChatItemsFromEntries(temporaryEntries, seenMap, fallbackTitle)
+      .filter((item) => !listedKeys.has(item.encodedKey))
+      .map((item): UnifiedInboxItem => {
+        const pending = held.get(item.encodedKey);
+        if (pending === undefined) return { ...item, unread: false, triageClass: 'settled' };
+        return { ...pending, title: pending.title.trim() || fallbackTitle };
+      });
+    return [...listed, ...temporary].toSorted((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  }, [activeScope, multiSpace.inboxSources, scopedEntries, scopedInbox.active, scopedInbox.working, seenMap, t]);
 
   const hasMoreChats = useMemo(() => {
     if (matchesSpaceScope(activeScope, multiSpace.localSpaceKey) && sessionsQuery.hasNextPage) {
@@ -459,6 +483,7 @@ export function MobileAppShell() {
   const openItem = useCallback(
     (item: UnifiedInboxItem, target?: ActivityThreadTarget) => {
       beginExplicitConversationOpen(item.ref, item.attentionCursor, {
+        persistence: item.ephemeral === true ? 'temporary' : 'saved',
         syncLegacy: !item.isRemote,
       });
       void navigate(mobileChatPath(item.spaceKey, item.sessionId, target));
@@ -602,8 +627,12 @@ export function MobileAppShell() {
                     onSearch={searchChatItems}
                     onOpenSpaceSheet={() => { setSpaceSheetOpen(true); }}
                     onOpenItem={openItem}
-                    onMarkRead={(item) => { markConversationSeen(item.ref, item.attentionCursor); }}
-                    onArchive={(item) => { void archiveItem(item); }}
+                    onMarkRead={inboxTriage.markItemRead}
+                    onArchive={(item) => {
+                      // A temporary conversation is only taken off the inbox, never archived.
+                      if (item.ephemeral === true) inboxTriage.archiveItem(item);
+                      else void archiveItem(item);
+                    }}
                     onOpenNavDrawer={() => { setNavDrawerOpen(true); }}
                   />
                 }

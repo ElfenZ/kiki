@@ -7,10 +7,12 @@ import {
   IAgentBlobService,
   IAgentContextMemoryService,
   IAgentConversationUndoService,
+  IAgentLifecycleService,
   IAgentProfileService,
   IAgentPromptService,
   IConfigService,
   IEventService,
+  IWireService,
   ISessionAgentProfileCatalog,
   ISessionHistoryMutationService,
   ISessionMetadata,
@@ -35,8 +37,10 @@ import { onUnexpectedError } from '@kiki/agent-core-v2/_base/errors/unexpectedEr
 import { externalExecutorKey, externalStateForGeneration } from '@kiki/agent-core-v2/agent/execution/externalExecutorOps';
 import { IAgentStateService } from '@kiki/agent-core-v2/agent/state/agentState';
 import { validatePromptRuntimeControls } from '@kiki/agent-core-v2/agent/prompt/runtimeControls';
+import { IModelService } from '@kiki/agent-core-v2/kosong/model/model';
 
-import type { EditMessageRequest, RegenerateMessageRequest, PromptExecutionOverrides, PromptSubmission } from '@kiki/protocol';
+import type { EditMessageRequest, RegenerateMessageRequest, PromptExecutionOverrides, PromptSubmission, StoppedPromptResponse } from '@kiki/protocol';
+import { inspectStoppedPrompt, isLatestEndedTurn, isStoppedTurn, nonPreemptiveBusyReason, turnHasNoEffectiveProgress } from './stoppedPrompt';
 import { contentToCoreParts } from '../../lib/promptMedia';
 import { ensurePromptAuthReady } from '../../lib/promptAuth';
 import type { TranscriptService } from '../transcript/transcriptService';
@@ -268,6 +272,30 @@ export async function replayMessageOperation(
   return { handle };
 }
 
+export async function readStoppedPrompt(
+  deps: MessageActionDeps,
+  session: ISessionScopeHandle,
+  agentId: string,
+  promptId: string,
+  signal: AbortSignal,
+): Promise<StoppedPromptResponse> {
+  const agent = session.accessor.get(IAgentLifecycleService).get(agentId);
+  if (agent === undefined) return { kind: 'unavailable' };
+  const proof = await inspectStoppedPrompt(deps.transcriptService, session, agent, promptId, signal);
+  if (proof.kind !== 'retrieve' || proof.turn_id === undefined || proof.user_message_id === undefined) return proof;
+  if (agent.accessor.get(IAgentProfileService).data().driver === 'external') return proof;
+  if (agentId !== MAIN_AGENT_ID && (await session.accessor.get(ISessionMetadata).read()).agents?.[agentId]?.labels?.['branch'] !== 'true') return proof;
+  const expectedCursor = await deps.broadcaster.getCursor(session.id);
+  const transcript = deps.transcriptService.forSessionLive(session.id)?.getAgent(agent.id);
+  const turn = transcript?.getTurn(`t${proof.turn_id}`);
+  if (transcript === undefined || turn === undefined || !isStoppedTurn(agent, transcript, turn, promptId, proof.user_message_id) ||
+      !isLatestEndedTurn(agent, proof.turn_id, 'cancelled') || nonPreemptiveBusyReason(session, agent) !== undefined) return proof;
+  const history = agent.accessor.get(IAgentContextMemoryService).get();
+  const original = history.slice(liveUndoBoundaryIndex(history)).findLast(isUndoAnchor);
+  if (original?.id !== proof.user_message_id || agent.accessor.get(IAgentConversationUndoService).availability().maxTurns < 1) return proof;
+  return { ...proof, kind: 'edit', turn_id: proof.turn_id, user_message_id: proof.user_message_id, expected_cursor: expectedCursor };
+}
+
 async function rewriteMessage(
   deps: MessageActionDeps,
   session: ISessionScopeHandle,
@@ -277,6 +305,10 @@ async function rewriteMessage(
   resolvedContent?: PromptSubmission['content'],
 ): Promise<MessageActionResult> {
   const action = resolvedContent === undefined ? 'regenerate' : 'edit_resend';
+  const stopped = 'content' in body ? body.stopped_prompt : undefined;
+  const failedTurnId = 'content' in body ? undefined : body.expected_failed_turn_id;
+  const expectedTurnId = stopped?.turn_id ?? failedTurnId;
+  const conditional = expectedTurnId !== undefined;
   const id = body.operation_id ?? randomUUID();
   const fingerprint = actionFingerprint(action, targetMessageId, body);
   const prompt = agent.accessor.get(IAgentPromptService);
@@ -321,10 +353,27 @@ async function rewriteMessage(
     const validateCursor = () =>
       assertCursor(deps.broadcaster, session.id, body.expected_cursor, agent.id, {
         core: deps.core,
-        verifyTargetUnchanged,
+        verifyTargetUnchanged: conditional ? undefined : verifyTargetUnchanged,
       });
+    const assertIdle = () => {
+      const reason = nonPreemptiveBusyReason(session, agent);
+      if (reason !== undefined) throw busy(reason);
+    };
+    const expectedModel = failedTurnId === undefined ? undefined : body.model;
+    const assertExpectedModel = () => {
+      if (expectedModel === undefined) return;
+      const profile = agent.accessor.get(IAgentProfileService);
+      const actual = profile.getModel();
+      const native = profile.data().driver !== 'external';
+      const models = agent.accessor.get(IModelService);
+      const canonical = (model: string) => native ? models.resolveId(model) ?? model : model;
+      if (actual === '' || canonical(actual) !== canonical(expectedModel)) {
+        unavailable(action, targetMessageId, 'model_changed_since_switch', 'user');
+      }
+    };
     const preparePlan = async () => {
       await validateCursor();
+      assertExpectedModel();
       const entries = await loadMessageHistoryEntries(deps.core, session.id, agent);
       const target = requireTarget(entries, session.id, targetMessageId);
       if (branch && target.contextMessage.inheritedSeed === true) {
@@ -337,19 +386,57 @@ async function rewriteMessage(
       const original = await locateLiveUser(agent, userEntry, action);
       const turns = undoCountFrom(agent, original);
       const userMessageId = original.id ?? userEntry.message.id;
-      const execution = await prepareExecutionOverrides(agent, body);
+      const execution = await prepareExecutionOverrides(agent, expectedModel === undefined ? body : { ...body, model: undefined });
       validatePromptRuntimeControls(agent.accessor, execution);
       await assertRewriteLaunchPrerequisites(session, agent, body, execution);
       return { original, turns, userMessageId, execution };
     };
     const committed = await withTargetAgentRewriteGate(session, agent.id, async () => {
-      await preparePlan();
-      const quiesced: QuiesceTargetAgentResult = await quiesceTargetAgentForHistoryMutation(session, agent, {
-        validateCursor,
-        reason: 'Stopped for message rewrite',
-      });
+      let quiesced: QuiesceTargetAgentResult;
+      if (conditional) {
+        const lease = await session.accessor.get(ISessionHistoryMutationService).acquire();
+        quiesced = { lease, release: () => lease.dispose() };
+      } else {
+        await preparePlan();
+        quiesced = await quiesceTargetAgentForHistoryMutation(session, agent, {
+          validateCursor,
+          reason: 'Stopped for message rewrite',
+        });
+      }
       try {
+        if (conditional) assertIdle();
         const plan = await preparePlan();
+        let assertNonPreemptive: (() => void) | undefined;
+        if (conditional) {
+          const store = deps.transcriptService.forSessionLive(session.id, { tailFirst: true });
+          await deps.transcriptService.ensureAgentHistory(session.id, agent.id, { tailFirst: true });
+          await agent.accessor.get(IWireService).flush();
+          assertNonPreemptive = () => {
+            assertIdle();
+            assertExpectedModel();
+            const transcript = store?.getAgent(agent.id);
+            const turn = transcript?.getTurn(`t${expectedTurnId}`);
+            if (plan.turns !== 1 || turn === undefined || transcript === undefined ||
+                agent.accessor.get(IAgentContextMemoryService).get().findLast(isUndoAnchor) !== plan.original ||
+                !isLatestEndedTurn(agent, expectedTurnId, stopped === undefined ? 'failed' : 'cancelled')) {
+              unavailable(action, targetMessageId, 'turn_changed', 'user');
+            }
+            if (stopped !== undefined) {
+              if (agent.accessor.get(IAgentProfileService).data().driver === 'external' ||
+                  !isStoppedTurn(agent, transcript, turn, stopped.prompt_id, plan.userMessageId)) {
+                unavailable(action, targetMessageId, 'stopped_turn_changed', 'user');
+              }
+            } else {
+              const userId = turn.promptId === undefined ? turn.message?.messageId
+                : transcript.getPrompt(turn.promptId)?.userMessageId ?? turn.message?.messageId;
+              if (turn.state !== 'failed' || userId !== plan.userMessageId || !turnHasNoEffectiveProgress(turn, transcript)) {
+                unavailable(action, targetMessageId, 'failed_turn_changed', 'user');
+              }
+            }
+          };
+          await validateCursor();
+          assertNonPreemptive();
+        }
         let { origin, content } = plan.original;
         if (resolvedContent !== undefined) {
           const input = contentToCoreParts(resolvedContent);
@@ -365,10 +452,11 @@ async function rewriteMessage(
         const handle = await prompt.enqueue({
           id, userMessageId: plan.userMessageId, message: replacement, retryFingerprint: fingerprint,
           execution: plan.execution, deferredDisabledTools: body.disabled_tools,
-          priority: 'front',
+          priority: 'front', waitForLaunch: conditional ? false : undefined,
           historyMutationLease: activeLease, alreadyMaterialized: true, parentReceiptManaged: branch,
           commitHistoryRewrite: async (record) => {
-            await agent.accessor.get(IAgentConversationUndoService).undo(plan.turns, activeLease, record);
+            if (conditional) await validateCursor();
+            await agent.accessor.get(IAgentConversationUndoService).undo(plan.turns, activeLease, record, assertNonPreemptive);
             const pending: PendingRewriteReconcile = {
               sessionId: session.id,
               agentId: agent.id,

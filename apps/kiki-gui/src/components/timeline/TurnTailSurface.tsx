@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react';
 
 import type { SessionInterruptedWork } from '@kiki/protocol';
 import {
+  classifyTransientTurnFailure,
   resolveRecoverableInterruption,
   type TurnReplyGap,
   type TurnTailInfo,
@@ -9,9 +10,12 @@ import {
 } from '@kiki/session-core/session';
 import type { I18nKey } from '@kiki/session-core/i18n';
 import { useI18n } from '../../i18n';
+import type { FailedRunRecoveryResult } from '../../lib/failedRunRecovery';
 import { decodeFullDiagnostic } from '../agent-panel/failureText';
 import { RelativeTime } from '../RelativeTime';
 import { ActivityRow } from './ActivityRow';
+import { isRecoveryLocked, useRecoveryAttempt } from './recoveryAttempts';
+import { useRecoveryNote } from './subagentRecovery';
 import { TimelineErrorCallout, type TimelineErrorAction } from './TimelineErrorCallout';
 import { TurnFootnote } from './TurnFootnote';
 
@@ -21,6 +25,10 @@ const CANCELLATION_LABEL_KEY = {
   recovery: 'transcript.interruptedByRestart',
   unknown: 'transcript.interrupted',
 } as const satisfies Record<NonNullable<TurnTailInfo['cancellation']>, I18nKey>;
+
+const SPECIALISED_CATEGORIES: ReadonlySet<string> = new Set(
+  ['capacity', 'rate_limit', 'quota', 'context_limit', 'auth', 'permission'],
+);
 
 export interface TurnTailSurfaceProps {
   readonly agentId: string;
@@ -39,6 +47,19 @@ export interface TurnTailSurfaceProps {
   readonly retryDisabled?: boolean;
   readonly resumeDisabled?: boolean;
   readonly recoveringInterruption?: boolean;
+  /**
+   * A transient upstream failure's one retry. Such a card offers nothing else
+   * that redoes the turn, so without this it shows no retry at all.
+   */
+  readonly transientRecovery?: {
+    readonly key: string;
+    readonly kind: 'retry' | 'continue';
+    /** A dispatched agent always picks up in its own context, never by resending text. */
+    readonly resumesAgent?: boolean;
+    readonly submit: () => Promise<FailedRunRecoveryResult>;
+    /** Present where this agent's model can be changed before redoing the run. */
+    readonly switchModel?: (anchor: HTMLElement) => void;
+  };
   readonly onContinueFailed?: () => void;
   readonly onRetryFailed?: (failedUserBlock: UserBlock | undefined) => void;
   readonly onRestoreDraft?: () => void;
@@ -77,6 +98,7 @@ export const TurnTailSurface = memo(function TurnTailSurface({
   retryDisabled = false,
   resumeDisabled = false,
   recoveringInterruption = false,
+  transientRecovery,
   onContinueFailed,
   onRetryFailed,
   onRestoreDraft,
@@ -107,6 +129,9 @@ export const TurnTailSurface = memo(function TurnTailSurface({
     [tail?.state, tail?.error, tail?.errorDetails],
   );
 
+  const { attempt, run: submitRecovery } = useRecoveryAttempt(transientRecovery?.key ?? '');
+  const recoveryNote = useRecoveryNote(attempt);
+
   if (busy) return null;
 
   const isFailed = tail?.state === 'failed';
@@ -136,7 +161,53 @@ export const TurnTailSurface = memo(function TurnTailSurface({
       canFaithfullyRetryUserBlock(failedTurnUserBlock, allowRegenerate)
     );
 
-    if (canMutate) {
+    // Capacity, quota, auth and context failures keep their own actions, whatever status they carry.
+    const transient = !SPECIALISED_CATEGORIES.has(category) &&
+      classifyTransientTurnFailure(tail.error, tail.errorDetails) !== undefined;
+    if (transient) {
+      if (!readOnly && transientRecovery !== undefined) {
+        const sending = attempt === 'submitting';
+        const sent = attempt === 'submitted';
+        actions.push({
+          id: 'retry',
+          label: sending
+            ? t('transcript.retry.submitting')
+            : sent ? t('transcript.retry.submitted') : t('transcript.error.retry'),
+          title: transientRecovery.resumesAgent === true
+            ? t('transcript.retry.agentTitle')
+            : transientRecovery.kind === 'continue'
+              ? t('transcript.retry.keepProgressTitle')
+              : t('transcript.retry.turnTitle'),
+          onClick: () => { submitRecovery(transientRecovery.submit); },
+          primary: true,
+          disabled: retryDisabled || isRecoveryLocked(attempt),
+          busy: sending,
+          dataAttr: 'data-turn-tail-retry-now',
+          attrs: { 'data-turn-tail-recovery': transientRecovery.kind },
+        });
+        const { switchModel } = transientRecovery;
+        if (switchModel !== undefined) {
+          actions.push({
+            id: 'switch-retry',
+            label: t('transcript.retry.switchModel'),
+            title: t('transcript.retry.switchModelTitle'),
+            onClick: () => undefined,
+            onClickFrom: switchModel,
+            disabled: retryDisabled || isRecoveryLocked(attempt),
+            dataAttr: 'data-turn-tail-switch-retry',
+          });
+        }
+      } else if (canMutate && hasDraftRestore && onRestoreDraft !== undefined) {
+        // Nothing can be resent safely; handing the text back still can.
+        actions.push({
+          id: 'restore-draft',
+          label: t('transcript.error.restoreDraft'),
+          onClick: onRestoreDraft,
+          primary: true,
+          dataAttr: 'data-turn-tail-retry',
+        });
+      }
+    } else if (canMutate) {
       const canSwitchModel = (category === 'capacity' || category === 'rate_limit' || category === 'quota') && onOpenModelPicker !== undefined;
       const canOpenProvider = category === 'auth' && onOpenProviderSettings !== undefined;
       const canCompact = category === 'context_limit' && onCompactContext !== undefined;
@@ -248,6 +319,7 @@ export const TurnTailSurface = memo(function TurnTailSurface({
           createdAt={tail.endedAt}
           announce={announceNew}
           actions={actions}
+          note={transient ? recoveryNote : undefined}
           rawOpen={errorOpen}
           onToggleRawOpen={onToggleErrorOpen}
         />
@@ -314,7 +386,7 @@ export const TurnTailSurface = memo(function TurnTailSurface({
               onClick={onResumeStopped}
               disabled={resumeDisabled}
               title={t('transcript.resumeTitle')}
-              className="inline-flex min-h-7 min-w-7 cursor-pointer items-center rounded-[6px] border border-hairline bg-paper px-2 text-[12px] leading-[16px] font-normal text-ink-soft transition-colors hover:border-hairline-strong hover:bg-ink/[0.04] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink disabled:cursor-default disabled:opacity-55 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+              className="inline-flex min-h-7 min-w-7 shrink-0 cursor-pointer items-center justify-center rounded-[6px] border border-hairline bg-paper px-2 text-[12px] leading-[16px] font-normal whitespace-nowrap text-ink-soft transition-colors hover:border-hairline-strong hover:bg-ink/[0.04] hover:text-ink focus-visible:outline-2 focus-visible:outline-selected-ink disabled:cursor-default disabled:opacity-55 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             >
               {t('transcript.resume')}
             </button>

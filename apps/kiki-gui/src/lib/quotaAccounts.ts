@@ -5,6 +5,9 @@
  */
 
 import type { Locale } from '@kiki/session-core/i18n';
+import type { ExecutorCatalogItem, ExecutorDiscoveryResponse } from '@kiki/protocol';
+
+import { ANTIGRAVITY_ID, discoveryOf } from './engineDiscovery';
 
 import {
   compactQuotaMeterLabel,
@@ -13,7 +16,7 @@ import {
   formatWindowPeriod,
   groupHarnessQuotaReadings,
   isEngineInQuotaScope,
-  isSourceRefreshable,
+  pluginQuotaRefreshAfter,
   meterRemainingPercent,
   pluginQuotaSnapshotStatus,
   type PluginHarnessQuotaSnapshot,
@@ -22,6 +25,9 @@ import {
   type QuotaEngineScope,
 } from './providerQuota';
 import { meterPrimaryReading, normalizeMeterLabel } from '../components/usage/quota/quotaModel';
+import { asConfigRecord, configuredEngineDescriptors } from '../components/settings/profileEditor/engines';
+
+export const OFFICIAL_ANTIGRAVITY_QUOTA = `official:${ANTIGRAVITY_ID}`;
 
 export type QuotaAccountStatus = 'ready' | 'stale' | 'unqueried' | 'empty' | 'error' | 'signed_out';
 
@@ -46,8 +52,17 @@ export interface QuotaAccount {
   readonly windows: readonly QuotaAccountWindow[];
   readonly updatedAt?: string;
   /** Set when a manual read is allowed for this account right now or later. */
-  readonly read?: { readonly kind: 'native' | 'plugin'; readonly sourceId: string; readonly locked: boolean };
+  readonly read?: {
+    readonly kind: 'native' | 'plugin';
+    readonly sourceId: string;
+    readonly refreshAfter?: number;
+    readonly automaticRefreshAfter?: number;
+  };
   readonly source: ProviderQuotaSource;
+}
+
+export function isQuotaAccountReadLocked(target: NonNullable<QuotaAccount['read']>, now: number): boolean {
+  return target.refreshAfter !== undefined && target.refreshAfter > now;
 }
 
 export interface SelectQuotaAccountsInput {
@@ -55,6 +70,9 @@ export interface SelectQuotaAccountsInput {
   /** Undefined while settings are unknown (loading or unreadable): no engine is listed then. */
   readonly engineScope: QuotaEngineScope | undefined;
   readonly configRaw: Readonly<Record<string, unknown>> | undefined;
+  readonly discovery: ExecutorDiscoveryResponse | undefined;
+  readonly executors: readonly ExecutorCatalogItem[];
+  readonly antigravityLogin: Readonly<Record<string, { readonly signedIn: boolean; readonly expired: boolean }>>;
   readonly pluginSources: readonly PluginHarnessQuotaSnapshot[];
   readonly signedOut: ReadonlySet<string>;
   readonly locale: Locale;
@@ -86,8 +104,27 @@ function nativeWindow(meter: ProviderQuotaMeter, sourceStale: boolean, locale: L
   };
 }
 
+export function isAntigravityQuotaExecutor(raw: SelectQuotaAccountsInput['configRaw'], id: string): boolean {
+  return id === ANTIGRAVITY_ID || executorInstance(raw, id)?.['source_executor'] === ANTIGRAVITY_ID;
+}
+
+function executorInstance(raw: SelectQuotaAccountsInput['configRaw'], id: string) {
+  return asConfigRecord(asConfigRecord(raw?.['agent_executor_instances'])?.[id]);
+}
+
+export function isPluginQuotaTarget(source: ProviderQuotaSource): boolean {
+  return source.kind === 'provider' && source.id.startsWith('plugin-quota:');
+}
+
+/** The server emits this row when a provider plugin lists no usable account. */
+export function isPluginQuotaPlaceholder(source: ProviderQuotaSource): boolean {
+  return isPluginQuotaTarget(source) && /^plugin-quota:[^/]+\/[^/]+:signin$/.test(source.id);
+}
+
 function nativeAccount(source: ProviderQuotaSource, input: SelectQuotaAccountsInput): QuotaAccount {
-  const signedOut = source.status === 'auth_required' || (source.kind === 'provider' && input.signedOut.has(source.provider_id));
+  const signedOut = source.status === 'auth_required'
+    || (source.kind === 'provider' && input.signedOut.has(source.provider_id))
+    || (source.kind === 'executor' && input.antigravityLogin[source.provider_id]?.signedIn === false);
   const stale = source.status === 'stale' || source.status === 'error' || passed(source.stale_at, input.now);
   const windows = signedOut ? [] : source.meters.map((meter) => nativeWindow(meter, stale, input.locale, input.now));
   const status: QuotaAccountStatus = signedOut
@@ -104,7 +141,10 @@ function nativeAccount(source: ProviderQuotaSource, input: SelectQuotaAccountsIn
     status,
     windows,
     updatedAt: signedOut ? undefined : source.data_as_of ?? source.checked_at,
-    read: signedOut ? undefined : { kind: 'native', sourceId: source.id, locked: !isSourceRefreshable(source, input.now) },
+    read: signedOut ? undefined : {
+      kind: 'native', sourceId: source.id,
+      refreshAfter: source.refresh_after === undefined ? undefined : Date.parse(source.refresh_after),
+    },
     source,
   };
 }
@@ -113,9 +153,12 @@ function pluginAccounts(
   snapshot: PluginHarnessQuotaSnapshot,
   engine: ProviderQuotaSource,
   input: SelectQuotaAccountsInput,
+  readAllowed = true,
 ): readonly QuotaAccount[] {
   const state = pluginQuotaSnapshotStatus(snapshot, engine.provider_id, undefined, input.now);
-  const read = { kind: 'plugin' as const, sourceId: snapshot.id, locked: false };
+  const read = readAllowed ? {
+    kind: 'plugin' as const, sourceId: snapshot.id, automaticRefreshAfter: pluginQuotaRefreshAfter(snapshot),
+  } : undefined;
   const groups = state === 'error' ? [] : groupHarnessQuotaReadings(snapshot.readings ?? []);
   if (groups.length === 0) {
     return [{
@@ -167,17 +210,43 @@ export function selectQuotaAccounts(input: SelectQuotaAccountsInput): readonly Q
       (source.kind === 'external_service' ? services : providers).push(nativeAccount(source, input));
       continue;
     }
-    if (input.engineScope === undefined || !isEngineInQuotaScope(source.provider_id, input.engineScope)) continue;
-    const matching = input.pluginSources.filter((entry) => entry.engineIds.includes(source.provider_id));
+    const id = source.provider_id;
+    const { engineScope } = input;
+    if (engineScope === undefined || !isEngineInQuotaScope(id, engineScope)) continue;
+    const discovery = discoveryOf(input.discovery, id);
+    const catalog = input.executors.find((entry) => entry.id === id);
+    if (discovery?.status === 'missing' || catalog?.configuration_issue !== undefined) continue;
+    const matching = input.pluginSources.filter((entry) => entry.engineIds.includes(id));
     const selected = effectiveEngineQuotaSourceOf(input.configRaw, source, matching);
     if (selected === '') {
-      if (source.supported) engines.push(nativeAccount(source, input));
+      const configured = asConfigRecord(configuredEngineDescriptors({ raw: input.configRaw })?.[id]);
+      const customCatalogReady = discovery === undefined && catalog?.status === 'ready'
+        && (configured !== undefined || executorInstance(input.configRaw, id) !== undefined);
+      if (source.supported && (discovery?.status === 'installed' || customCatalogReady)) engines.push(nativeAccount(source, input));
       continue;
     }
     const snapshot = matching.find((entry) => entry.id === selected);
     if (snapshot === undefined || seenPluginSources.has(snapshot.id)) continue;
     seenPluginSources.add(snapshot.id);
-    engines.push(...pluginAccounts(snapshot, source, input));
+    if (snapshot.id !== OFFICIAL_ANTIGRAVITY_QUOTA) {
+      engines.push(...pluginAccounts(snapshot, source, input));
+      continue;
+    }
+    // The official aggregate visits every profile, but its collector returns
+    // before any vendor request for non-OAuth profiles.
+    const candidates = input.sources.filter((entry) => entry.kind === 'executor' && entry.supported
+      && isAntigravityQuotaExecutor(input.configRaw, entry.provider_id));
+    const eligible = candidates.filter((entry) => entry.enabled
+      && isEngineInQuotaScope(entry.provider_id, engineScope)
+      && discoveryOf(input.discovery, entry.provider_id)?.status === 'installed');
+    if (eligible.length === 0) continue;
+    const accountIds = new Set(eligible.map((entry) => executorInstance(input.configRaw, entry.provider_id)?.['quota_account_id'] ?? entry.provider_id));
+    const allowed = eligible.length === candidates.length && eligible.every((entry) => {
+      const login = input.antigravityLogin[entry.provider_id];
+      return login?.signedIn === true && !login.expired && entry.status !== 'auth_required';
+    });
+    const readings = snapshot.readings?.filter((reading) => accountIds.has(reading.accountId));
+    engines.push(...pluginAccounts({ ...snapshot, readings }, source, input, allowed));
   }
   const all = [...providers, ...engines, ...services];
   // Accounts with something to read come first, so the folded list shows numbers.

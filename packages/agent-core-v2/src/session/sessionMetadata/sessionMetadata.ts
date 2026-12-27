@@ -38,6 +38,7 @@ export interface AgentMeta {
   readonly error?: string;
   readonly cancelSource?: CancellationSource;
   readonly taskId?: string;
+  readonly taskOutcomeTurn?: { readonly taskId: string; readonly turnId: number };
   readonly runSources?: Readonly<Record<string, import('@kiki/protocol').AgentRunSource>>;
   readonly usage?: TokenUsage;
   readonly contextTokens?: number;

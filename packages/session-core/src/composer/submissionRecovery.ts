@@ -1,6 +1,7 @@
 import { messageContentSchema, type MessageContent } from '@kiki/protocol/message';
 import { placeTargetHomeOfScope } from '../storage/placeTarget';
 import { activeSpace, spaceStorage, type SpaceStorage } from '../storage/spaceStorage';
+import { draftPersistenceForKey, onDraftPersistencePromoted, resolveDraftStorage } from './drafts';
 
 export const UNCONFIRMED_SUBMISSIONS_STORAGE_KEY = 'kiki.unconfirmedSubmissions';
 const KEY = UNCONFIRMED_SUBMISSIONS_STORAGE_KEY;
@@ -56,6 +57,11 @@ function read(storage: SpaceStorage): UnconfirmedSubmission[] {
 
 const unconfirmedListeners = new Set<() => void>();
 const inFlightSubmissions = new Map<string, number>();
+interface VolatileSubmission {
+  readonly item: UnconfirmedSubmission;
+  promoted: boolean;
+}
+const volatileSubmissions = new Map<string, Map<string, VolatileSubmission>>();
 
 function flightKey(sessionId: string, agentId: string, promptId: string): string {
   return JSON.stringify([sessionId, agentId, promptId]);
@@ -86,8 +92,29 @@ export function isSubmissionInFlight(sessionId: string, promptId: string, agentI
 function write(storage: SpaceStorage, items: readonly UnconfirmedSubmission[]): void {
   if (items.length === 0) storage.removeItem(KEY);
   else storage.setItem(KEY, JSON.stringify(items));
-  notifyUnconfirmedListeners();
 }
+
+onDraftPersistencePromoted((scope, storage, matches) => {
+  const promoted: Array<{ readonly key: string; readonly pending: Map<string, VolatileSubmission> }> = [];
+  const additions = new Map<string, VolatileSubmission>();
+  for (const [key, pending] of volatileSubmissions) {
+    const target = resolveDraftStorage(key);
+    if (target.scope !== scope || !matches(target.sessionKey)) continue;
+    promoted.push({ key, pending });
+    for (const entry of pending.values()) {
+      additions.set(flightKey(entry.item.sessionId, entry.item.agentId, entry.item.promptId), entry);
+    }
+  }
+  if (additions.size === 0) return;
+  try {
+    const retained = read(storage).filter((item) => !additions.has(flightKey(item.sessionId, item.agentId, item.promptId)));
+    write(storage, [...retained, ...Array.from(additions.values(), ({ item }) => item)]);
+  } catch { return; }
+  for (const { key, pending } of promoted) {
+    for (const entry of pending.values()) entry.promoted = true;
+    volatileSubmissions.delete(key);
+  }
+});
 
 export interface SubmissionPreservation {
   readonly persisted: boolean;
@@ -105,7 +132,8 @@ export function preserveSubmission(
   const normalizedInput: UnconfirmedSubmission =
     sessionKey === input.sessionId ? input : { ...input, sessionId: sessionKey };
   const trackFlight = options.inFlight === true;
-  const key = flightKey(captureSubmissionKey(input.sessionId, options.scopeId), input.agentId, input.promptId);
+  const capturedKey = captureSubmissionKey(input.sessionId, options.scopeId);
+  const key = flightKey(capturedKey, input.agentId, input.promptId);
   let flightReleased = !trackFlight;
   const clearFlight = (notify: boolean): void => {
     if (flightReleased) return;
@@ -117,6 +145,29 @@ export function preserveSubmission(
   };
   if (trackFlight) {
     inFlightSubmissions.set(key, (inFlightSubmissions.get(key) ?? 0) + 1);
+  }
+  if (draftPersistenceForKey(capturedKey) !== 'saved') {
+    const pending = volatileSubmissions.get(capturedKey) ?? new Map<string, VolatileSubmission>();
+    const entry: VolatileSubmission = { item: normalizedInput, promoted: false };
+    pending.set(key, entry);
+    volatileSubmissions.set(capturedKey, pending);
+    notifyUnconfirmedListeners();
+    return {
+      persisted: false,
+      releaseFlight: () => { clearFlight(true); },
+      acknowledge: () => {
+        clearFlight(false);
+        if (pending.get(key) === entry) pending.delete(key);
+        if (pending.size === 0 && volatileSubmissions.get(capturedKey) === pending) volatileSubmissions.delete(capturedKey);
+        if (entry.promoted) {
+          try {
+            write(targetStorage, read(targetStorage).filter((item) => flightKey(item.sessionId, item.agentId, item.promptId) !==
+              flightKey(normalizedInput.sessionId, normalizedInput.agentId, normalizedInput.promptId)));
+          } catch { /* Storage cleanup cannot turn acknowledgement into a failed send. */ }
+        }
+        notifyUnconfirmedListeners();
+      },
+    };
   }
   const storage = options.persist === false ? undefined : targetStorage;
   if (storage === undefined) {
@@ -131,6 +182,7 @@ export function preserveSubmission(
     const previous = read(storage).filter(item => item.sessionId !== normalizedInput.sessionId || item.agentId !== normalizedInput.agentId || item.promptId !== normalizedInput.promptId);
     write(storage, [...previous, normalizedInput]);
     persisted = true;
+    notifyUnconfirmedListeners();
   } catch { /* Backup capacity and storage policy do not constrain message submission. */ }
   return {
     persisted,
@@ -141,24 +193,39 @@ export function preserveSubmission(
       clearFlight(false);
       try {
         write(storage, read(storage).filter(item => item.sessionId !== normalizedInput.sessionId || item.agentId !== normalizedInput.agentId || item.promptId !== normalizedInput.promptId));
-      } catch {
-        /* An accepted send must never become a failed submission because storage cleanup failed. */
-        notifyUnconfirmedListeners();
-      }
+      } catch { /* An accepted send must survive storage cleanup failure. */ }
+      notifyUnconfirmedListeners();
     },
   };
 }
 
 export function readUnconfirmedSubmissions(sessionId: string, agentId?: string, scopeId?: string): readonly UnconfirmedSubmission[] {
-  const { storage, sessionKey } = resolveSubmissionTarget(sessionId, scopeId);
-  return read(storage).filter(
-    item => item.sessionId === sessionKey && (agentId === undefined || item.agentId === agentId),
-  );
+  const capturedKey = captureSubmissionKey(sessionId, scopeId);
+  const volatile = volatileSubmissions.get(capturedKey);
+  const items = Array.from(volatile?.values() ?? [], ({ item }) => item);
+  if (draftPersistenceForKey(capturedKey) === 'saved') {
+    const { storage, sessionKey } = resolveSubmissionTarget(sessionId, scopeId);
+    items.push(...read(storage).filter(item => item.sessionId === sessionKey && !volatile?.has(flightKey(capturedKey, item.agentId, item.promptId))));
+  }
+  return items.filter(item => agentId === undefined || item.agentId === agentId);
 }
 
 /** Remove only an acknowledged identity or an item explicitly dismissed by its author; never resend. */
 export function forgetUnconfirmedSubmission(sessionId: string, promptId: string, agentId?: string, scopeId?: string): void {
-  if (typeof localStorage === 'undefined') return;
+  const capturedKey = captureSubmissionKey(sessionId, scopeId);
+  const volatile = volatileSubmissions.get(capturedKey);
+  let removedVolatile = false;
+  for (const [key, { item }] of volatile ?? []) {
+    if (item.promptId === promptId && (agentId === undefined || item.agentId === agentId)) {
+      volatile?.delete(key);
+      removedVolatile = true;
+    }
+  }
+  if (volatile?.size === 0) volatileSubmissions.delete(capturedKey);
+  if (draftPersistenceForKey(capturedKey) !== 'saved' || typeof localStorage === 'undefined') {
+    if (removedVolatile) notifyUnconfirmedListeners();
+    return;
+  }
   const { storage, sessionKey } = resolveSubmissionTarget(sessionId, scopeId);
   write(
     storage,
@@ -166,4 +233,5 @@ export function forgetUnconfirmedSubmission(sessionId: string, promptId: string,
       item => item.sessionId !== sessionKey || item.promptId !== promptId || (agentId !== undefined && item.agentId !== agentId),
     ),
   );
+  notifyUnconfirmedListeners();
 }

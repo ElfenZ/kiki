@@ -3,6 +3,8 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import {
   AgentTaskPersistence,
+  ErrorCodes,
+  isCodedError,
   IAtomicDocumentStore,
   IFileSystemStorageService,
   IBootstrapService,
@@ -14,11 +16,16 @@ import {
   ISessionContext,
   ILocalHeavyTaskService,
   ISessionIndex,
+  ISessionDispatchService,
+  ISessionMetadata,
   MAIN_AGENT_ID,
   getLiveSessionById,
   type AgentTaskInfo,
   type Scope,
 } from '@kiki/agent-core-v2';
+import { COLLABORATION_LATEST_TASK_LABEL } from '@kiki/agent-core-v2/session/agentCollaboration/registry';
+import { failedTaskRecoveryOperationId } from '@kiki/agent-core-v2/session/dispatch/resume';
+import { delegatorRef } from '@kiki/agent-core-v2/session/agentLifecycle/subagentMetadata';
 import {
   listAgentTasksQuerySchema,
   listAgentTasksResponseSchema,
@@ -29,6 +36,8 @@ import {
   getTaskResponseSchema,
   listTasksQuerySchema,
   listTasksResponseSchema,
+  recoverSubagentTaskRequestSchema,
+  recoverSubagentTaskResultSchema,
   type CancelTaskQuery,
   type Task,
   type TaskKind,
@@ -39,6 +48,9 @@ import { z } from 'zod';
 
 import { errEnvelope, okEnvelope } from '../envelope';
 import { requestLog } from '../lib/requestLog';
+import { ensureSessionAgent } from '../lib/sessionAgent';
+import { withSessionOperation } from '../lib/sessionOperationLease';
+import { ensurePromptAuthReady } from '../lib/promptAuth';
 import { defineRoute } from '../middleware/defineRoute';
 import { mountRoute, type RouteHost } from '../middleware/routeHost';
 import { parseActionSuffix } from './action-suffix';
@@ -270,6 +282,65 @@ export function registerTasksRoutes(app: RouteHost, core: Scope): void {
     },
   );
   mountRoute(app, cancelRoute);
+
+  const recoverRoute = defineRoute({
+    method: 'POST', path: '/sessions/{session_id}/tasks::recover/{task_id}',
+    params: sessionAndTaskIdParamSchema,
+    body: recoverSubagentTaskRequestSchema,
+    success: { data: recoverSubagentTaskResultSchema },
+    errors: { [ErrorCode.VALIDATION_FAILED]: { detailsSchema }, [ErrorCode.SESSION_BUSY]: {} },
+    description: 'Recover the latest transiently failed task in its original subagent',
+    tags: ['tasks'],
+  }, async (req, reply) => {
+    const { session_id, task_id } = req.params;
+    const { agent_id, locale, model_switch_id } = req.body;
+    const status = await withSessionOperation(core, session_id, async (session) => {
+      if (session === undefined || agent_id === MAIN_AGENT_ID) return 'stale';
+      const meta = (await session.accessor.get(ISessionMetadata).read()).agents?.[agent_id];
+      const owner = meta === undefined ? undefined : delegatorRef(meta);
+      if (meta?.type !== 'sub' || meta.labels?.['branch'] === 'true' || owner?.kind !== 'agent' ||
+          meta.labels?.[COLLABORATION_LATEST_TASK_LABEL] !== task_id) return 'stale';
+      try {
+        const requester = await ensureSessionAgent(core, session, owner.agentId);
+        const task = await requester.accessor.get(IAgentTaskService).getTaskSnapshot(task_id);
+        if (task?.kind !== 'agent' || task.agentId !== agent_id || task.status !== 'failed') return 'stale';
+        const dispatch = session.accessor.get(ISessionDispatchService);
+        const child = await dispatch.resolveOwnedChild(owner, agent_id);
+        if (child.agentId !== agent_id) return 'stale';
+        const prompt = locale === 'zh'
+          ? '接着刚才的任务继续，保留已完成的工作。先核查结果未知的工具操作；无法确认就说明，不要重做。'
+          : 'Continue the interrupted assignment and preserve completed work. Check any tool action with an unknown result first; if it cannot be verified, report it without repeating it.';
+        const run = await dispatch.runOnExisting(child, prompt, {
+          operationId: failedTaskRecoveryOperationId(task_id, model_switch_id),
+          recoverFailedTaskId: task_id,
+          recoverModelSwitchId: model_switch_id,
+          requesterAgentId: owner.agentId,
+          ownerTurnId: task.ownerTurnId,
+          idlePolicy: 'quiescent',
+          signal: new AbortController().signal,
+          onBeforeRun: async () => { await ensurePromptAuthReady(session, child.agent.accessor, { hasMedia: false }); },
+        });
+        const started = await run.started;
+        void started.completion.catch(() => {});
+        return 'submitted';
+      } catch (error) {
+        if (isCodedError(error) && (error.code === ErrorCodes.AGENT_ALREADY_RUNNING || error.code === ErrorCodes.AGENT_NOT_FOUND || error.code === ErrorCodes.AGENT_NOT_OWNED)) return 'stale';
+        if (isCodedError(error) && (error.code === ErrorCodes.REQUEST_INVALID || error.code === ErrorCodes.CONFIG_INVALID)) return 'rejected';
+        if (isCodedError(error) && error.code === ErrorCodes.DISPATCH_LIMIT_EXCEEDED) return 'capacity';
+        throw error;
+      }
+    });
+    if (status === 'capacity') {
+      reply.send(errEnvelope(ErrorCode.SESSION_BUSY, 'The original requester has reached its concurrent dispatch limit. Retry when a task finishes.', req.id));
+      return;
+    }
+    if (status === 'rejected') {
+      reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, 'The original agent binding or dispatch policy did not allow recovery.', req.id));
+      return;
+    }
+    reply.send(okEnvelope({ status }, req.id));
+  });
+  mountRoute(app, recoverRoute);
 }
 
 const VALID_TASK_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*-[0-9a-z]{8}$/;

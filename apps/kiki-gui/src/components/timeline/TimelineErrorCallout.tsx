@@ -26,6 +26,8 @@ export interface TimelineErrorAction {
   readonly keepWhenSuperseded?: boolean;
   readonly confirmMessage?: string;
   readonly confirmLabel?: string;
+  /** Replaces `onClick` for an action that opens something beside its button. */
+  readonly onClickFrom?: (button: HTMLButtonElement) => void;
 }
 
 export interface TimelineErrorCalloutProps {
@@ -40,6 +42,8 @@ export interface TimelineErrorCalloutProps {
   readonly prepareCopy?: (signal: AbortSignal) => Promise<string>;
   readonly actions?: readonly TimelineErrorAction[];
   readonly extraMeta?: ReactNode;
+  /** What happened to the last action, announced under the buttons. */
+  readonly note?: string;
   readonly attrs?: Record<string, string | number | boolean | undefined>;
   readonly defaultRawOpen?: boolean;
   readonly rawOpen?: boolean;
@@ -81,6 +85,7 @@ export const TimelineErrorCallout = memo(function TimelineErrorCallout({
   prepareCopy,
   actions = [],
   extraMeta,
+  note,
   attrs,
   defaultRawOpen = false,
   rawOpen: controlledRawOpen,
@@ -264,13 +269,14 @@ export const TimelineErrorCallout = memo(function TimelineErrorCallout({
         disabled={action.disabled === true || action.busy === true}
         aria-busy={action.busy === true ? true : undefined}
         title={action.title}
-        onClick={() => {
+        onClick={(event) => {
           if (action.confirmMessage !== undefined) {
             setConfirmActionId((prev) => (prev === action.id ? null : action.id));
             return;
           }
           setConfirmActionId(null);
-          action.onClick();
+          if (action.onClickFrom !== undefined) action.onClickFrom(event.currentTarget);
+          else action.onClick();
         }}
         className={action.primary === true ? ACTION_PRIMARY : ACTION_SECONDARY}
       >
@@ -398,7 +404,7 @@ export const TimelineErrorCallout = memo(function TimelineErrorCallout({
     );
   }
 
-  const hasActiveBody = hasDistinctBody || hasMeta || showRawDisclosure || confirmAction !== undefined;
+  const hasActiveBody = hasDistinctBody || hasMeta || showRawDisclosure || confirmAction !== undefined || note !== undefined;
   if (!hasActiveBody) {
     return (
       <div
@@ -528,6 +534,12 @@ export const TimelineErrorCallout = memo(function TimelineErrorCallout({
               </button>
             ) : null}
           </div>
+        ) : null}
+
+        {note !== undefined ? (
+          <p role="status" data-error-note className="text-[12px] leading-[18px] font-normal text-amber-ink">
+            {note}
+          </p>
         ) : null}
 
         {confirmAction !== undefined && confirmAction.confirmMessage !== undefined ? (

@@ -1,4 +1,4 @@
-import { modelSwitchThinkingPreviewSchema } from '@kiki/protocol';
+import { failedRunModelSwitchSchema, modelSwitchThinkingPreviewSchema } from '@kiki/protocol';
 import { z } from 'zod';
 
 export const modelSwitchModeSchema = /* @__PURE__ */ z.enum(['direct', 'compact', 'fresh']);
@@ -6,7 +6,7 @@ export type ModelSwitchMode = z.infer<typeof modelSwitchModeSchema>;
 export const modelSwitchInputSchema = /* @__PURE__ */ z.object({
   operationId: z.string().min(1), model: z.string().min(1), mode: modelSwitchModeSchema,
   thinking: z.string().nullable().optional(), selectedFromModel: z.string().optional(), intent: z.literal('setting').optional(),
-  expectedThinking: modelSwitchThinkingPreviewSchema.optional(),
+  expectedThinking: modelSwitchThinkingPreviewSchema.optional(), failedRun: failedRunModelSwitchSchema.optional(),
 });
 export const modelSwitchReceiptSchema = /* @__PURE__ */ z.object({
   operationId: z.string(), agentId: z.string(), state: z.enum(['pending', 'preparing', 'completed', 'failed', 'cancelled']),

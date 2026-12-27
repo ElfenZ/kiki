@@ -7,14 +7,24 @@ export const modelSwitchThinkingPreviewSchema = /* @__PURE__ */ z.object({
   thinking: z.string(),
   source: z.enum(['explicit', 'profile', 'route', 'persona', 'alias_target', 'retained', 'model_usage',
     'model_override', 'model_default', 'non_thinking', 'global_default', 'forced']),
+  failedRunRecovery: z.literal(true).optional(),
+  failedRunDefaultMode: modelSwitchModeSchema.optional(),
 });
 export type ModelSwitchThinkingPreview = z.infer<typeof modelSwitchThinkingPreviewSchema>;
 
 export const modelSwitchPreflightInputSchema = /* @__PURE__ */ z.object({
   model: z.string().min(1),
   thinking: z.string().nullable().optional(),
+  failedRunRecovery: z.literal(true).optional(),
 });
 export type ModelSwitchPreflightInput = z.infer<typeof modelSwitchPreflightInputSchema>;
+
+export const failedRunModelSwitchSchema = /* @__PURE__ */ z.object({
+  turnId: z.number().int().nonnegative(),
+  taskId: z.string().min(1).optional(),
+  originalMessageId: z.string().min(1).optional(),
+});
+export type FailedRunModelSwitch = z.infer<typeof failedRunModelSwitchSchema>;
 
 export const modelSwitchInputSchema = /* @__PURE__ */ z.object({
   operationId: z.string().min(1),
@@ -23,6 +33,7 @@ export const modelSwitchInputSchema = /* @__PURE__ */ z.object({
   thinking: z.string().nullable().optional(),
   selectedFromModel: z.string().optional(),
   expectedThinking: modelSwitchThinkingPreviewSchema.optional(),
+  failedRun: failedRunModelSwitchSchema.optional(),
 });
 
 export const modelSwitchReceiptSchema = /* @__PURE__ */ z.object({

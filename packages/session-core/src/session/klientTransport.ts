@@ -87,6 +87,7 @@ export function createSessionTransport(klient: SessionCommandClient): SessionTra
     }),
     abortPrompt: (id, target, agentId, queuedOnly) => run(() => commands(id).abort(target, agentId, queuedOnly)),
     abortTurn: (id, target) => run(() => commands(id).abortTurn(target)),
+    readStoppedPrompt: (id, target, agentId, signal) => run(() => commands(id).readStoppedPrompt(target, agentId, { signal })),
     movePrompt: (id, target, body, agentId) => run(() => commands(id).move(target, body, agentId)),
     replacePrompt: (id, target, body, agentId) => run(() => commands(id).replace(target, body, agentId)),
     timingPrompt: (id, target, body, agentId) => run(() => commands(id).timing(target, body, agentId)),

@@ -8,6 +8,7 @@ import type { ActivityThreadTarget } from '../../components/activity/ActivityInl
 import { ApprovalRequestDetails } from '../../components/ApprovalRequestDetails';
 import { approvalIdentity, canApproveRequest, isNativeBash, matchesReviewedApproval, matchingPendingApproval } from '../../lib/approvalSubmission';
 import { Icon } from '../../components/icons';
+import { TemporaryMark } from '../../components/EphemeralBar';
 import { RelativeTime } from '../../components/RelativeTime';
 import { useI18n } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
@@ -113,6 +114,7 @@ export function NeedsYouCard({ item, client, onOpenThread, onResolved }: NeedsYo
           <span className="min-w-0 truncate font-normal text-ink-soft">{item.spaceName}</span>
           <span aria-hidden="true">·</span>
           <RelativeTime at={item.at} className="shrink-0 tabular-nums" />
+          {item.ephemeral === true ? <TemporaryMark /> : null}
         </div>
 
         {approvalSummary !== undefined && !native ? (

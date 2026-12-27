@@ -1,5 +1,5 @@
 /**
- * Explicit quota reads shared by every surface that shows account allowance.
+ * Quota reads shared by every surface that shows account allowance.
  * One read per source is in flight at a time, whoever asked for it, and results
  * land in the query cache both the Quotas page and the inspector rail render.
  * Nothing here decides *when* to read: callers do that.
@@ -8,11 +8,16 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 
-import { QUOTA_REFRESH_CONCURRENCY, harnessQuotaQueryKey, mergeHarnessQuotaSnapshots, HARNESS_QUOTA_UNAVAILABLE_MESSAGE, type PluginHarnessQuotaSnapshot, type ProviderQuotaSnapshot } from './providerQuota';
+import {
+  effectivePluginQuotaIntervalMs, QUOTA_REFRESH_CONCURRENCY, mergeProviderQuotaSource, mergeHarnessQuotaSnapshots,
+  HARNESS_QUOTA_UNAVAILABLE_MESSAGE, type PluginHarnessQuotaSnapshot, type ProviderQuotaSnapshot,
+} from './providerQuota';
+import { harnessQuotaQueryKey, providerQuotaQueryKey } from './quotaQueryKeys';
 import { runInQuotaScopeRefreshSlot } from '../components/usage/quota/quotaModel';
 
 interface Flights {
   readonly reads: Map<string, Promise<unknown>>;
+  readonly pluginFailures: Map<string, number>;
   readonly listeners: Set<() => void>;
   keys: ReadonlySet<string>;
 }
@@ -23,7 +28,7 @@ const registry = new WeakMap<QueryClient, Flights>();
 function flightsOf(queryClient: QueryClient): Flights {
   let flights = registry.get(queryClient);
   if (flights === undefined) {
-    flights = { reads: new Map(), listeners: new Set(), keys: new Set() };
+    flights = { reads: new Map(), pluginFailures: new Map(), listeners: new Set(), keys: new Set() };
     registry.set(queryClient, flights);
   }
   return flights;
@@ -38,10 +43,6 @@ export interface QuotaReadScope {
   readonly queryClient: QueryClient;
   readonly scopeId: string;
   readonly serverId: string | undefined;
-}
-
-export function providerQuotaQueryKey(scopeId: string) {
-  return ['provider-quotas', scopeId] as const;
 }
 
 export function quotaReadKey(scope: Pick<QuotaReadScope, 'scopeId' | 'serverId'>, kind: 'native' | 'plugin', sourceId: string): string {
@@ -81,12 +82,27 @@ export function refreshProviderQuotaSource(
 ): Promise<unknown> {
   return joinQuotaRead(scope, 'native', sourceId, async () => {
     const data = await client.refreshProviderQuota(sourceId);
-    scope.queryClient.setQueryData(providerQuotaQueryKey(scope.scopeId), data);
+    scope.queryClient.setQueryData<ProviderQuotaSnapshot>(providerQuotaQueryKey(scope.scopeId, scope.serverId),
+      (current) => mergeProviderQuotaSource(current, data, sourceId));
     return data;
   });
 }
 
 type HarnessCache = { readonly sources: readonly PluginHarnessQuotaSnapshot[] } | undefined;
+
+export function isPluginQuotaFailureLocked(scope: QuotaReadScope, source: PluginHarnessQuotaSnapshot): boolean {
+  const failures = flightsOf(scope.queryClient).pluginFailures;
+  const key = quotaReadKey(scope, 'plugin', source.id);
+  const now = Date.now();
+  let failedAt = failures.get(key);
+  if (failedAt === undefined && source.error !== undefined) {
+    // The wire readAt is the last success. For a failure we did not start, use
+    // the first time we saw it as a conservative bound, without extending it on re-entry.
+    failedAt = now;
+    failures.set(key, failedAt);
+  }
+  return failedAt !== undefined && now < failedAt + effectivePluginQuotaIntervalMs(source.minRefreshIntervalMs);
+}
 
 /** A failed read drops the cached numbers and marks the source, so no surface keeps showing them as current. */
 export function readPluginQuotaSource(
@@ -96,18 +112,28 @@ export function readPluginQuotaSource(
 ): Promise<void> {
   const queryKey = harnessQuotaQueryKey(scope.scopeId, scope.serverId);
   return joinQuotaRead(scope, 'plugin', sourceId, async () => {
+    const failures = flightsOf(scope.queryClient).pluginFailures;
+    const failureKey = quotaReadKey(scope, 'plugin', sourceId);
     try {
       const updated = await api.read(sourceId);
+      failures.delete(failureKey);
       // Only replace what the cache still lists: a plugin disabled while this read
       // was running must not bring its accounts back.
       scope.queryClient.setQueryData(queryKey, (current: HarnessCache) => current === undefined ? current : mergeHarnessQuotaSnapshots(
         current,
-        updated.sources.filter((entry) => current.sources.some((existing) => existing.id === entry.id)),
+        updated.sources.filter((entry) => entry.id === sourceId && current.sources.some((existing) => existing.id === entry.id)),
       ));
     } catch (error) {
-      scope.queryClient.setQueryData(queryKey, (current: HarnessCache) => current === undefined ? current : {
-        sources: current.sources.map((entry) =>
-          entry.id === sourceId ? { ...entry, readings: undefined, error: HARNESS_QUOTA_UNAVAILABLE_MESSAGE } : entry),
+      scope.queryClient.setQueryData(queryKey, (current: HarnessCache) => {
+        const source = current?.sources.find((entry) => entry.id === sourceId);
+        if (current === undefined || source === undefined) return current;
+        const now = Date.now();
+        const failedAt = failures.get(failureKey);
+        if (failedAt === undefined || now >= failedAt + effectivePluginQuotaIntervalMs(source.minRefreshIntervalMs)) {
+          failures.set(failureKey, now);
+        }
+        return { sources: current.sources.map((entry) =>
+          entry.id === sourceId ? { ...entry, readings: undefined, error: HARNESS_QUOTA_UNAVAILABLE_MESSAGE } : entry) };
       });
       throw error;
     }

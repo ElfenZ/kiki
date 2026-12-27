@@ -61,7 +61,27 @@ export const listSessionsResponseSchema = /* @__PURE__ */ pageResponseSchema(ses
   ephemeral_next_cursor: z.string().optional(),
 });
 export type ListSessionsResponse = z.infer<typeof listSessionsResponseSchema>;
-export const listEphemeralSessionsResponseSchema = /* @__PURE__ */ pageResponseSchema(sessionSchema).extend({ next_cursor: z.string().optional() });
+const inboxCursorSchema = /* @__PURE__ */ z.object({ epoch: z.string().max(128).optional(), seq: z.number().int().nonnegative() });
+export const temporaryInboxStateSchema = /* @__PURE__ */ z.object({
+  seen: inboxCursorSchema.extend({ updatedAt: z.number().int().nonnegative() }).optional(),
+  triage: inboxCursorSchema.extend({
+    s: z.enum(['pending', 'settled', 'snoozed', 'archived']),
+    reason: z.enum(['approval', 'question', 'budget', 'interrupted', 'completed', 'failed', 'cancelled', 'running']).optional(),
+    u: z.number().int().nonnegative().optional(),
+    t: z.number().int().nonnegative(),
+  }).optional(),
+});
+export type TemporaryInboxState = z.infer<typeof temporaryInboxStateSchema>;
+export const temporaryInboxUpdateSchema = /* @__PURE__ */ z.object({
+  seen: temporaryInboxStateSchema.shape.seen.unwrap().nullable().optional(),
+  triage: temporaryInboxStateSchema.shape.triage.unwrap().nullable().optional(),
+});
+export type TemporaryInboxUpdate = z.infer<typeof temporaryInboxUpdateSchema>;
+export const listEphemeralSessionsResponseSchema = /* @__PURE__ */ pageResponseSchema(sessionSchema).extend({
+  next_cursor: z.string().optional(),
+  inbox_state: z.record(z.string(), temporaryInboxStateSchema).optional(),
+  inventory_revision: z.number().int().nonnegative().optional(),
+});
 export type ListEphemeralSessionsResponse = z.infer<typeof listEphemeralSessionsResponseSchema>;
 export const endEphemeralSessionResponseSchema = /* @__PURE__ */ z.object({
   ended: z.literal(true),

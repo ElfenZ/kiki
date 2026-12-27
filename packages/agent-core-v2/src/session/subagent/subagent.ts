@@ -22,6 +22,7 @@ export interface RunAgentOptions {
   readonly summaryPolicy?: AgentProfileSummaryPolicy;
   readonly onReady?: () => void;
   readonly onQueued?: () => void;
+  readonly afterFailedRunModelSwitch?: string;
   /** Persist the delivery-attempt guard before entering an external executor; rejection prevents delivery. */
   readonly onBeforeExternalRun?: () => Promise<void>;
   /** Persist retry eligibility only when the executor confirms the prompt was not accepted remotely. */
@@ -67,6 +68,7 @@ export interface ISessionSubagentService {
   /** Discover saved autonomous results off the restore path, and only while execution is released. */
   startReceiptDiscovery(control: import('#/session/executionControl/executionControl').ISessionExecutionControl): void;
   stopReceiptDiscovery(): Promise<void>;
+  hasPendingAutonomousReceipt?(agentId: string): boolean;
 
   run(agentId: string, request: AgentRunRequest, opts: RunAgentOptions): Promise<AgentRunHandle>;
 

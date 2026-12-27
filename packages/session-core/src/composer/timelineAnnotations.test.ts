@@ -19,6 +19,7 @@ import {
   writeAnnotationOverride,
   type TimelineAnnotation,
 } from './timelineAnnotations';
+import { agentDraftKey, resetDraftMemoryForTests, setSessionDraftPersistence } from './drafts';
 import { selectionCarryoverPresentation, sourceTextVersion } from './selectionQuote';
 
 type CarryoverArguments = Parameters<typeof selectionCarryoverPresentation>;
@@ -37,6 +38,39 @@ const presented = (
   const carry = selectionCarryoverPresentation(annotations, quote, quoteSource);
   return block(id, kind, `${carry.prefix}${body}`, carry.presentation);
 };
+
+it('keeps temporary and unknown sent-note edits out of normal annotation flushes', () => {
+  const ordinary = agentDraftKey('local', 'ordinary');
+  const temporary = agentDraftKey('local', 'temporary', 'reviewer');
+  const elsewhere = agentDraftKey('local:elsewhere', 'temporary', 'reviewer');
+  const unknown = agentDraftKey('local', 'unloaded');
+  try {
+    setSessionDraftPersistence('local', 'temporary', 'temporary');
+    setSessionDraftPersistence('local', 'unloaded', 'unknown');
+    writeAnnotationOverride('same-id', { comment: 'ordinary comment' }, ordinary);
+    writeAnnotationOverride('same-id', { comment: 'temporary comment' }, temporary);
+    writeAnnotationOverride('temporary-only-note', { comment: 'later saved' }, temporary);
+    writeAnnotationOverride('same-id', { deleted: true }, unknown);
+    writeAnnotationOverride('same-id', { comment: 'elsewhere comment' }, elsewhere);
+    flushAnnotationOverrides();
+
+    expect(getAnnotationOverride('same-id', ordinary)).toEqual({ comment: 'ordinary comment' });
+    expect(getAnnotationOverride('same-id', temporary)).toEqual({ comment: 'temporary comment' });
+    expect(getAnnotationOverride('same-id', unknown)).toEqual({ deleted: true });
+    expect(getAnnotationOverride('same-id', elsewhere)).toEqual({ comment: 'elsewhere comment' });
+    expect(JSON.parse(localStorage.getItem('kiki.annotationOverrides') ?? '{}')).toEqual({ 'same-id': { comment: 'ordinary comment' } });
+    expect(JSON.parse(localStorage.getItem('kiki.space.elsewhere.kiki.annotationOverrides') ?? '{}')).toEqual({ 'same-id': { comment: 'elsewhere comment' } });
+
+    setSessionDraftPersistence('local', 'temporary', 'saved');
+    flushAnnotationOverrides();
+    expect(JSON.parse(localStorage.getItem('kiki.annotationOverrides') ?? '{}')['temporary-only-note']).toEqual({ comment: 'later saved' });
+    expect(getAnnotationOverride('same-id', unknown)).toEqual({ deleted: true });
+  } finally {
+    resetAnnotationOverridesForTests();
+    resetDraftMemoryForTests();
+    localStorage.removeItem('kiki.space.elsewhere.kiki.annotationOverrides');
+  }
+});
 
 describe('parseSelectionCarryovers', () => {
   it('round-trips producer metadata for multiline comments, a second annotation, and a source', () => {

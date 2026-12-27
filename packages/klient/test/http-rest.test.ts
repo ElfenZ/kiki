@@ -24,6 +24,23 @@ function envelope(data: unknown, code = 0): Response {
 }
 
 describe('HTTP REST domains', () => {
+  it('preserves broker HTTP status even when unavailable and refused use the same envelope code', async () => {
+    const statuses = [504, 403];
+    const klient = createConnectionKlient({
+      endpoint: 'http://example.test', connectionId: '11111111-1111-4111-8111-111111111111',
+      fetch: (async () => {
+        const status = statuses.shift()!;
+        return Response.json({ code: 40101, msg: status === 504 ? 'connection_timeout' : 'connection_not_shared', data: null }, { status });
+      }) as typeof fetch,
+    });
+    try {
+      await expect(klient.rest!.sessions.listEphemeral()).rejects.toMatchObject({ code: 40101, httpStatus: 504 });
+      await expect(klient.rest!.sessions.listEphemeral()).rejects.toMatchObject({ code: 40101, httpStatus: 403 });
+    } finally {
+      await klient.close();
+    }
+  });
+
   it('reads validated agent references and metadata-only engine discovery without a launch', async () => {
     const candidates = { delegation_available: true, items: [{ profile: 'engine:codex-app-server', label: 'Codex', executor: 'codex-app-server', engine_label: 'Codex', reference: 'kiki://agents/engine%3Acodex-app-server', configuration: 'native', group: 'native', defaults_available: true, available: false, unavailable_reason: 'Codex is not installed' }] };
     const discovery = { items: [{ id: 'codex-app-server', label: 'Codex', protocol: 'codex-app-server', installed: false, status: 'missing', checked_at: '2026-10-31T00:00:00.000Z', reason: 'Codex was not found on PATH', reason_code: 'not_on_path', components: [{ id: 'codex-app-server', label: 'Codex', role: 'program', installed: false, reason: 'Codex was not found on PATH', reason_code: 'not_on_path' }] }] };

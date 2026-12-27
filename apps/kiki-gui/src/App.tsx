@@ -117,6 +117,7 @@ import { anyOverlayOpen, registerOverlay } from './lib/uiBusy';
 import { startVisiblePoll } from './lib/visiblePoll';
 import { useConversationSeen } from './lib/conversationOpen';
 import { parsePlaceRoute, placeNewPath, stripPlacePrefix } from './lib/placeRoutes';
+import { visitRailQuotaSpace } from './lib/railQuotaEntry';
 import { useAwayNotifications } from './lib/useAwayNotifications';
 import { useInboxTriageState } from './lib/useInboxTriageState';
 import {
@@ -722,6 +723,9 @@ function NormalApp() {
     ?? homePlaceComposerAgentMatch
     ?? localComposerAgentMatch;
   const activeComposerScopeId = activePlaceRoute !== undefined ? activePlaceRoute.scope : scopeId;
+  useLayoutEffect(() => {
+    if (scopeRestore?.transitioningInPlace !== true && !needsScopeReload) visitRailQuotaSpace(activeComposerScopeId);
+  }, [activeComposerScopeId, scopeRestore?.transitioningInPlace, needsScopeReload]);
   useNavigationComposerFocus(activeComposerScopeId, activeSessionId, composerAgentMatch?.params.agentId);
   const cleanAppPathname = stripPlacePrefix(location.pathname);
   const isNewRoute = useMatch('/new') !== null || placeNewMatch !== null || homePlaceNewMatch !== null;
@@ -1015,7 +1019,9 @@ function NormalApp() {
       : undefined;
   const activeSidebarMode = layoutPrefs.sidebarMode ?? 'sessions';
   const inboxTriage = useInboxTriageState({
-    sources: multiSpace.sources,
+    // The inbox alone also sees temporary conversations; history, search and
+    // notifications keep reading `sources` / `globalSessions`.
+    sources: multiSpace.inboxSources,
     currentSpaceKey: spaceKey,
     spaceScope: activeSpaceScope,
     activeConversationKey,
@@ -2038,6 +2044,7 @@ function NormalApp() {
             needsYouCount={inboxTriage.allSpacesInbox.needsYouCount}
             unreadCount={Math.max(0, inboxTriage.allSpacesInbox.total - inboxTriage.allSpacesInbox.needsYouCount)}
             multiSpaceSources={multiSpace.sources}
+            activitySources={multiSpace.inboxSources}
             healthBySpace={multiSpace.healthBySpace}
             localHomeStatuses={multiSpace.localHomeStatuses}
             hasMultipleSpaces={effectiveHasMultipleSpaces}

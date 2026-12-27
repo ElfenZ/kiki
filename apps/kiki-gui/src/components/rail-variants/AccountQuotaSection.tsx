@@ -1,44 +1,24 @@
-/**
- * Account quota on the Run page: what each allowed account has left, read from
- * the server's quota cache. Mounting it (switching conversation, tab or agent)
- * never contacts a vendor; only the refresh controls do. Independent of the
- * agent/tree usage scope above it.
- */
-
-import { useContext, useEffect, useState } from 'react';
-import { QueryClientContext, useQuery, type QueryClient } from '@tanstack/react-query';
+import { useContext, useState } from 'react';
+import { QueryClientContext, type QueryClient } from '@tanstack/react-query';
 import { Link, useLocation } from 'react-router-dom';
 
-import { errorText } from '@kiki/session-core/i18n';
-
 import { useI18n } from '../../i18n';
-import { isPeerConnectionSource } from '../../lib/peerAccess';
 import { parsePlaceRoute } from '../../lib/placeRoutes';
 import {
   formatQuotaResetDuration,
   formatQuotaResetShort,
-  harnessQuotaQueryKey,
   isUnsupportedHarnessQuotaError,
-  quotaEngineScopeOf,
   quotaFuelBarClass,
   quotaSettingsHref,
-  readCachedHarnessQuota,
-  signedOutProviderIds,
 } from '../../lib/providerQuota';
-import { selectQuotaAccounts, type QuotaAccount, type QuotaAccountWindow } from '../../lib/quotaAccounts';
-import {
-  providerQuotaQueryKey,
-  quotaReadKey,
-  readPluginQuotaSource,
-  refreshProviderQuotaSource,
-  useQuotaReadsInFlight,
-  type QuotaReadScope,
-} from '../../lib/quotaReads';
+import { isQuotaAccountReadLocked, type QuotaAccount, type QuotaAccountWindow } from '../../lib/quotaAccounts';
+import { quotaReadKey, type QuotaReadScope } from '../../lib/quotaReads';
+import type { RailQuotaEntry } from '../../lib/railQuotaEntry';
 import { useOptionalConnection, type ConnectionValue } from '../../state/connection';
 import { INSPECTOR_HEAD } from '../agent-panel/InspectorSection';
 import { Icon } from '../icons';
-import { asConfigRecord } from '../settings/profileEditor/engines';
 import { FOCUS_RING } from './shell';
+import { useRailQuotaAccounts } from './useRailQuotaAccounts';
 
 /** Accounts shown before the rest fold behind one control. */
 const SHOWN_ACCOUNTS = 3;
@@ -46,7 +26,11 @@ const SHOWN_ACCOUNTS = 3;
 const ICON_BUTTON = `flex h-6 w-6 shrink-0 items-center justify-center self-center rounded-md text-ink-faint transition-colors hover:bg-ink/[0.05] hover:text-ink disabled:opacity-50 pointer-coarse:h-9 pointer-coarse:w-9 ${FOCUS_RING}`;
 const TEXT_ACTION = `shrink-0 rounded text-ink underline decoration-hairline underline-offset-2 hover:decoration-ink disabled:opacity-50 pointer-coarse:min-h-11 pointer-coarse:px-2 ${FOCUS_RING}`;
 
-export function AccountQuotaSection({ enabled, className }: { readonly enabled: boolean; readonly className: string }) {
+export function AccountQuotaSection({ enabled, entry, className }: {
+  readonly enabled: boolean;
+  readonly entry: RailQuotaEntry | undefined;
+  readonly className: string;
+}) {
   const connection = useOptionalConnection();
   const queryClient = useContext(QueryClientContext);
   if (connection === null || connection === undefined || queryClient === undefined) return null;
@@ -57,88 +41,39 @@ export function AccountQuotaSection({ enabled, className }: { readonly enabled: 
       connection={connection}
       queryClient={queryClient}
       enabled={enabled}
+      entry={entry}
       className={className}
     />
   );
 }
 
-/** Cached reads stay put until something invalidates them, so remounting asks for nothing. */
-const CACHED = { staleTime: Number.POSITIVE_INFINITY, gcTime: Number.POSITIVE_INFINITY, retry: false, refetchOnWindowFocus: false } as const;
-
 function SpaceAccountQuota({
   connection,
   queryClient,
   enabled,
+  entry,
   className,
 }: {
   readonly connection: ConnectionValue;
   readonly queryClient: QueryClient;
   readonly enabled: boolean;
+  readonly entry: RailQuotaEntry | undefined;
   readonly className: string;
 }) {
-  const { client, scopeId, meta, connectionSource } = connection;
+  const { scopeId, meta } = connection;
   const { t, locale } = useI18n();
   const { pathname } = useLocation();
-  const serverId = meta?.server_id;
-  const scope: QuotaReadScope = { queryClient, scopeId, serverId };
-  const pluginApi = client.klient?.rest?.harnessQuota;
-  const pluginEnabled = pluginApi !== undefined && !isPeerConnectionSource(connectionSource);
-
-  const snapshotQuery = useQuery({
-    queryKey: providerQuotaQueryKey(scopeId),
-    queryFn: () => client.getProviderQuotas(),
-    enabled,
-    ...CACHED,
-  });
-  const hasSources = (snapshotQuery.data?.sources.length ?? 0) > 0;
-  const hasEngines = snapshotQuery.data?.sources.some((source) => source.kind === 'executor') === true;
-  const providersQuery = useQuery({ queryKey: ['providers'], queryFn: () => client.listProviders(), enabled: enabled && hasSources, ...CACHED });
-  const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), enabled: enabled && hasEngines, ...CACHED });
-  const pluginQuery = useQuery({
-    queryKey: harnessQuotaQueryKey(scopeId, serverId),
-    queryFn: ({ signal }) => readCachedHarnessQuota(pluginApi, signal),
-    enabled: enabled && hasEngines && pluginEnabled,
-    ...CACHED,
-  });
-
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => { setNow(Date.now()); }, 60_000);
-    return () => { window.clearInterval(timer); };
-  }, []);
-
-  const accounts = selectQuotaAccounts({
-    sources: snapshotQuery.data?.sources ?? [],
-    engineScope: configQuery.data === undefined || configQuery.isError ? undefined : quotaEngineScopeOf(configQuery.data),
-    configRaw: asConfigRecord(configQuery.data?.raw),
-    pluginSources: pluginQuery.data?.sources ?? [],
-    signedOut: signedOutProviderIds(providersQuery.data?.items),
-    locale,
-    now: Math.max(now, snapshotQuery.dataUpdatedAt, pluginQuery.dataUpdatedAt),
-  });
-
-  const inFlight = useQuotaReadsInFlight(queryClient);
-  const [failures, setFailures] = useState<Readonly<Record<string, string>>>({});
+  const scope: QuotaReadScope = { queryClient, scopeId, serverId: meta?.server_id };
+  const { accounts, failures, isReading, read, snapshotQuery, providers, now } = useRailQuotaAccounts(connection, scope, enabled, entry, locale);
   const [expanded, setExpanded] = useState(false);
 
-  const isReading = (account: QuotaAccount) =>
-    account.read !== undefined && (inFlight.has(quotaReadKey(scope, account.read.kind, account.read.sourceId)) || account.source.refreshing);
-
-  const read = async (target: NonNullable<QuotaAccount['read']>) => {
-    const key = `${target.kind}:${target.sourceId}`;
-    setFailures(({ [key]: _cleared, ...rest }) => rest);
-    try {
-      if (target.kind === 'native') await refreshProviderQuotaSource(scope, client, target.sourceId);
-      else if (pluginApi !== undefined) await readPluginQuotaSource(scope, pluginApi, target.sourceId);
-    } catch (error) {
-      setFailures((current) => ({ ...current, [key]: errorText(locale, error) }));
-    }
-  };
-
   const refreshAll = () => {
+    const clickedAt = Date.now();
     const targets = new Map<string, NonNullable<QuotaAccount['read']>>();
     for (const account of accounts) {
-      if (account.read !== undefined && !account.read.locked) targets.set(`${account.read.kind}:${account.read.sourceId}`, account.read);
+      if (account.read !== undefined && !isQuotaAccountReadLocked(account.read, clickedAt)) {
+        targets.set(`${account.read.kind}:${account.read.sourceId}`, account.read);
+      }
     }
     // A source already being read is joined, so this never doubles a request.
     // Everything is inside its retry window: re-read the cache instead.
@@ -185,10 +120,10 @@ function SpaceAccountQuota({
             <AccountRows
               key={account.key}
               account={account}
-              now={Math.max(now, snapshotQuery.dataUpdatedAt)}
+              now={now}
               reading={isReading(account)}
-              failure={account.read === undefined ? undefined : failures[`${account.read.kind}:${account.read.sourceId}`]}
-              settingsHref={`${place}${quotaSettingsHref(account.source, providersQuery.data?.items.find((provider) => provider.id === account.source.provider_id))}`}
+              failure={account.read === undefined ? undefined : failures.get(quotaReadKey(scope, account.read.kind, account.read.sourceId))}
+              settingsHref={`${place}${quotaSettingsHref(account.source, providers?.find((provider) => provider.id === account.source.provider_id))}`}
               onRead={read}
             />
           ))}
@@ -226,7 +161,7 @@ function AccountRows({
 }) {
   const { t, time } = useI18n();
   const target = account.read;
-  const retry = target !== undefined && !target.locked ? (
+  const retry = target !== undefined && !isQuotaAccountReadLocked(target, now) ? (
     <button type="button" data-rail-quota-read={account.key} disabled={reading} className={TEXT_ACTION} onClick={() => { void onRead(target); }}>
       {t(reading ? 'usage.quota.refreshing' : account.status === 'unqueried' ? 'usage.quota.queryNow' : 'common.retry')}
     </button>

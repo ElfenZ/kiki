@@ -1,4 +1,4 @@
-import { Error2, ErrorCodes, IWorkAdmissionService, MAIN_AGENT_ID, type ISyncDisposable, type Scope } from '@kiki/agent-core-v2';
+import { Error2, ErrorCodes, ISessionManager, IWorkAdmissionService, MAIN_AGENT_ID, type ISyncDisposable, type Scope } from '@kiki/agent-core-v2';
 import {
   ErrorCode,
   agentMessageActionParamsSchema,
@@ -8,7 +8,9 @@ import {
   listMessagesResponseSchema,
   messageActionResponseSchema,
   regenerateMessageRequestSchema,
+  stoppedPromptResponseSchema,
 } from '@kiki/protocol';
+import { isPlainAgentId } from '@kiki/transcript';
 import { z } from 'zod';
 
 import { errEnvelope, okEnvelope } from '../envelope';
@@ -23,6 +25,7 @@ import { parseActionSuffix } from './action-suffix';
 import {
   editAndResendMessage,
   regenerateMessage,
+  readStoppedPrompt,
   replayMessageOperation,
   type MessageActionResult,
 } from '../services/messages/messageActions';
@@ -129,6 +132,38 @@ export function registerMessagesRoutes(app: RouteHost, deps: MessageRouteDeps): 
     }, req),
   );
   mountRoute(app, getRoute);
+
+  const stoppedRoute = defineRoute({
+    method: 'GET',
+    path: '/sessions/{session_id}/stopped-prompts/{prompt_id}',
+    params: sessionIdParamSchema.extend({ prompt_id: z.string().min(1).max(256) }),
+    querystring: z.object({ agent_id: z.string().refine(isPlainAgentId).optional() }).strict(),
+    success: { data: stoppedPromptResponseSchema },
+    errors: { [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.VALIDATION_FAILED]: {} },
+    description: 'Read a stopped prompt disposition after its terminal outcome',
+    tags: ['messages'],
+    operationId: 'readStoppedPrompt',
+  }, async (req, reply) => withReplyCloseSignal(reply, async (signal) => {
+    let lease: SessionOperationLease | undefined;
+    try {
+      reply.header('Cache-Control', 'private, no-store');
+      const { session_id, prompt_id } = req.params;
+      const live = core.accessor.get(ISessionManager).get(session_id);
+      if (live === undefined) {
+        reply.send(okEnvelope({ kind: 'unavailable' }, req.id));
+        return;
+      }
+      lease = await acquireSessionOperation(core, session_id, 'operation', signal, { priority: 'interactive' });
+      const result = lease.handle !== live ? { kind: 'unavailable' as const }
+        : await readStoppedPrompt(deps, live, req.query.agent_id ?? MAIN_AGENT_ID, prompt_id, signal);
+      if (!signal.aborted) reply.send(okEnvelope(result, req.id));
+    } catch (error) {
+      if (!signal.aborted) sendMappedError(reply, req, error);
+    } finally {
+      await lease?.dispose();
+    }
+  }, req));
+  mountRoute(app, stoppedRoute);
 
   mountActionRoute(app, deps, false);
   mountActionRoute(app, deps, true);

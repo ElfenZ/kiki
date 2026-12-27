@@ -75,6 +75,7 @@ import {
   useSharedSecondClock,
   type SubagentCardForm,
 } from './subagentShared';
+import { SubagentRecoveryContext, useSubagentRecovery } from './subagentRecovery';
 import type { TimelineErrorAction } from './TimelineErrorCallout';
 import { activityOutcomeLabels } from './transcriptDeliveryContext';
 
@@ -342,6 +343,7 @@ function subagentActivity(block: SubagentBlock): string | undefined {
 }
 
 function SubagentCompactCard({
+  recovery,
   block,
   status,
   error,
@@ -359,6 +361,7 @@ function SubagentCompactCard({
 }: {
   invocationButton?: ReactNode;
   invocationBody?: ReactNode;
+  recovery: ReturnType<typeof useSubagentRecovery>;
   block: SubagentBlock;
   status: AgentTreeNode['status'] | SubagentBlock['status'];
   error: string | undefined;
@@ -404,6 +407,7 @@ function SubagentCompactCard({
     </>
   ) : undefined;
   return (
+    <>
     <ActivityRow
       nested={depth > 0}
       shrinkLabel
@@ -423,10 +427,11 @@ function SubagentCompactCard({
       title={error ?? t('subagent.openAgent', { name: block.name || block.label || block.subagentId })}
       onOpen={() => { onOpenAgent?.(block.subagentId); }}
       stats={toolCalls.known && !folded ? <span className="font-sans">{tp('transcript.toolCalls', toolCalls.count)}</span> : undefined}
-      meta={elapsed === undefined ? undefined : time.formatDuration(elapsed)}
+      meta={elapsed === undefined || recovery.crowded ? undefined : time.formatDuration(elapsed)}
       metaWidth="wide"
       aside={
         <>
+          {recovery.inline}
           {hasErrorBody ? (
             <button
               type="button"
@@ -457,6 +462,8 @@ function SubagentCompactCard({
         </>
       }
     >{combinedBody}</ActivityRow>
+    {recovery.below}
+    </>
   );
 }
 
@@ -612,6 +619,18 @@ export const SubagentCard = memo(function SubagentCard({
   const [fullErrorOpen, setFullErrorOpen] = useState(false);
   const fullErrorDetailsId = useId();
   const hasFullError = runError !== undefined && runError.trim() !== '';
+  const recoveryScope = useContext(SubagentRecoveryContext);
+  const recovery = useSubagentRecovery({
+    agentId: block.subagentId,
+    taskId: resultTaskId,
+    name: block.name || block.label || block.subagentId,
+    ownerAgentId: block.parentAgentId,
+    failed: isLatestRun && !superseded && status === 'failed' &&
+      recoveryScope !== undefined &&
+      !recoveryScope.endedRuns.has(block.id) &&
+      !recoveryScope.endedRuns.has(resultTaskId ?? ''),
+    error: runError,
+  });
   const fullTaskSource = runIsLive || resultTaskId === undefined || resultTaskId === '' ? undefined : { kind: 'task' as const, id: resultTaskId };
   const fullTaskPending = useContentContinuation(full ? fullTaskSource : undefined, TASK_SUMMARY_ROOTS, block.parentAgentId).pending.length > 0;
   const showInlineFullResult = full && !invocation.open && ((resultSummary !== undefined && resultSummary.trim() !== '') || fullTaskPending);
@@ -639,6 +658,7 @@ export const SubagentCard = memo(function SubagentCard({
   if (!full) {
     return (
       <SubagentCompactCard
+        recovery={recovery}
         block={block}
         status={status}
         error={runError}
@@ -742,10 +762,12 @@ export const SubagentCard = memo(function SubagentCard({
             <AgentTurnOutcomeLine outcome={node?.turnOutcome} />
           </div>
           <div className="-mt-1 -mr-1.5 flex shrink-0 items-center gap-0.5">
+            {recovery.inline}
             {modelDetailsButton}
             {invocation.button}
           </div>
         </div>
+        {recovery.below}
         {modelDetailsBody}
         {showInlineFullResult ? (
           <div className="mt-1 space-y-3 border-l border-hairline pl-3">

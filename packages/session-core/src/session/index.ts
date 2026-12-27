@@ -1,7 +1,9 @@
 export * from './agentReferences';
 export * from './agentTree';
 export * from './agentWorkspace';
+export * from './failedTurnRecovery';
 export * from './grouping';
+export { readInHistoryLane } from './historyReadLane';
 export * from './partialJson';
 export * from './sessionController';
 export * from './thinking-summary';

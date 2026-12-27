@@ -56,11 +56,40 @@ export const agentMessageActionParamsSchema = z.object({
 });
 export type AgentMessageActionParams = z.infer<typeof agentMessageActionParamsSchema>;
 
+export const stoppedPromptTargetSchema = /* @__PURE__ */ z.object({
+  prompt_id: z.string().min(1),
+  turn_id: z.number().int().nonnegative(),
+}).strict();
+export type StoppedPromptTarget = z.infer<typeof stoppedPromptTargetSchema>;
+
+const stoppedPromptContent = /* @__PURE__ */ z.object({
+  prompt_id: z.string().min(1),
+  content: z.array(editableMessageContentSchema).min(1),
+});
+
+export const stoppedPromptResponseSchema = /* @__PURE__ */ z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('pending') }),
+  z.object({ kind: z.literal('unavailable') }),
+  stoppedPromptContent.extend({
+    kind: z.literal('retrieve'),
+    turn_id: z.number().int().nonnegative().optional(),
+    user_message_id: z.string().min(1).optional(),
+  }),
+  stoppedPromptContent.extend({
+    kind: z.literal('edit'),
+    turn_id: z.number().int().nonnegative(),
+    user_message_id: z.string().min(1),
+    expected_cursor: expectedSessionCursorSchema,
+  }),
+]);
+export type StoppedPromptResponse = z.infer<typeof stoppedPromptResponseSchema>;
+
 export const editMessageRequestSchema = /* @__PURE__ */ promptExecutionOverridesSchema.extend({
   content: z.array(editableMessageContentSchema).min(1),
   expected_cursor: expectedSessionCursorSchema,
   operation_id: z.string().min(1).optional(),
   stop_active_work: z.boolean().optional(),
+  stopped_prompt: stoppedPromptTargetSchema.optional(),
 }).strict();
 export type EditMessageRequest = z.infer<typeof editMessageRequestSchema>;
 
@@ -68,6 +97,7 @@ export const regenerateMessageRequestSchema = /* @__PURE__ */ promptExecutionOve
   expected_cursor: expectedSessionCursorSchema,
   operation_id: z.string().min(1).optional(),
   stop_active_work: z.boolean().optional(),
+  expected_failed_turn_id: z.number().int().nonnegative().optional(),
 }).strict();
 export type RegenerateMessageRequest = z.infer<typeof regenerateMessageRequestSchema>;
 

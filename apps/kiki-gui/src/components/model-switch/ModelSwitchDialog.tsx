@@ -47,6 +47,12 @@ export interface ModelSwitchDialogProps {
    * accepting a new one; confirm then reads as saving the change.
    */
   readonly editing?: boolean;
+  /** Portal to `<body>`, for a host that would clip an inline panel. */
+  readonly stacked?: boolean;
+  /** Confirming also redoes the failed run that opened this panel. */
+  readonly retrying?: boolean;
+  /** Why a mode cannot be used here; its row is shown disabled with the reason. */
+  readonly modeDisabledReason?: (mode: ModelSwitchMode) => string | undefined;
   /** A running turn: native switches apply before the next model request. */
   readonly busy?: boolean;
   /** Disable every control while the accept/update request is in flight. */
@@ -86,6 +92,9 @@ export function ModelSwitchDialog({
   toModelLabel,
   initialMode,
   editing = false,
+  retrying = false,
+  stacked,
+  modeDisabledReason,
   busy = false,
   submitting = false,
   matchedRuleId,
@@ -111,7 +120,10 @@ export function ModelSwitchDialog({
   const modes: readonly ModelSwitchMode[] = sameModel ? MODE_ORDER.filter((entry) => entry !== 'direct') : MODE_ORDER;
   // The preselection must be a mode this panel actually shows: a same-model
   // entry never preselects the hidden direct row.
-  const initialSelection = modes.includes(initialMode) ? initialMode : modes[0]!;
+  const enabledModes = modes.filter((entry) => modeDisabledReason?.(entry) === undefined);
+  const initialSelection = enabledModes.includes(initialMode)
+    ? initialMode
+    : enabledModes[0] ?? (modes.includes(initialMode) ? initialMode : modes[0]!);
   const levels = efforts ?? [];
   const initialLevel = initialEffort !== undefined && levels.includes(initialEffort) ? initialEffort : undefined;
   const [pickedMode, setPickedMode] = useState<ModelSwitchMode>(initialSelection);
@@ -142,7 +154,7 @@ export function ModelSwitchDialog({
   // falls back to that target's own resolution — which substitutes an illegal
   // level for a legal one — while an untouched or explicitly automatic effort
   // keeps following that resolution instead of freezing on a carried level.
-  const mode = modes.includes(pickedMode) ? pickedMode : initialSelection;
+  const mode = enabledModes.includes(pickedMode) ? pickedMode : initialSelection;
   const effort = pickedEffort === null
     ? undefined
     : pickedEffort !== undefined && levels.includes(pickedEffort)
@@ -172,10 +184,10 @@ export function ModelSwitchDialog({
   const onGroupKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
       : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-    if (delta === 0) return;
+    if (delta === 0 || enabledModes.length === 0) return;
     event.preventDefault();
-    const index = modes.indexOf(mode);
-    const next = modes[(index + delta + modes.length) % modes.length]!;
+    const index = enabledModes.indexOf(mode);
+    const next = enabledModes[(index + delta + enabledModes.length) % enabledModes.length]!;
     setPickedMode(next);
     groupRef.current?.querySelector<HTMLButtonElement>(`[data-model-switch-mode="${next}"]`)?.focus();
   };
@@ -195,11 +207,14 @@ export function ModelSwitchDialog({
   return (
     <ConfirmDialog
       open={open}
+      stacked={stacked}
       overlayId="model-switch-dialog"
       title={sameModel ? t('modelSwitch.dialog.titleSameModel') : t('modelSwitch.dialog.title', { model: displayToModel })}
       body={t('modelSwitch.dialog.current', { model: displayFromModel })}
       confirmLabel={
-        editing
+        retrying
+          ? t('transcript.retry.confirmSwitch')
+          : editing
           ? t('modelSwitch.dialog.saveEdit')
           : busy
             ? t('modelSwitch.dialog.confirmWhenIdle')
@@ -207,7 +222,7 @@ export function ModelSwitchDialog({
       }
       tone="default"
       busy={submitting}
-      confirmDisabled={request !== undefined && currentPreview === undefined}
+      confirmDisabled={enabledModes.length === 0 || (request !== undefined && currentPreview === undefined)}
       onConfirm={() => { onConfirm({ mode, remember, effort, ...(currentPreview === undefined ? {} : { expectedThinking: currentPreview }) }); }}
       // While the save is out neither Esc, the backdrop nor Cancel may close the
       // panel: the request is already gone and dismissing it would hide both the
@@ -223,7 +238,8 @@ export function ModelSwitchDialog({
         className={modelPicker !== undefined ? 'mt-3 flex flex-col' : 'mt-4 flex flex-col'}
       >
         {modes.map((entry) => {
-          const checked = entry === mode;
+          const reason = modeDisabledReason?.(entry);
+          const checked = reason === undefined && entry === mode;
           return (
             <button
               key={entry}
@@ -232,7 +248,7 @@ export function ModelSwitchDialog({
               aria-checked={checked}
               data-model-switch-mode={entry}
               tabIndex={checked ? 0 : -1}
-              disabled={submitting}
+              disabled={submitting || reason !== undefined}
               onClick={() => { setPickedMode(entry); }}
               className="group flex items-start gap-2.5 rounded-md px-1.5 py-2 text-left transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.04] focus-visible:outline-2 focus-visible:outline-selected-ink disabled:opacity-60 pointer-coarse:py-3"
             >
@@ -251,6 +267,11 @@ export function ModelSwitchDialog({
                 <span className="mt-0.5 block text-[12px] leading-snug text-ink-soft">
                   {t(`modelSwitch.dialog.mode.${entry}.hint`, { from: displayFromModel, to: displayToModel })}
                 </span>
+                {reason !== undefined ? (
+                  <span data-model-switch-mode-reason className="mt-0.5 block text-[12px] leading-snug text-amber-ink">
+                    {reason}
+                  </span>
+                ) : null}
                 {entry === 'fresh' && checked ? (
                   <span data-model-switch-fresh-extra className="mt-0.5 block text-[12px] leading-snug text-ink-faint">
                     {t('modelSwitch.dialog.mode.fresh.hintExtra', { from: displayFromModel })}

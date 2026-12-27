@@ -55,7 +55,7 @@ function Viewed({ sessions }: { readonly sessions: readonly Session[] }) {
   const location = useLocation();
   const id = /^\/s\/([^/]+)/u.exec(location.pathname)?.[1] ?? '';
   const current = sessions.find((session) => session.id === id);
-  useViewedSession(host, id, id === '' ? undefined : (current?.last_seq ?? 10));
+  useViewedSession(host, id, id === '' ? undefined : current?.last_seq, current === undefined ? 'unknown' : current.ephemeral === true ? 'temporary' : 'saved');
   return <div data-session={id}>{id || 'Home'}</div>;
 }
 function Surface() {

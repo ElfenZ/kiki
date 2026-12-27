@@ -357,6 +357,8 @@ export class HttpChannel implements KlientChannel {
           envelope.reason,
           envelope.request_id ?? requestId,
           envelope.data,
+          undefined,
+          response.status,
         );
       }
       return envelope.data as T;
@@ -385,6 +387,8 @@ export class HttpChannel implements KlientChannel {
         envelope.reason,
         envelope.request_id ?? requestId,
         envelope.data,
+        undefined,
+        response.status,
       );
     });
   }

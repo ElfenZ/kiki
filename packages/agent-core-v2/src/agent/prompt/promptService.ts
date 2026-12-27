@@ -9,7 +9,7 @@ import { castDraft } from 'immer';
 import { IInstantiationService, ref, type LiveRef } from '#/_base/di/instantiation';
 import { Emitter } from '#/_base/event';
 import { prepareAgentReferences } from '#/agent/prompt/agentReferences';
-import { findAgentRefs, resolveModelSwitchPolicy } from '@kiki/protocol';
+import { classifyTransientTurnFailure, findAgentRefs, resolveModelSwitchPolicy } from '@kiki/protocol';
 import { IConfigService } from '#/app/config/config';
 import { IModelAliasService } from '#/app/modelAliases/modelAlias';
 import { MODEL_SWITCH_SECTION, type ModelSwitchPreferencesConfig } from '#/app/modelSwitchPreferences/configSection';
@@ -96,7 +96,9 @@ import {
   type PromptTerminalResult,
   type SteerPayload,
 } from './prompt';
-import { IAgentModelSwitchService, sameSwitchThinking, type ModelSwitchInput, type ModelSwitchReceipt } from '#/agent/modelSwitch/modelSwitch';
+import { IAgentModelSwitchService, sameFailedRunSwitch, sameSwitchThinking, type ModelSwitchInput, type ModelSwitchReceipt } from '#/agent/modelSwitch/modelSwitch';
+import { retainsFailedRunContext } from '#/agent/modelSwitch/modelSwitchOps';
+import { failedTaskRecoveryOperationId } from '#/session/dispatch/resume';
 import { ModelSwitchQueued, ModelSwitchQueueStatus, modelSwitchQueueKey } from './modelSwitchQueueOps';
 import { matchesPromptIdentity, promptFingerprint, promptRequestFingerprint, updatePromptRequestFingerprint, PromptOutcomeCommitted, type PromptIdentity, type PromptLookup } from './promptReplay';
 import { promptMetadataTextFromContentParts } from './promptMetadataText';
@@ -1119,7 +1121,12 @@ export class AgentPromptService implements IAgentPromptService {
   async preflightModelSwitch(input: ModelSwitchPreflightInput): Promise<ModelSwitchThinkingPreview> {
     const result = await this.profile.validateModelSwitchTarget(input.model, input.thinking);
     if (result === undefined) throw new Error2(ErrorCodes.REQUEST_INVALID, 'Model switch preflight requires a native agent.');
-    return result;
+    if (input.failedRunRecovery !== true) return result;
+    const config = this.configRef?.current;
+    const origin = config?.origins(MODEL_SWITCH_SECTION)['defaultMode'];
+    const failedRunDefaultMode = origin === undefined || origin === 'default' ? undefined
+      : config?.get<ModelSwitchPreferencesConfig>(MODEL_SWITCH_SECTION)?.defaultMode;
+    return { ...result, failedRunRecovery: true, failedRunDefaultMode };
   }
 
   switchModel(input: ModelSwitchInput): Promise<ModelSwitchReceipt> {
@@ -1136,11 +1143,16 @@ export class AgentPromptService implements IAgentPromptService {
       }
       const existing = this.states.get(modelSwitchQueueKey).get(input.operationId);
       if (existing !== undefined) {
-        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.intent !== input.intent || !sameSwitchThinking(existing.input.expectedThinking, input.expectedThinking)) {
+        if (existing.input.model !== input.model || existing.input.mode !== input.mode || existing.input.thinking !== input.thinking || existing.input.intent !== input.intent || !sameSwitchThinking(existing.input.expectedThinking, input.expectedThinking) || !sameFailedRunSwitch(existing.input.failedRun, input.failedRun) ||
+          (input.failedRun !== undefined && existing.input.selectedFromModel !== input.selectedFromModel)) {
           throw new Error2(ErrorCodes.REQUEST_INVALID, 'This operationId already belongs to another model switch.');
         }
         await this.wire.flush();
         return;
+      }
+      if (input.failedRun !== undefined && (input.intent !== undefined || this.active !== undefined ||
+        this.launchingPrompt !== undefined || this.pending.length > 0)) {
+        throw new Error2(ErrorCodes.REQUEST_INVALID, 'The failed run is not idle; its model was not switched.');
       }
       await this.profile.validateModelSwitchTarget(input.model, input.thinking, input.expectedThinking);
       const placement = input.intent === 'setting' && this.queueOrder.length === 0 ? 'setting' as const : undefined;
@@ -1172,6 +1184,8 @@ export class AgentPromptService implements IAgentPromptService {
 
   private scheduleLiveModelSwitch(operationId: string): boolean {
     if ((this.profile.data().executorId ?? 'native') !== 'native' || this.loop.status().state !== 'running') return false;
+    const dependency = (this.launchingPrompt?.record ?? this.active)?.execution?.afterModelSwitch;
+    if (dependency !== undefined && this.states.get(modelSwitchQueueKey).get(dependency)?.input.failedRun !== undefined) return false;
     const entry = this.requireModelSwitch(operationId);
     if (entry.input.intent === 'setting' && entry.placement !== 'setting') return false;
     if (this.liveSwitchBoundaries.has(operationId)) return true;
@@ -1203,7 +1217,7 @@ export class AgentPromptService implements IAgentPromptService {
 
   async updateModelSwitch(input: ModelSwitchInput, expectedRevision?: number): Promise<ModelSwitchReceipt> {
     const entry = this.requireModelSwitch(input.operationId);
-    if (entry.receipt.state !== 'pending' || this.switchFlight?.operationId === input.operationId ||
+    if (entry.input.failedRun !== undefined || input.failedRun !== undefined || entry.receipt.state !== 'pending' || this.switchFlight?.operationId === input.operationId ||
         (expectedRevision !== undefined && expectedRevision !== entry.revision)) {
       throw new Error2(ErrorCodes.REQUEST_INVALID, 'Only an unchanged pending model switch can be edited.');
     }
@@ -1262,7 +1276,7 @@ export class AgentPromptService implements IAgentPromptService {
         throw new Error2(ErrorCodes.REQUEST_INVALID, 'A recovery mode is only supported by retry of a non-cancelled model switch.');
       }
       const changedMode = mode !== undefined && mode !== entry.input.mode;
-      if (changedMode && current.state !== 'failed') {
+      if (changedMode && (entry.input.failedRun !== undefined || current.state !== 'failed')) {
         throw new Error2(ErrorCodes.REQUEST_INVALID, 'Only a failed model switch can select a different recovery mode; an accepted or committed mode cannot be changed.');
       }
       if (current.state === 'completed') {
@@ -1396,6 +1410,29 @@ export class AgentPromptService implements IAgentPromptService {
     });
     flight.promise = promise;
     return summarizing === undefined ? promise : Promise.race([promise, summarizing.promise]);
+  }
+
+  private assertFailedRunDependency(promptId: string, operationId: string | undefined): boolean {
+    if (operationId === undefined) return false;
+    const recovery = this.states.get(modelSwitchQueueKey).get(operationId)?.input.failedRun;
+    const isTurnRecovery = promptId.startsWith('recover-turn:');
+    const isTaskRecovery = promptId.startsWith('resume-prompt:resume:failed-task:');
+    if (recovery === undefined && !isTurnRecovery && !isTaskRecovery) return false;
+    const receipt = this.getModelSwitch(operationId);
+    const turns = this.states.get(turnKey);
+    const last = turns.lastEnded;
+    const expectedPrompt = recovery?.taskId === undefined
+      ? promptId.startsWith(`recover-turn:${recovery?.turnId}:`)
+      : promptId === `resume-prompt:${failedTaskRecoveryOperationId(recovery.taskId, operationId)}` && receipt?.mode === 'direct';
+    const recoverableTurn = (last?.reason === 'completed' && recovery?.taskId !== undefined) ||
+      (last?.reason === 'failed' && classifyTransientTurnFailure(last.error?.message, last.error) !== undefined);
+    if (recovery === undefined || !expectedPrompt || receipt?.state !== 'completed' ||
+        (this.profile.data().executorId ?? 'native') !== 'native' ||
+        receipt.binding?.model !== this.profile.getModel() || receipt.binding?.thinking !== this.profile.getEffectiveThinkingLevel() ||
+        !retainsFailedRunContext(this.states, receipt) || last?.turnId !== recovery.turnId || !recoverableTurn || hasUnfinishedTurn(turns)) {
+      throw new Error2(ErrorCodes.AGENT_ALREADY_RUNNING, 'The failed run, its context or its switched model changed before recovery. No prompt was sent.');
+    }
+    return true;
   }
 
   private isDependencyReady(execution: PromptExecutionBinding | undefined): boolean {
@@ -1795,6 +1832,9 @@ export class AgentPromptService implements IAgentPromptService {
     }
     this.activateRestoredQueue();
     const queued = !this.canLaunchImmediately(record);
+    if (this.assertFailedRunDependency(id, input.execution?.afterModelSwitch) && (queued || this.pending.length > 0)) {
+      throw new Error2(ErrorCodes.AGENT_ALREADY_RUNNING, 'New work prevents recovery of the original failed run. No prompt was sent.');
+    }
     const enqueued: PromptEnqueuedPayload = {
       schemaVersion: 1,
       promptId: record.id,
@@ -4009,6 +4049,7 @@ export class AgentPromptService implements IAgentPromptService {
     this.launchingBatch = selected;
     this.launchingSteerAccepted = leadSteerAccepted;
     try {
+      const failedRunRecovery = this.assertFailedRunDependency(item.id, item.execution?.afterModelSwitch);
       if ((this.profile.data().executorId ?? 'native') !== 'native') {
         const execution = this.instantiation.invokeFunction(accessor => accessor.get(IAgentExecutionService));
         launching.waitingForExternalCleanup = true;
@@ -4130,6 +4171,7 @@ export class AgentPromptService implements IAgentPromptService {
         if (this.recoveryPendingIds.delete(candidate.id)) recovered = true;
       }
       let turn: Turn | undefined;
+      if (failedRunRecovery) this.assertFailedRunDependency(item.id, item.execution?.afterModelSwitch);
       if ((this.profile.data().executorId ?? 'native') === 'native') {
         const receipt = this.loop.enqueue(
           new PromptStepRequest(deliveredMessage, captions, this.reminders, this.providerType(), deliverableBatch[0]?.alreadyMaterialized === true, recovered ? 'recovery' : undefined, item.id, deliverableBatch,

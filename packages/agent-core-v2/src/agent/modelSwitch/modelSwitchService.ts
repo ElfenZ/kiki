@@ -1,3 +1,4 @@
+import { classifyTransientTurnFailure } from '@kiki/protocol';
 import { ref, type LiveRef } from '#/_base/di/instantiation';
 import { Disposable } from '#/_base/di/lifecycle';
 import { registerScopedService, ScopeActivation } from '#/_base/di/scope';
@@ -10,6 +11,7 @@ import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IAgentStateService } from '#/agent/state/agentState';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { hasUnfinishedTurn, turnKey } from '#/agent/loop/turnOps';
 import { IAgentProfileService, type PreparedModelSwitchBinding } from '#/agent/profile/profile';
 import { resolveAgentEffectiveTrustTier } from '#/agent/profile/trustTier';
 import { IConfigService } from '#/app/config/config';
@@ -41,9 +43,11 @@ import { readTodoState, todoKey } from '#/session/todo/todoOps';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { ISessionMetadata, type AgentMeta } from '#/session/sessionMetadata/sessionMetadata';
 import { directChildAgents } from '#/session/agentCollaboration/directChildren';
+import { COLLABORATION_LATEST_TASK_LABEL } from '#/session/agentCollaboration/registry';
+import { outcomeTurnForTask } from '#/session/dispatch/resume';
 import { ErrorCodes, Error2, isError2 } from '#/errors';
 import { IAgentModelSwitchService, type ModelSwitchInput, type ModelSwitchExecuteOptions, type ModelSwitchMode, type ModelSwitchReceipt } from './modelSwitch';
-import { sameSwitchThinking } from './modelSwitch';
+import { sameFailedRunSwitch, sameSwitchThinking } from './modelSwitch';
 import { AgentModelSwitch, modelSwitchCompletionsKey, modelSwitchContinuityKey } from './modelSwitchOps';
 import { buildFreshPackage, type FreshPackageInput } from './freshPackage';
 
@@ -136,7 +140,8 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
   }
 
   private assertSameInput(previous: ModelSwitchInput, input: ModelSwitchInput): void {
-    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.intent !== input.intent || !sameSwitchThinking(previous.expectedThinking, input.expectedThinking)) {
+    if (previous.model !== input.model || previous.mode !== input.mode || previous.thinking !== input.thinking || previous.intent !== input.intent || !sameSwitchThinking(previous.expectedThinking, input.expectedThinking) ||
+      !sameFailedRunSwitch(previous.failedRun, input.failedRun) || (previous.failedRun !== undefined && previous.selectedFromModel !== input.selectedFromModel)) {
       throw new Error2(ErrorCodes.REQUEST_INVALID, 'This model switch operationId already belongs to a different model, mode or effort.');
     }
   }
@@ -148,8 +153,17 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
       const revision = this.states.get(contextRevisionKey);
       const history = this.context.get();
       const oldEpoch = this.states.get(contextWindowEpochKey);
+      await this.assertFailedRunSwitch(active.input, options, history);
       const binding = options.binding ?? await this.profile.prepareModelSwitchBinding(active.input.model, active.input.thinking,
         active.input.expectedThinking === undefined ? undefined : { expected: active.input.expectedThinking });
+      if (active.input.failedRun !== undefined) {
+        if (binding.config.modelBinding?.kind === 'alias') {
+          throw new Error2(ErrorCodes.REQUEST_INVALID, 'A failed-run retry requires a fixed model binding. Select the resolved model.');
+        }
+        if (binding.model === active.receipt.fromModel) {
+          throw new Error2(ErrorCodes.REQUEST_INVALID, 'Choose a different model to retry this run.');
+        }
+      }
       active.binding = binding;
       active.receipt = { ...active.receipt, toModel: binding.model };
       this.changes.fire(active.receipt);
@@ -175,6 +189,9 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
           overhead = computeOverhead();
           const currentTokens = Math.max(this.tokens.get().size, overhead + this.tokens.estimateMessages(history));
           if (currentTokens + reservedTokens > maxContextTokens) {
+            if (active.input.failedRun !== undefined) {
+              throw new Error2(ErrorCodes.CONTEXT_OVERFLOW, 'The target context is too small for a direct retry. Choose a model with a larger context, or explicitly select compression when available.');
+            }
             const aliasBinding = binding.config.modelBinding;
             const aliasOverflow =
               aliasBinding?.kind === 'alias'
@@ -223,6 +240,9 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
           : await this.compaction.prepareModelSwitchSummary(history, signal, options.onSummarizing === undefined ? undefined : () => options.onSummarizing!(active.receipt))
         : undefined;
       signal.throwIfAborted();
+      if (active.input.failedRun !== undefined && effectiveMode === 'compact' && !summary?.trim()) {
+        throw new Error2(ErrorCodes.COMPACTION_UNABLE, 'No usable progress summary was produced. The original request and model were kept.');
+      }
       let messages: readonly ContextMessage[] | undefined;
       let contextTokens: number | undefined;
       if (effectiveMode !== 'direct' && maxContextTokens !== undefined && reservedTokens !== undefined) {
@@ -241,9 +261,19 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
             compactedCount: history.length, tokensBefore: this.tokens.get().size,
             legacyTail: false, userBudget: { max: Math.min(20_000, remaining), head: Math.min(2_000, remaining) },
           }, { text: (text) => this.tokens.estimateText(text), message: (message) => this.tokens.estimateMessage(message),
-            messages: (messages) => this.tokens.estimateMessages(messages) }).messages.map(portableMessage);
+            messages: (messages) => this.tokens.estimateMessages(messages) }).messages;
+          const originalMessageId = active.input.failedRun?.originalMessageId;
+          messages = messages.map(message => originalMessageId !== undefined && message.id === originalMessageId ? message : portableMessage(message));
         } else {
           messages = fresh;
+        }
+        if (active.input.failedRun !== undefined) {
+          const id = active.input.failedRun.originalMessageId;
+          const original = history.findLast(message => message.id === id && message.role === 'user' && message.inheritedSeed !== true);
+          const retained = messages.find(message => message.id === id);
+          if (original === undefined || retained === undefined || JSON.stringify(original.content) !== JSON.stringify(retained.content)) {
+            throw new Error2(ErrorCodes.CONTEXT_OVERFLOW, 'Compression cannot preserve the original request and its attachments. No model or context was changed.');
+          }
         }
         contextTokens = overhead + this.tokens.estimateMessages(messages);
         if (contextTokens + reservedTokens > maxContextTokens) throw new Error2(ErrorCodes.CONTEXT_OVERFLOW, 'The prepared model switch context exceeds the target model capacity.');
@@ -284,6 +314,35 @@ export class AgentModelSwitchService extends Disposable implements IAgentModelSw
       this.changes.fire(active.receipt);
       return active.receipt;
     }
+  }
+
+  private async assertFailedRunSwitch(input: ModelSwitchInput, options: ModelSwitchExecuteOptions, history: readonly ContextMessage[]): Promise<void> {
+    const failedRun = input.failedRun;
+    if (failedRun === undefined) return;
+    if (input.mode === 'fresh' || (input.mode === 'compact' && (failedRun.taskId !== undefined || failedRun.originalMessageId === undefined))) {
+      throw new Error2(ErrorCodes.REQUEST_INVALID, 'That switch mode cannot preserve the original failed request. Select direct or another model.');
+    }
+    if (failedRun.originalMessageId !== undefined && !history.some(message => message.id === failedRun.originalMessageId &&
+        message.role === 'user' && message.inheritedSeed !== true && (message.source?.turnId ?? failedRun.turnId) === failedRun.turnId)) {
+      throw new Error2(ErrorCodes.REQUEST_INVALID, 'The original request is no longer in the active context. Nothing was switched.');
+    }
+    const turns = this.states.get(turnKey);
+    const last = turns.lastEnded;
+    const transientFailure = last?.reason === 'failed' && classifyTransientTurnFailure(last.error?.message, last.error) !== undefined;
+    if (options.boundary !== undefined || input.selectedFromModel !== this.profile.getModel() ||
+        last?.turnId !== failedRun.turnId || hasUnfinishedTurn(turns)) {
+      throw new Error2(ErrorCodes.REQUEST_INVALID, 'The original failed run or its model has changed. Nothing was switched.');
+    }
+    if (failedRun.taskId !== undefined) {
+      const meta = (await this.metadata.read()).agents?.[this.scope.agentId];
+      const missingReceipt = last.reason === 'completed' && meta?.status === 'completed' &&
+        meta.taskId === failedRun.taskId && (meta.resultSummary?.trim() ?? '') === '';
+      if (meta !== undefined && meta.labels?.[COLLABORATION_LATEST_TASK_LABEL] === failedRun.taskId &&
+          outcomeTurnForTask(meta, failedRun.taskId) === failedRun.turnId && (transientFailure || missingReceipt)) return;
+    } else if (transientFailure) {
+      return;
+    }
+    throw new Error2(ErrorCodes.REQUEST_INVALID, 'The target no longer identifies the latest recoverable failure.');
   }
 
   private async finish(active: ActiveSwitch): Promise<ModelSwitchReceipt> {

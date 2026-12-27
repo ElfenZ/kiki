@@ -19,6 +19,8 @@ import type {
   FsReadResponse,
   FsSearchResponse,
   GetTaskQuery,
+  RecoverSubagentTaskRequest,
+  RecoverSubagentTaskResult,
   GoalSnapshot,
   GetCatalogProviderResponse,
   ListMcpServersResponse,
@@ -477,7 +479,8 @@ export interface HttpRestFacade {
 
   readonly sessions: {
     list(query?: HttpRestListSessionsQuery, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').ListSessionsResponse>;
-    listEphemeral(query?: Pick<HttpRestListSessionsQuery, 'before_id' | 'page_size' | 'workspace_id' | 'persona'>): Promise<import('@kiki/protocol').ListEphemeralSessionsResponse>;
+    listEphemeral(query?: Pick<HttpRestListSessionsQuery, 'before_id' | 'page_size' | 'workspace_id' | 'persona'>, options?: { signal?: AbortSignal }): Promise<import('@kiki/protocol').ListEphemeralSessionsResponse>;
+    updateTemporaryInbox(sessionId: string, state: import('@kiki/protocol').TemporaryInboxUpdate, options?: { signal?: AbortSignal }): Promise<{ updated: true }>;
     create(body: SessionCreate): Promise<Session>;
     creationStatus(creationId: string, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').SessionCreationStatus>;
     saveEphemeral(sessionId: string): Promise<import('@kiki/protocol').SaveEphemeralSessionResponse>;
@@ -512,6 +515,7 @@ export interface HttpRestFacade {
     listAgentTasks(sessionId: string, query?: import('../../contract/session/agent-tasks.js').ListAgentTasksQuery, options?: HttpRestRequestOptions): Promise<import('../../contract/session/agent-tasks.js').ListAgentTasksResponse>;
     listSubagents(sessionId: string, query?: import('@kiki/protocol').SessionSubagentsQuery, options?: HttpRestRequestOptions): Promise<import('@kiki/protocol').SessionSubagentsResponse>;
     getTask(sessionId: string, taskId: string, query?: GetTaskQuery): Promise<Task>;
+    recoverSubagentTask(sessionId: string, taskId: string, body: RecoverSubagentTaskRequest): Promise<RecoverSubagentTaskResult>;
     listSkills(sessionId: string): Promise<ListSkillsResponse>;
     activateSkill(
       sessionId: string,

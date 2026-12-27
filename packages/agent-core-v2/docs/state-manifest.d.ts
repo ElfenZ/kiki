@@ -954,6 +954,10 @@ export interface SessionStateSnapshot {
       readonly error?: string;
       readonly cancelSource?: 'user' | 'session_close';
       readonly taskId?: string;
+      readonly taskOutcomeTurn?: {
+        readonly taskId: string;
+        readonly turnId: number;
+      };
       readonly runSources?: Readonly<Record<string, /* AgentRunSource — packages/transcript/src/contract/agentReference.ts */ {
         readonly messageId: string;
         readonly refId: string;
@@ -4707,6 +4711,13 @@ export interface AgentStateSnapshot {
         model: string;
         thinking: string;
         source: 'profile' | 'explicit' | 'persona' | 'route' | 'alias_target' | 'retained' | 'model_usage' | 'model_override' | 'model_default' | 'non_thinking' | 'global_default' | 'forced';
+        failedRunRecovery?: true;
+        failedRunDefaultMode?: 'direct' | 'compact' | 'fresh';
+      };
+      readonly failedRun?: {
+        turnId: number;
+        taskId?: string;
+        originalMessageId?: string;
       };
     };
     readonly receipt: /* ModelSwitchReceipt — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ {
@@ -4738,6 +4749,7 @@ export interface AgentStateSnapshot {
         readonly message: string;
       };
     };
+    readonly contextRevision?: number;
   }>;
   // replayable · durable · undoable — folds: ContextAppendMessage
   'modelSwitch.continuity': /* ModelSwitchContinuityState — packages/agent-core-v2/src/agent/modelSwitch/modelSwitchOps.ts */ {
@@ -9112,6 +9124,13 @@ export interface AgentStateSnapshot {
         model: string;
         thinking: string;
         source: 'profile' | 'explicit' | 'persona' | 'route' | 'alias_target' | 'retained' | 'model_usage' | 'model_override' | 'model_default' | 'non_thinking' | 'global_default' | 'forced';
+        failedRunRecovery?: true;
+        failedRunDefaultMode?: 'direct' | 'compact' | 'fresh';
+      };
+      readonly failedRun?: {
+        turnId: number;
+        taskId?: string;
+        originalMessageId?: string;
       };
     };
     readonly receipt: /* ModelSwitchReceipt — packages/agent-core-v2/src/agent/modelSwitch/modelSwitch.ts */ {

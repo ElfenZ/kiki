@@ -15,6 +15,7 @@ import type { SnoozePreset } from '@kiki/session-core/settings';
 import { useI18n } from '../../i18n';
 import type { LifeState } from '../../lib/motion';
 import { MAIN_SPACE_ID } from '../../lib/spaces';
+import { TemporaryMark } from '../EphemeralBar';
 import { Icon } from '../icons';
 import { RelativeTime } from '../RelativeTime';
 import { SpaceStamp } from '../SpaceStamp';
@@ -192,6 +193,8 @@ export function SidebarTriageRow({
             data-inbox-meta
             className="mt-0.5 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-ink-faint"
           >
+            {/* Line 2 carries the mark: the row actions cover the end of line 1. */}
+            {item.ephemeral === true ? <TemporaryMark className="-my-px mr-0.5" /> : null}
             {shouldShowSpaceStamp ? (
               <span data-inbox-space-label className="mr-0.5 inline-flex shrink-0 items-center">
                 <SpaceStamp

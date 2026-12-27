@@ -34,6 +34,7 @@ import { ISessionMediaStore } from '@kiki/agent-core-v2/agent/media/sessionMedia
 import { UsageRecord } from '@kiki/agent-core-v2/agent/usage/usageOps';
 import type { SessionMeta } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import { ErrorCode } from '@kiki/protocol';
+import { createKlient } from '@kiki/klient/http';
 import type { TranscriptResponse } from '@kiki/transcript';
 import { agentTranscriptToBlocks, assistantMessageIdFromBlock } from '../../session-core/src/session/transcript';
 
@@ -236,6 +237,51 @@ describe('ephemeral session live-scope routes and lifecycle', () => {
       server = undefined;
     }
     await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  it('recovers temporary-only inbox state in a new client and discards it on save or end', async () => {
+    const client = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    const reopened = createKlient({ endpoint: base, token: server!.localOwnerToken });
+    const changed = vi.fn();
+    const subscription = reopened.events.on('session.temporaryInboxChanged', changed);
+    await subscription.ready;
+    try {
+      const makeTemporary = async () => {
+        const result = await postJson<SessionWire>('/api/sessions', { metadata: { cwd }, ephemeral: true });
+        expect(result.body.code).toBe(0);
+        return result.body.data;
+      };
+      const saved = await makeTemporary();
+      const ended = await makeTemporary();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+      changed.mockClear();
+      const seen = { seq: 2, epoch: 'temporary-inbox-fixture', updatedAt: 17 };
+      const triage = { seq: 2, s: 'snoozed' as const, t: 17, u: 9000 };
+      await client.rest!.sessions.updateTemporaryInbox(saved.id, { seen });
+      await client.rest!.sessions.updateTemporaryInbox(saved.id, { triage });
+      await client.rest!.sessions.updateTemporaryInbox(ended.id, { seen });
+      const reloaded = await reopened.rest!.sessions.listEphemeral();
+      expect(reloaded.inbox_state).toEqual({ [saved.id]: { seen, triage }, [ended.id]: { seen } });
+      expect((await getJson<{ items: SessionWire[] }>('/api/sessions')).body.data.items.map(({ id }) => id)).not.toContain(saved.id);
+      const sessionFile = join(home, 'ephemeral', saved.workspace_id, saved.id, 'state.json');
+      expect(await readFile(sessionFile, 'utf8')).not.toContain(seen.epoch);
+
+      const save = await postJson<SessionWire>(`/api/sessions/${saved.id}/ephemeral/save`, {});
+      expect(save.body.code).toBe(0);
+      const end = await postJson<unknown>(`/api/sessions/${ended.id}/ephemeral/end`, {});
+      expect(end.body.code).toBe(0);
+      await vi.waitFor(() => {
+        expect(changed).toHaveBeenCalledWith({ saved: true });
+        expect(changed).toHaveBeenCalledWith({ ended: true });
+      });
+      expect(await reopened.rest!.sessions.listEphemeral()).toMatchObject({ items: [], inbox_state: {} });
+      await expect(client.rest!.sessions.updateTemporaryInbox(saved.id, { seen })).rejects.toThrow('Temporary inbox item not found');
+      await expect(client.rest!.sessions.updateTemporaryInbox(ended.id, { seen })).rejects.toThrow('Temporary inbox item not found');
+      expect(await readFile(join(home, 'sessions', saved.workspace_id, saved.id, 'state.json'), 'utf8')).not.toContain(seen.epoch);
+    } finally {
+      subscription.dispose();
+      await Promise.all([client.close(), reopened.close()]);
+    }
   });
 
   it('M1/E03: serves ephemeral blobrefs, previews, playback, HTML preview, and cold reads after save without disk cache or host fallback', async () => {

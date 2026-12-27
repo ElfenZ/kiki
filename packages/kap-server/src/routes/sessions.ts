@@ -123,6 +123,7 @@ import {
   type Workspace,
 } from '@kiki/agent-core-v2';
 import { SessionMetaUpdated } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetaEvents';
+import { Event2 } from '@kiki/agent-core-v2/app/event/event2';
 import { DELEGATION_SEAT_METADATA_KEY, FORKED_FROM_KEY, forkedFromOf, isDelegationSeatSession, isExternalClientMain, PROMOTED_FROM_KEY, promotedFromOf } from '@kiki/agent-core-v2/session/sessionMetadata/sessionMetadata';
 import { workspaceRootKey } from '@kiki/agent-core-v2/_base/utils/workdir-slug';
 import { toErrorMessage } from '@kiki/agent-core-v2/_base/errors/errorMessage';
@@ -149,6 +150,9 @@ import {
   forkSessionRequestSchema,
   getSessionGoalResponseSchema,
   listSessionChildrenResponseSchema,
+  listEphemeralSessionsResponseSchema,
+  temporaryInboxUpdateSchema,
+  type TemporaryInboxState,
   moveSessionRequestSchema,
   moveSessionResponseSchema,
   sessionAbortResponseSchema,
@@ -399,6 +403,10 @@ async function removeUnusedAutoWorkspace(
   if (registered !== undefined) await registry.delete(registered.id);
 }
 
+class TemporaryInboxChanged extends Event2<{ readonly payload: { readonly saved?: boolean; readonly ended?: boolean } }> {
+  static override readonly type = 'event.session.temporary_inbox_changed';
+}
+
 export function registerSessionsRoutes(
   app: RouteHost,
   core: Scope,
@@ -459,7 +467,55 @@ export function registerSessionsRoutes(
     );
   };
 
-  const ephemeralSessions = async (query: { workspace_id?: string; persona?: string; before_id?: string; page_size?: number; include_private?: boolean; private_only?: boolean }, budget = 62 * 1024) => {
+  const sessionManager = core.accessor.get(ISessionManager);
+  const sessionEvents = core.accessor.get(IEventService);
+  const inboxStates = new Map<string, Map<string, TemporaryInboxState>>();
+  const temporaryIds = new Set(sessionManager.listEphemeral().map(({ id }) => id));
+  let temporaryInventoryRevision = 0;
+  const publishTemporaryInbox = (payload: { readonly saved?: boolean; readonly ended?: boolean } = {}) => {
+    sessionEvents.publish(new TemporaryInboxChanged({ payload }));
+  };
+  const inboxPrincipal = (request: object) => {
+    const peer = peerAudience(request);
+    if (peer !== undefined) return `peer:${peer.grantId}:${peer.revision}`;
+    const web = webPrincipal(request);
+    return web === undefined ? 'owner' : `web:${web.sessionId}`;
+  };
+  const inboxEvents = sessionEvents.subscribe((event) => {
+    if (event.type !== 'event.session.work_changed' && event.type !== 'session.meta.updated') return;
+    const payload = (event as { readonly payload?: { readonly sessionId?: unknown; readonly patch?: { readonly private?: boolean } } }).payload;
+    if (typeof payload?.sessionId === 'string' && sessionManager.isEphemeral(payload.sessionId)) {
+      if (payload.patch?.private !== undefined) temporaryInventoryRevision += 1;
+      publishTemporaryInbox();
+    }
+  });
+  const inboxCreated = sessionManager.onDidCreateSession?.(({ sessionId }) => {
+    if (!sessionManager.isEphemeral(sessionId)) return;
+    temporaryIds.add(sessionId);
+    temporaryInventoryRevision += 1;
+    publishTemporaryInbox();
+  });
+  const removeFromInbox = (sessionId: string, saved?: boolean) => {
+    inboxStates.delete(sessionId);
+    if (!temporaryIds.delete(sessionId)) return;
+    temporaryInventoryRevision += 1;
+    publishTemporaryInbox(saved === true ? { saved: true } : { ended: true });
+  };
+  const inboxDeleted = sessionManager.onDidDeleteSession?.(({ sessionId }) => { removeFromInbox(sessionId); });
+  const inboxSaved = sessionManager.onDidSaveEphemeral?.(({ sessionId }) => { removeFromInbox(sessionId, true); });
+  app.addHook('onClose', async () => {
+    await inboxEvents.dispose();
+    inboxCreated?.dispose();
+    inboxDeleted?.dispose();
+    inboxSaved?.dispose();
+    inboxStates.clear();
+  });
+
+  const ephemeralSessions = async (
+    query: { workspace_id?: string; persona?: string; before_id?: string; page_size?: number; include_private?: boolean; private_only?: boolean },
+    budget = 62 * 1024,
+    principal?: string,
+  ) => {
     const manager = core.accessor.get(ISessionManager);
     const seenIds = new Set<string>();
     const entries: {
@@ -481,62 +537,63 @@ export function registerSessionsRoutes(
         entries.push(entry);
       }
     }
-    const eligible: {
-      readonly sessionId: string;
-      readonly workspaceId: string;
-      readonly cwd: string;
-      readonly meta: SessionMeta;
-      readonly movedToTarget: boolean;
-      readonly live: boolean;
-    }[] = [];
-    for (const entry of entries) {
+    const readEligibleMeta = async (entry: (typeof entries)[number]): Promise<SessionMeta | undefined> => {
+      if (query.workspace_id !== undefined && entry.workspaceId !== query.workspace_id) return undefined;
       const meta = entry.handle !== undefined
         ? await entry.handle.accessor.get(ISessionMetadata).read()
         : await readDetachedEphemeralMeta(entry);
-      if (meta === undefined) continue;
-      const cwd = entry.handle !== undefined
-        ? entry.handle.accessor.get(ISessionContext).cwd
-        : meta.cwd ?? (await core.accessor.get(IWorkspaceService).get(entry.workspaceId))?.root ?? '';
-      const persona = resolveSessionPersonaId(core, { ...meta, workspaceId: entry.workspaceId });
-      if ((query.workspace_id !== undefined && entry.workspaceId !== query.workspace_id)
-        || (query.persona !== undefined && persona !== query.persona)
-        || !sessionMatchesPrivacy(meta.private, query)) continue;
-      eligible.push({
-        sessionId: entry.sessionId,
-        workspaceId: entry.workspaceId,
-        cwd,
-        meta,
-        movedToTarget: entry.movedToTarget,
-        live: entry.handle !== undefined,
-      });
-    }
-    const anchor = query.before_id === undefined ? -1 : eligible.findIndex((item) => item.sessionId === query.before_id);
-    const sessions = query.before_id !== undefined && anchor < 0 ? [] : eligible.slice(anchor + 1);
+      if (meta === undefined || !sessionMatchesPrivacy(meta.private, query)) return undefined;
+      if (principal !== undefined && isDelegationSeatSession(meta)) return undefined;
+      if (query.persona !== undefined && resolveSessionPersonaId(core, { ...meta, workspaceId: entry.workspaceId }) !== query.persona) return undefined;
+      return meta;
+    };
     const items: Session[] = [];
-    let bytes = 2;
-    for (const item of sessions) {
-      if (items.length >= (query.page_size ?? DEFAULT_SESSION_LIST_PAGE_SIZE)) break;
+    const inboxState: Record<string, TemporaryInboxState> = Object.create(null);
+    let more = false;
+    let bytes = 20;
+    const anchor = query.before_id === undefined ? -1 : entries.findIndex((item) => item.sessionId === query.before_id);
+    const anchorEntry = entries[anchor];
+    const start = query.before_id === undefined || (anchorEntry !== undefined && await readEligibleMeta(anchorEntry) !== undefined)
+      ? anchor + 1 : entries.length;
+    for (let index = start; index < entries.length; index += 1) {
+      const item = entries[index]!;
+      const meta = await readEligibleMeta(item);
+      if (meta === undefined) continue;
+      if (items.length >= (query.page_size ?? DEFAULT_SESSION_LIST_PAGE_SIZE)) {
+        more = true;
+        break;
+      }
+      const cwd = item.handle !== undefined
+        ? item.handle.accessor.get(ISessionContext).cwd
+        : meta.cwd ?? (await core.accessor.get(IWorkspaceService).get(item.workspaceId))?.root ?? '';
       const [cursor, facts] = await Promise.all([
         broadcaster?.getCursor(item.sessionId),
-        item.live || !item.movedToTarget
-          ? Promise.resolve(resolveSessionFacts(core, item.sessionId, item.meta.usage))
-          : resolveSessionBindingFacts(core, item.sessionId, item.workspaceId, item.meta.usage, item.meta.agents?.[MAIN_AGENT_ID], undefined, { includeAccounting: false, sessionMetadata: item.meta }),
+        item.handle !== undefined || !item.movedToTarget
+          ? Promise.resolve(resolveSessionFacts(core, item.sessionId, meta.usage))
+          : resolveSessionBindingFacts(core, item.sessionId, item.workspaceId, meta.usage, meta.agents?.[MAIN_AGENT_ID], undefined, { includeAccounting: false, sessionMetadata: meta }),
       ]);
       const session = boundedListPreview(toWireSession(
-        { ...item.meta, workspaceId: item.workspaceId },
-        item.cwd,
+        { ...meta, workspaceId: item.workspaceId },
+        cwd,
         facts,
         cursor?.seq,
         true,
         toAttentionCursor(cursor),
       ));
-      const size = jsonBytes(session) + 1;
-      if (bytes + size > budget) break;
+      const state = principal === undefined ? undefined : inboxStates.get(item.sessionId)?.get(principal);
+      const size = jsonBytes(session) + 1 + (state === undefined ? 0 : jsonBytes({ [item.sessionId]: state }));
+      if (bytes + size > budget) {
+        more = true;
+        break;
+      }
       items.push(session);
+      if (state !== undefined) inboxState[item.sessionId] = state;
       bytes += size;
     }
-    const more = items.length < sessions.length;
-    return { items, has_more: more, next_cursor: more ? items.at(-1)?.id : undefined };
+    return {
+      items, has_more: more, next_cursor: more ? items.at(-1)?.id : undefined,
+      inbox_state: principal === undefined ? undefined : inboxState,
+    };
   };
   const createRoute = defineRoute(
     {
@@ -1109,15 +1166,57 @@ export function registerSessionsRoutes(
           });
         }
       }),
-      success: { data: pageResponseSchema(sessionSchema).extend({ next_cursor: z.string().optional() }) },
+      success: { data: listEphemeralSessionsResponseSchema },
       description: 'List live temporary sessions',
       tags: ['sessions'],
     },
     async (req, reply) => {
-      reply.send(okEnvelope(await ephemeralSessions(req.query), req.id));
+      reply.header('Cache-Control', 'private, no-store');
+      const inventoryRevision = temporaryInventoryRevision;
+      const page = await ephemeralSessions(req.query, undefined, inboxPrincipal(req));
+      reply.send(okEnvelope({ ...page, inventory_revision: inventoryRevision }, req.id));
     },
   );
   mountRoute(app, ephemeralListRoute);
+
+  mountRoute(app, defineRoute(
+    {
+      method: 'PUT',
+      path: '/sessions/{session_id}/ephemeral/inbox',
+      params: sessionIdParamSchema,
+      body: temporaryInboxUpdateSchema,
+      success: { data: z.object({ updated: z.literal(true) }) },
+      errors: { [ErrorCode.SESSION_NOT_FOUND]: {} },
+      description: 'Update live temporary inbox state without saving the session',
+      tags: ['sessions'],
+    },
+    async (req, reply) => {
+      const id = req.params.session_id;
+      const handle = sessionManager.isEphemeral(id) ? sessionManager.get(id) : undefined;
+      const entry = handle === undefined ? sessionManager.ephemeralEntry?.(id) : undefined;
+      const meta = handle !== undefined ? await handle.accessor.get(ISessionMetadata).read()
+        : entry === undefined ? undefined : await readDetachedEphemeralMeta(entry);
+      if (!sessionManager.isEphemeral(id) || meta === undefined || meta.private === true || isDelegationSeatSession(meta)) {
+        reply.send(errEnvelope(ErrorCode.SESSION_NOT_FOUND, 'Temporary inbox item not found', req.id));
+        return;
+      }
+      const principal = inboxPrincipal(req);
+      const states = inboxStates.get(id) ?? new Map<string, TemporaryInboxState>();
+      const current = states.get(principal);
+      const seen = req.body.seen === undefined ? current?.seen : req.body.seen ?? undefined;
+      const triage = req.body.triage === undefined ? current?.triage : req.body.triage ?? undefined;
+      const next = { seen, triage };
+      if (JSON.stringify(current ?? {}) !== JSON.stringify(next)) {
+        if (seen === undefined && triage === undefined) states.delete(principal);
+        else states.set(principal, next);
+        if (states.size === 0) inboxStates.delete(id);
+        else inboxStates.set(id, states);
+        publishTemporaryInbox();
+      }
+      reply.header('Cache-Control', 'private, no-store');
+      reply.send(okEnvelope({ updated: true as const }, req.id));
+    },
+  ));
 
   async function readSessionView(
     sessionId: string,

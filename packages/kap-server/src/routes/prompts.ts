@@ -118,7 +118,7 @@ import { PromptOutcomeCommitted } from '@kiki/agent-core-v2/agent/prompt/promptR
 import { PersistedModelSwitchReader } from '@kiki/agent-core-v2/agent/prompt/modelSwitchQueueRead';
 import { ICpuWorkerService } from '@kiki/agent-core-v2/app/cpuWorker/cpuWorkerService';
 import { delegatorRef } from '@kiki/agent-core-v2/session/agentLifecycle/subagentMetadata';
-import { COLLABORATION_TASK_NAME_LABEL } from '@kiki/agent-core-v2/session/agentCollaboration/registry';
+import { COLLABORATION_LATEST_TASK_LABEL, COLLABORATION_TASK_NAME_LABEL } from '@kiki/agent-core-v2/session/agentCollaboration/registry';
 import { latestAssistantText } from '@kiki/agent-core-v2/session/subagent/runAgentTurn';
 import { IAgentContextMemoryService } from '@kiki/agent-core-v2/agent/contextMemory/contextMemory';
 import type { ProfileModelBinding } from '@kiki/agent-core-v2/agent/profile/profileOps';
@@ -282,7 +282,9 @@ async function admitPromptRun(
       return '';
     }
   };
-  const taskCompletion = completion.then((settlement) => {
+  let taskId: string | undefined;
+  const log = core.accessor.get(ILogService);
+  const taskCompletion = completion.then(async (settlement) => {
     if (settlement.state === 'completed' || settlement.state === 'blocked') {
       const summary = completedReplySummary(settlement);
       return { result: summary !== '' ? summary : `Prompt ${settlement.state}` };
@@ -290,19 +292,26 @@ async function admitPromptRun(
     if (settlement.state === 'cancelled') {
       throw controller.signal.reason ?? new Error('terminated');
     }
+    const failedTaskId = taskId;
+    const turnId = resolved.prompt.lookup(settlement.promptId)?.turnId;
+    if (failedTaskId !== undefined && turnId !== undefined) {
+      await session.accessor.get(ISessionMetadata).updateAgent(resolved.agentId, (current) =>
+        current.labels?.[COLLABORATION_LATEST_TASK_LABEL] !== failedTaskId ? current : {
+          ...current, taskOutcomeTurn: { taskId: failedTaskId, turnId },
+        },
+      ).catch((error) => log.warn('failed prompt task turn binding write failed', { agentId: resolved.agentId, error: toErrorMessage(error) }));
+    }
     const error = settlement.result?.type === 'failed' ? settlement.result.error : undefined;
     throw error instanceof Error ? error : new Error(error === undefined ? 'Prompt failed' : toErrorMessage(error));
   });
   void taskCompletion.catch(() => {});
   const tasks = parent.accessor.get(IAgentTaskService);
   const dispatcher = parent.accessor.get(IEventDispatcher);
-  const log = core.accessor.get(ILogService);
   const fail = (error: unknown): void => {
     const reason = controller.signal.aborted ? controller.signal.reason : error;
     reject(reason);
     controller.abort(reason);
   };
-  let taskId: string | undefined;
   try {
     const signal = session.accessor.get(ISessionSubagentService).trackPromptRun(
       resolved.agentId, completion, controller.signal,

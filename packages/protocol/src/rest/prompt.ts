@@ -206,6 +206,7 @@ export const promptItemSchema = /* @__PURE__ */ z.object({
   delivery_reason: promptDeliveryReasonSchema.optional(),
   admission_error: promptAdmissionErrorSchema.optional(),
   admission_content_truncated: z.boolean().optional(),
+  admission_cancelled_before_submit: z.literal(true).optional(),
   admission_duplicate_of: z.string().optional(),
   restore_progress: z.object({ phase: z.string(), started_at: isoDateTimeSchema, elapsed_ms: z.number().int().nonnegative(), queue_position: z.number().int().positive().optional() }).optional(),
   runtime_controls: transcriptPromptRuntimeControlsSchema.optional(),

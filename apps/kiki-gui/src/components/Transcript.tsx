@@ -106,8 +106,6 @@ import { useActiveTranscriptMedia } from './ActiveTranscriptMediaPill';
 import type { I18nKey } from '@kiki/session-core/i18n';
 import { API_CODES, isSessionLockedMessage, type SessionCursor } from '@kiki/session-core/transport';
 import {
-  getAnnotationOverride,
-  writeAnnotationOverride,
   sourceTextVersion,
   parseSelectionCarryovers,
   buildQuotePrefix,
@@ -115,6 +113,7 @@ import {
   type TimelineAnnotation,
   type ComposerAttachment,
   appendToDraft,
+  agentDraftKey,
 } from '@kiki/session-core/composer';
 import {
   subscribeSettings,
@@ -123,6 +122,8 @@ import {
   type CatalogModelLike,
 } from '@kiki/session-core/settings';
 import {
+  failedTurnRecoveryKind,
+  isLiveSubagentStatus,
   agentRefsOfBlock,
   assistantMessageIdFromBlock,
   buildSupersededIncidentState,
@@ -249,6 +250,10 @@ import {
   usePromptOutcomeActions,
   type PromptOutcomeActions,
 } from './timeline/PromptOutcome';
+import { collectEndedRuns, SubagentRecoveryContext } from './timeline/subagentRecovery';
+import type { SwitchModelRetryRequest } from './timeline/SwitchModelRetry';
+import { recoverFailedTurn } from '../lib/failedRunRecovery';
+import { readExternalClientMark } from '../lib/externalClients';
 import { AdmissionLine, useAdmissionView } from './timeline/AdmissionLine';
 import { Markdown } from './Markdown';
 import { AgentRefResolutionProvider } from './AgentRefChip';
@@ -304,6 +309,7 @@ const QuestionCard = lazyComponent(() => import('./Interactions').then((m) => m.
 const InteractionRecord = lazyComponent(() => import('./Interactions').then((m) => m.InteractionRecord));
 const MergedInteractionRecord = lazyComponent(() => import('./Interactions').then((m) => m.MergedInteractionRecord));
 const FindBar = lazyComponent(() => import('./timeline/FindBar').then((m) => m.FindBar));
+const SwitchModelRetry = lazyComponent(() => import('./timeline/SwitchModelRetry').then((m) => m.SwitchModelRetry));
 const ToolCard = lazyComponent(() => import('./ToolCard').then((m) => m.ToolCard));
 const ExecutorNoteRow = lazyComponent(() => import('./timeline/ExecutorNotes').then((m) => m.ExecutorNoteRow));
 const TurnExecutionBadge = lazyComponent(() => import('./timeline/ExecutorNotes').then((m) => m.TurnExecutionBadge));
@@ -3437,12 +3443,12 @@ function TranscriptAnnotationPopover({
       annotation={openAnnotation}
       onSave={(id, comment) => {
         if (store.isDraftAnnotation(id)) onSaveDraft?.(id, comment);
-        else writeAnnotationOverride(id, { ...getAnnotationOverride(id), comment });
+        else store.setOverride(id, { comment });
         onClose();
       }}
       onRemove={(id) => {
         if (store.isDraftAnnotation(id)) onRemoveDraft?.(id);
-        else writeAnnotationOverride(id, { ...getAnnotationOverride(id), deleted: true });
+        else store.setOverride(id, { deleted: true });
         onClose();
       }}
       onClose={onClose}
@@ -3610,7 +3616,7 @@ const TranscriptBody = memo(function TranscriptBody({
   onOpenProviderSettings,
   onCompactContext,
 }: TranscriptProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const embedMode = useEmbedMode();
   const controller = useTranscriptController();
   const connection = useOptionalConnection();
@@ -3722,7 +3728,8 @@ const TranscriptBody = memo(function TranscriptBody({
     annotationStoreRef.current = new TranscriptAnnotationTargetStore();
   }
   const annotationStore = annotationStoreRef.current;
-  annotationStore.syncInputs(blocks, timelineBlocks, draftAnnotationStore, draftAnnotations);
+  annotationStore.syncInputs(blocks, timelineBlocks, draftAnnotationStore, draftAnnotations,
+    state.sessionId === '' ? undefined : agentDraftKey(connection?.scopeId, state.sessionId, agentId));
   useLayoutEffect(() => {
     annotationStore.flushPendingNotifications();
   });
@@ -4212,6 +4219,75 @@ const TranscriptBody = memo(function TranscriptBody({
     [blocks, state.turnTerminals, state.turnTail],
   );
   const effectivePromptQueueHold = suppressQueueOnlyRecovery ? undefined : state.promptQueueHold;
+  // A transient upstream failure is redone only where the host lets this
+  // timeline act: not read-only, and not with its failed-turn controls off.
+  const recoveryClient = !readOnly && (onRetryFailedTurn !== undefined || onContinueFailedTurn !== undefined)
+    ? connection?.client
+    : undefined;
+  // Changing the failed agent's model needs the switch queue, and only kiki's
+  // own engine can change a model mid-conversation.
+  const [switchRetry, setSwitchRetry] = useState<SwitchModelRetryRequest>();
+  const canSwitchModels = typeof recoveryClient?.switchAgentModel === 'function' &&
+    typeof recoveryClient.listAgentModelSwitches === 'function';
+  const externalAgentsKey = [
+    ...(externalExecutor === true || (agentId === MAIN_AGENT_ID && readExternalClientMark(state.session?.metadata) !== undefined)
+      ? [agentId] : []),
+    ...(isNativeExecutor(state.session?.agent_config?.execution?.selection.executor) ? [] : [MAIN_AGENT_ID]),
+    ...Object.values(stableForest?.byId ?? {}).filter((node) => !isNativeExecutor(node.executorId)).map((node) => node.agentId),
+    ...state.snapshotSubagents.filter((row) => !isNativeExecutor(row.executor_id)).map((row) => row.agent_id),
+  ].join('\0');
+  const switchModel = useMemo(() => {
+    if (!canSwitchModels) return undefined;
+    const external = new Set(externalAgentsKey.split('\0'));
+    return { supports: (id: string) => !external.has(id), open: setSwitchRetry };
+  }, [canSwitchModels, externalAgentsKey]);
+  const closeSwitchRetry = useCallback(() => { setSwitchRetry(undefined); }, []);
+  // Leaving the page abandons the pick; it must not reach whatever shows next.
+  useEffect(() => { setSwitchRetry(undefined); }, [state.sessionId, agentId]);
+  const tailRecovery = useMemo(() => {
+    const tail = state.turnTail;
+    if (recoveryClient === undefined || controller === undefined || tail === undefined) return undefined;
+    const kind = failedTurnRecoveryKind(
+      { blocks: state.blocks, incompleteTurnIds: state.incompleteTurnIds, nonUserTurnIds: state.nonUserTurnIds, turnTail: tail },
+      tail,
+    );
+    if (kind === undefined) return undefined;
+    const sessionId = state.sessionId;
+    const resumesAgent = agentId !== MAIN_AGENT_ID &&
+      !state.snapshotSubagents.some((row) => row.agent_id === agentId && row.is_branch === true);
+    const key = `turn:${sessionId}:${agentId}:${tail.turnId}:${tail.endedAt}`;
+    const target = { controller, sessionId, agentId, tail, userBlock: failedTurnUserBlock, locale };
+    return {
+      key,
+      // A forked branch is a conversation of its own; other side agents always
+      // continue their assignment in context, output or not.
+      kind: resumesAgent ? 'continue' as const : kind,
+      resumesAgent,
+      submit: () => recoverFailedTurn(recoveryClient, target),
+      switchModel: switchModel?.supports(agentId) === true
+        ? (anchor: HTMLElement) => {
+          switchModel.open({ key, sessionId, agentId, target: { kind: 'turn', ...target }, anchor });
+        }
+        : undefined,
+    };
+  }, [recoveryClient, switchModel, controller, state.turnTail, state.blocks, state.incompleteTurnIds, state.nonUserTurnIds, state.sessionId, state.snapshotSubagents, agentId, failedTurnUserBlock, locale]);
+  const endedRunsKey = useMemo(() => [...collectEndedRuns(virtualNodes)].join('\0'), [virtualNodes]);
+  const liveAgentsKey = Object.values(stableForest?.byId ?? {})
+    .filter((node) => isLiveSubagentStatus(node.status))
+    .map((node) => node.agentId)
+    .join('\0');
+  const subagentRecoveryScope = useMemo(
+    () => recoveryClient === undefined ? undefined : {
+      client: recoveryClient,
+      sessionId: state.sessionId,
+      agentId,
+      tasks: state.tasks,
+      endedRuns: new Set(endedRunsKey.split('\0')),
+      liveAgents: new Set(liveAgentsKey.split('\0')),
+      switchModel,
+    },
+    [recoveryClient, switchModel, state.sessionId, agentId, state.tasks, endedRunsKey, liveAgentsKey],
+  );
   const hasTailSurface = hasTurnTailSurfaceContent({
     agentId,
     tail: state.turnTail,
@@ -6278,6 +6354,7 @@ const TranscriptBody = memo(function TranscriptBody({
     <PromptOutcomeActionsContext.Provider value={promptOutcomeActions}>
     <MessageLinkContext.Provider value={messageLink}>
     <FindRevealContext.Provider value={findReveal}>
+    <SubagentRecoveryContext.Provider value={subagentRecoveryScope}>
     <div ref={surfaceRef} className="flex min-h-0 flex-1 flex-col" onKeyDown={handleFindKeyDown}>
       {loadError !== undefined ? <div role="alert" data-mobile-load-error="" data-session-locked={loadErrorIsSessionLocked ? '' : undefined} className="mx-4 mt-2 flex shrink-0 items-center gap-3 rounded-lg border border-danger/30 bg-paper p-3 text-[12px] text-danger shadow-sm">
         <div className="min-w-0 flex-1"><p className="font-normal">{loadErrorIsSessionLocked ? t('err.sessionLocked') : t('transcript.couldNotOpen')}</p><p className="break-words font-mono text-[11px]">{loadError}</p></div>
@@ -6432,6 +6509,7 @@ const TranscriptBody = memo(function TranscriptBody({
                       retryDisabled={promptOutcomeActions.disabled === true}
                       resumeDisabled={rowActions?.disabled === true}
                       recoveringInterruption={recoveringInterruption}
+                      transientRecovery={tailRecovery}
                       onContinueFailed={!readOnly && onContinueFailedTurn !== undefined ? onContinueFailedTurn : undefined}
                       onRetryFailed={!readOnly && onRetryFailedTurn !== undefined ? onRetryFailedTurn : undefined}
                       onRestoreDraft={!readOnly ? tailRetry : undefined}
@@ -6464,6 +6542,18 @@ const TranscriptBody = memo(function TranscriptBody({
         </ModelDisplayProvider>
         )}
       </div>
+      {switchRetry !== undefined && recoveryClient !== undefined && switchRetry.sessionId === state.sessionId ? (
+        <SwitchModelRetry
+          key={switchRetry.key}
+          request={switchRetry}
+          client={recoveryClient}
+          state={state}
+          shownAgentId={agentId}
+          agentState={controller?.getAgentState(switchRetry.agentId)}
+          forest={stableForest}
+          onDone={closeSwitchRetry}
+        />
+      ) : null}
       {annotationPopover !== null ? (
         <TranscriptAnnotationPopover
           state={annotationPopover}
@@ -6531,6 +6621,7 @@ const TranscriptBody = memo(function TranscriptBody({
       ) : null}
       </div>
     </div>
+    </SubagentRecoveryContext.Provider>
     </FindRevealContext.Provider>
     </MessageLinkContext.Provider>
     </PromptOutcomeActionsContext.Provider>

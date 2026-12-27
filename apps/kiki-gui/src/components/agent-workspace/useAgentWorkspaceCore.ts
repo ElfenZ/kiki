@@ -38,11 +38,13 @@ import {
   readComposerState,
   readDraft,
   readPendingSubmission,
+  setSessionDraftPersistence,
   subscribeDraftAppends,
   subscribePendingSubmissions,
   writeComposerState,
   writeDraft,
   type ComposerAttachment,
+  type DraftPersistence,
   type ExecutionChoice,
   type PendingComposerSubmission,
 } from '@kiki/session-core/composer';
@@ -239,6 +241,7 @@ export interface AgentWorkspaceCorePolicy {
   readonly syncInitialDraft?: boolean;
   /** Whether to mirror `attachments` and `annotations` into `writeComposerState`. Defaults to `true`. */
   readonly persistComposerState?: boolean;
+  readonly draftPersistence?: DraftPersistence;
   /** Optional sibling chrome fields persisted alongside `attachments`/`annotations`. */
   readonly extraComposerState?: Partial<Omit<StoredComposerState, 'attachments' | 'annotations' | 'quotes'>>;
   /** Optional guard preventing annotation edits/removals (e.g. while main's queueEdit loads). */
@@ -412,6 +415,11 @@ export function useAgentWorkspaceCore(
   });
 
   // ---- 2. Draft, attachments, annotations & pending-submission recovery ----
+  // Register before draft hydration; an unresolved record must not permit a write.
+  const record = timeline.state.session?.id === sessionId ? timeline.state.session : undefined;
+  const draftPersistence = policy.draftPersistence ?? (record === undefined ? 'unknown'
+    : record.ephemeral === true || record.ephemeral_save_pending === true ? 'temporary' : 'saved');
+  useMemo(() => { setSessionDraftPersistence(scopeId, sessionId, draftPersistence); }, [scopeId, sessionId, draftPersistence]);
   const [draftBucket, setDraftBucket] = useState<{
     readonly key: string;
     readonly text: string;
@@ -585,6 +593,17 @@ export function useAgentWorkspaceCore(
       flushDrafts();
     };
   }, [storageKey, sendScope, syncInitialDraft, setDraftState]);
+
+  const previousDraftPersistence = useRef(draftPersistence);
+  useEffect(() => {
+    const loadStoredDraft = previousDraftPersistence.current === 'unknown' && draftPersistence === 'saved';
+    previousDraftPersistence.current = draftPersistence;
+    if (!loadStoredDraft) return;
+    const storedDraft = readDraft(storageKey);
+    if (storedDraft === draftRef.current) return;
+    draftRef.current = storedDraft;
+    setDraftState(storedDraft);
+  }, [draftPersistence, storageKey, setDraftState]);
 
   useEffect(
     () =>

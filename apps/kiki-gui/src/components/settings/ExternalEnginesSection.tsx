@@ -6,7 +6,8 @@ import { errorText, type I18nKey } from '@kiki/session-core/i18n';
 
 import { useI18n } from '../../i18n';
 import { copyTextToClipboard } from '../../lib/clipboard';
-import type { ExecutorDiscoveryResponse, ExecutorDiscoveryStatus, ExecutorCheckResult } from '../../lib/client';
+import type { ExecutorDiscoveryStatus, ExecutorCheckResult } from '../../lib/client';
+import { ANTIGRAVITY_ID, discoveryOf, discoverySnapshotKey } from '../../lib/engineDiscovery';
 import { useConnection } from '../../state/connection';
 import { localSessionEngine } from '../../lib/localSessions';
 import { LocalSessionsEntry } from '../localSessions/LocalSessionsEntry';
@@ -29,12 +30,8 @@ import {
 } from './profileEditor/engines';
 import { EngineDefaults } from './EngineDefaults';
 import { EngineInstanceForm } from './EngineInstanceForm';
-import { ANTIGRAVITY_ID, AntigravitySetup } from './AntigravitySetup';
+import { AntigravitySetup } from './AntigravitySetup';
 import { HARNESS_CAPABILITIES } from '../harness/HarnessMark';
-
-function discoverySnapshotKey(scopeId: string | undefined, serverId: string | undefined): readonly unknown[] {
-  return ['engine-discovery', scopeId ?? '', serverId ?? ''] as const;
-}
 
 /**
  * The backend's native-engine discovery, read as one snapshot. The server
@@ -51,11 +48,6 @@ function useEngineDiscoveryQuery() {
     staleTime: 30_000,
     retry: false,
   });
-}
-
-/** One engine's discovery entry, when the backend reported one for it. */
-function discoveryOf(snapshot: ExecutorDiscoveryResponse | undefined, engineId: string): ExecutorDiscoveryStatus | undefined {
-  return snapshot?.items.find((entry) => entry.id === engineId);
 }
 
 /** The discovery status that maps to the row's health word and dot color. */
@@ -269,8 +261,8 @@ export function ExternalEnginesVisibilitySwitch() {
     try {
       await client.patchConfig(patch);
       await queryClient.invalidateQueries({ queryKey: ['config'] });
-    } catch (failure) {
-      setError(errorText(locale, failure));
+    } catch (error) {
+      setError(errorText(locale, error));
     } finally {
       setSaving(false);
     }
@@ -789,8 +781,8 @@ function EngineRunMode({ item, savedDefaults, onSaved }: {
       await queryClient.invalidateQueries({ queryKey: ['config'] });
       await queryClient.invalidateQueries({ queryKey: executorCatalogQueryKey(scopeId, meta?.server_id) });
       await onSaved();
-    } catch (failure) {
-      setError(errorText(locale, failure));
+    } catch (error) {
+      setError(errorText(locale, error));
     } finally {
       setSaving(false);
     }

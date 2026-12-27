@@ -26,6 +26,7 @@ export const globalEventDescriptors = {
   'plugins.changed': { kind: 'bus', type: 'event.plugin.changed' },
   'personas.changed': { kind: 'bus', type: 'event.persona.changed' },
   'session.created': { kind: 'bus', type: 'event.session.created' },
+  'session.temporaryInboxChanged': { kind: 'bus', type: 'event.session.temporary_inbox_changed' },
   'session.archived': { kind: 'bus', type: 'event.session.archived' },
   'session.metaUpdated': { kind: 'bus', type: 'session.meta.updated' },
   'session.workChanged': { kind: 'bus', type: 'event.session.work_changed' },

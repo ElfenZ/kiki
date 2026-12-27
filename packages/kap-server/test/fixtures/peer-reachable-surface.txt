@@ -21,6 +21,7 @@ REST sessionDiscard: POST /sessions/{sessionId}:discard
 REST sessionToolsLock: POST /sessions/{sessionId}:tools-lock
 REST saveEphemeral: POST /sessions/{sessionId}/ephemeral/save
 REST endEphemeral: POST /sessions/{sessionId}/ephemeral/end
+REST updateTemporaryInbox: PUT /sessions/{sessionId}/ephemeral/inbox
 REST compact: POST /sessions/{sessionId}:compact
 REST undo: POST /sessions/{sessionId}:undo
 REST autoCompact: GET /sessions/{sessionId}/agents/{agentId}/auto-compact
@@ -36,6 +37,7 @@ REST personaSettings: GET /sessions/{sessionId}/persona-settings
 REST personaSettingsApply: POST /sessions/{sessionId}/persona-settings
 REST goal: GET /sessions/{sessionId}/goal
 REST messages: GET /sessions/{sessionId}/messages
+REST stoppedPrompt: GET /sessions/{sessionId}/stopped-prompts/{promptId}
 REST messageEdit: POST /sessions/{sessionId}/messages/{messageId}:edit
 REST messageRegenerate: POST /sessions/{sessionId}/messages/{messageId}:regenerate
 REST agentMessageEdit: POST /sessions/{sessionId}/agents/{agentId}/messages/{messageId}:edit
@@ -72,6 +74,7 @@ REST question: POST /sessions/{sessionId}/questions/{interactionId}
 REST taskList: GET /sessions/{sessionId}/tasks
 REST task: GET /sessions/{sessionId}/tasks/{taskId}
 REST taskCancel: POST /sessions/{sessionId}/tasks/{taskId}:cancel
+REST taskRecover: POST /sessions/{sessionId}/tasks:recover/{taskId}
 REST terminals: GET /sessions/{sessionId}/terminals
 REST terminalCreate: POST /sessions/{sessionId}/terminals
 REST terminal: GET /sessions/{sessionId}/terminals/{terminalId}

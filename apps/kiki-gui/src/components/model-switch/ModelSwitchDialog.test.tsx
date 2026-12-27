@@ -237,3 +237,25 @@ describe('ModelSwitchDialog', () => {
     expect(droppedNote).not.toContain('example/new');
   });
 });
+
+describe('ModelSwitchDialog for a failed run', () => {
+  it('disables the modes that would lose the request, says why, and never preselects one', async () => {
+    const { container, onConfirm } = await renderDialog({
+      retrying: true,
+      initialMode: 'fresh',
+      modeDisabledReason: (mode) => mode === 'direct' ? undefined : 'Cannot keep the original request.',
+    });
+    expect(modeRow(container, 'fresh').disabled).toBe(true);
+    expect(modeRow(container, 'compact').disabled).toBe(true);
+    expect(modeRow(container, 'direct').getAttribute('aria-checked')).toBe('true');
+    expect(container.querySelectorAll('[data-model-switch-mode-reason]')).toHaveLength(2);
+    await act(async () => {
+      modeRow(container, 'direct').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    });
+    expect(modeRow(container, 'direct').getAttribute('aria-checked')).toBe('true');
+    const confirm = container.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!;
+    expect(confirm.textContent).toBe('Switch and retry');
+    await act(async () => { confirm.click(); });
+    expect(onConfirm).toHaveBeenCalledWith({ mode: 'direct', remember: false });
+  });
+});

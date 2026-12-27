@@ -34,6 +34,7 @@ import type {
   ListShippedAgentProfilesResponse,
   ListSkillsResponse,
   ListTasksResponse,
+  RecoverSubagentTaskResult,
   ListToolsResponse,
   Message,
   MetaResponse,
@@ -259,7 +260,8 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
           persona: query.persona,
         },
       }),
-      listEphemeral: (query = {}) => transport.json<import('@kiki/protocol').ListEphemeralSessionsResponse>('/sessions/ephemeral', { query: { ...query, page_size: query.page_size ?? 50 } }),
+      listEphemeral: (query = {}, options) => transport.json<import('@kiki/protocol').ListEphemeralSessionsResponse>('/sessions/ephemeral', { query: { ...query, page_size: query.page_size ?? 50 }, signal: options?.signal }),
+      updateTemporaryInbox: (sessionId, state, options) => transport.json<{ updated: true }>(`/sessions/${encodeURIComponent(sessionId)}/ephemeral/inbox`, { method: 'PUT', body: state, signal: options?.signal }),
       create: (body: SessionCreate) => transport.json<Session>('/sessions', { method: 'POST', body }),
       creationStatus: (creationId, options) => transport.json(`/sessions/creation/${encodeURIComponent(creationId)}`, { signal: options?.signal, timeoutMs: options?.timeoutMs }),
       saveEphemeral: (sessionId: string) => transport.json<import('@kiki/protocol').SaveEphemeralSessionResponse>(`/sessions/${encodeURIComponent(sessionId)}/ephemeral/save`, { method: 'POST', body: {} }),
@@ -385,6 +387,9 @@ export function createHttpRestFacade(transport: HttpRestTransport, validator?: H
             agent_id: query.agent_id,
           },
         },
+      ),
+      recoverSubagentTask: (sessionId, taskId, body) => transport.json<RecoverSubagentTaskResult>(
+        `/sessions/${encodeURIComponent(sessionId)}/tasks:recover/${encodeURIComponent(taskId)}`, { method: 'POST', body },
       ),
       listSkills: (sessionId: string) => transport.json<ListSkillsResponse>(
         `/sessions/${encodeURIComponent(sessionId)}/skills`,

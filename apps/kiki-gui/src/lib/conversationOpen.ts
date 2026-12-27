@@ -22,6 +22,7 @@ import {
   beginOpenConversation,
   conversationSeenSnapshot,
   encodeConversationRef,
+  hasTemporaryInboxEntry,
   markConversationSeen,
   markRoomSeen,
   markSessionSeen,
@@ -29,16 +30,19 @@ import {
   subscribeConversationSeen,
   type AttentionCursor,
   type ConversationRef,
+  type ConversationPersistence,
   type ConversationSeenMap,
   type SeenRecord,
   type SessionSeenMap,
 } from '@kiki/session-core/settings';
+import { noteTemporaryInboxOpen } from './temporaryInboxRoute';
 
 interface PendingOpenEntry {
   readonly ref: ConversationRef;
   readonly cursor: AttentionCursor;
   readonly at: number;
   readonly syncLegacy: boolean;
+  readonly persistence: ConversationPersistence;
   readonly handle: { commit(): void; cancel(): void };
 }
 
@@ -63,7 +67,7 @@ export function useConversationSeen(): ConversationSeenMap {
 export function beginExplicitConversationOpen(
   ref: ConversationRef,
   cursor: AttentionCursor,
-  options?: { readonly syncLegacy?: boolean },
+  options?: { readonly syncLegacy?: boolean; readonly persistence?: ConversationPersistence },
 ): { commit(): void; cancel(): void } {
   const key = encodeConversationRef(ref);
   const existing = pendingOpens.get(key);
@@ -71,13 +75,21 @@ export function beginExplicitConversationOpen(
     pendingOpens.delete(key);
     existing.handle.cancel();
   }
-  const syncLegacy = options?.syncLegacy === true;
-  const handle = beginOpenConversation(ref, cursor);
+  const persistence = hasTemporaryInboxEntry(key) ? 'temporary' : (options?.persistence ?? 'saved');
+  const syncLegacy = persistence === 'saved' && options?.syncLegacy === true;
+  const at = Date.now();
+  const open = beginOpenConversation(ref, cursor, persistence);
+  const clearTemporaryRoute = persistence === 'temporary' ? noteTemporaryInboxOpen(ref, at + PENDING_OPEN_TTL_MS) : undefined;
+  const handle = {
+    commit() { clearTemporaryRoute?.(); open.commit(); },
+    cancel() { clearTemporaryRoute?.(); open.cancel(); },
+  };
   const entry: PendingOpenEntry = {
     ref,
     cursor,
-    at: Date.now(),
+    at,
     syncLegacy,
+    persistence,
     handle,
   };
   pendingOpens.set(key, entry);
@@ -121,22 +133,37 @@ export function commitPendingConversationOpen(
   ref: ConversationRef,
   confirmedCursor?: AttentionCursor,
   syncLegacy = false,
+  persistence?: ConversationPersistence,
 ): boolean {
   const key = encodeConversationRef(ref);
   const entry = pendingOpens.get(key);
+  const temporary = hasTemporaryInboxEntry(key);
+  const mode = temporary ? 'temporary' : (persistence ?? entry?.persistence ?? 'saved');
+  if (mode === 'unknown' || (mode === 'temporary' && !temporary)) return false;
   if (entry !== undefined) {
     pendingOpens.delete(key);
-    entry.handle.commit();
+    if (entry.persistence === mode) entry.handle.commit();
+    else entry.handle.cancel();
   }
   if (confirmedCursor !== undefined) {
-    markConversationSeen(ref, confirmedCursor);
-    if (syncLegacy || entry?.syncLegacy === true) {
+    markConversationSeen(ref, confirmedCursor, mode);
+    if (mode === 'saved' && (syncLegacy || entry?.syncLegacy === true)) {
       mirrorLegacySeen(ref, confirmedCursor.seq);
     }
-  } else if (entry !== undefined && (syncLegacy || entry.syncLegacy)) {
+  } else if (mode === 'saved' && entry !== undefined && (syncLegacy || entry.syncLegacy)) {
     mirrorLegacySeen(ref, entry.cursor.seq);
   }
   return entry !== undefined;
+}
+
+/** Mark a viewed session only after its storage class is known. */
+export function recordViewedSession(
+  ref: ConversationRef,
+  cursor: AttentionCursor,
+  persistence: ConversationPersistence,
+  syncLegacy = false,
+): void {
+  commitPendingConversationOpen(ref, cursor, syncLegacy, persistence);
 }
 
 /** Cancel any pending optimistic open overlay for `ref` without committing. */
@@ -151,7 +178,7 @@ export function cancelPendingConversationOpen(ref: ConversationRef): void {
 
 /** Mirror a confirmed read mark into the current space's v1 store for backward compatibility. */
 export function mirrorLegacySeen(ref: ConversationRef, seq: number): void {
-  if (!Number.isFinite(seq) || seq < 0) return;
+  if (!Number.isFinite(seq) || seq < 0 || hasTemporaryInboxEntry(encodeConversationRef(ref))) return;
   if (ref.kind === 'room') {
     markRoomSeen(ref.id, seq);
   } else {

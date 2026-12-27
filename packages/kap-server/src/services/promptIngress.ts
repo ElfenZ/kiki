@@ -940,6 +940,8 @@ export class PromptIngress {
       created_at: result?.created_at ?? entry.createdAt, append_timing: result?.append_timing ?? entry.body.append_timing ?? 'agent_idle',
       revision: result?.revision ?? 0, admission: entry.admission, admission_error: entry.error,
       admission_content_truncated: full ? undefined : true,
+      admission_cancelled_before_submit: full && entry.stage === 'restoring' && entry.admission === 'cancelled' &&
+        entry.cancelRequested === true && entry.result === undefined && entry.fingerprint !== '' ? true : undefined,
       agent_id: entry.agentId === 'main' ? undefined : entry.agentId };
     const projected = entry.admission === 'admitted' ? this.consumer.projectDelivery?.(target.sessionId, entry.agentId, item) ?? item : item;
     return entry.agentId === 'main' ? projected : { ...projected, agent_id: entry.agentId };

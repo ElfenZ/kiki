@@ -31,12 +31,15 @@ import {
 import {
   markConversationSeen,
   markRoomSeen,
-  markSessionSeen,
+  encodeConversationRef,
+  hasTemporaryInboxEntry,
+  subscribeTemporaryInbox,
   seedLegacySeenForSpace,
   sessionSeenSnapshot,
   subscribeSessionSeen,
   type AttentionCursor,
   type ConversationRef,
+  type ConversationPersistence,
 } from '@kiki/session-core/settings';
 import { spaceStorage, spaceStorageKey } from '@kiki/session-core/storage';
 
@@ -48,6 +51,7 @@ import { stripPlacePrefix } from './placeRoutes';
 import {
   commitPendingConversationOpen,
   hasPendingConversationOpen,
+  recordViewedSession,
 } from './conversationOpen';
 import { activeSpace } from './spaceStorage';
 import { useDeferCatalogQueries } from './bootHydrationGate';
@@ -401,14 +405,22 @@ export function useViewedSession(
   host: HostAdapter,
   sessionId: string,
   cursorOrSeq: number | AttentionCursor | undefined,
+  persistence: ConversationPersistence,
+  options?: { readonly spaceKey: string; readonly mobile: boolean },
 ): void {
   const { scopeId, spaceKey, meta, connectionRef } = useConnection();
   const location = useLocation();
-  const effectiveSpaceKey = spaceKey || activeSpace()?.homeId || 'main';
+  const connectionSpaceKey = spaceKey || activeSpace()?.homeId || 'main';
+  const effectiveSpaceKey = options?.spaceKey === 'local' ? connectionSpaceKey : (options?.spaceKey ?? connectionSpaceKey);
+  const routeMatches = options === undefined ? isViewingSessionPath(location.pathname, sessionId)
+    : options.mobile && location.pathname === `/m/c/${encodeURIComponent(options.spaceKey)}/${encodeURIComponent(sessionId)}`;
   const cursor = normalizeViewedCursor(cursorOrSeq);
   const cursorEpoch = cursor?.epoch;
   const cursorSeq = cursor?.seq;
-  const viewing = cursorSeq !== undefined && isViewingSessionPath(location.pathname, sessionId);
+  const refKey = encodeConversationRef({ spaceKey: effectiveSpaceKey, kind: 'session', id: sessionId });
+  const temporary = useSyncExternalStore(subscribeTemporaryInbox, () => hasTemporaryInboxEntry(refKey), () => false);
+  const effectivePersistence = temporary ? 'temporary' : persistence;
+  const viewing = effectivePersistence !== 'unknown' && cursorSeq !== undefined && routeMatches;
 
   // Track confirmed visibility on this conversation so leaving for another
   // conversation flushes the latest semantic cursor without firing during
@@ -418,6 +430,8 @@ export function useViewedSession(
     cursor: AttentionCursor;
     confirmed: boolean;
     readonly storageKey: string;
+    readonly syncLegacy: boolean;
+    persistence: ConversationPersistence;
   } | null>(null);
 
   useEffect(() => {
@@ -426,16 +440,13 @@ export function useViewedSession(
       const stillSameConversation =
         prev.ref.spaceKey === effectiveSpaceKey &&
         prev.ref.id === sessionId &&
-        isViewingSessionPath(location.pathname, prev.ref.id);
+        routeMatches;
       if (!stillSameConversation) {
-        markConversationSeen(prev.ref, prev.cursor);
-        if (prev.storageKey === spaceStorageKey('kiki.sessionSeen.v1')) {
-          markSessionSeen(prev.ref.id, prev.cursor.seq);
-        }
+        recordViewedSession(prev.ref, prev.cursor, prev.persistence, prev.syncLegacy && prev.storageKey === spaceStorageKey('kiki.sessionSeen.v1'));
         confirmedViewRef.current = null;
       }
     }
-  }, [effectiveSpaceKey, sessionId, location.pathname]);
+  }, [effectiveSpaceKey, sessionId, routeMatches]);
 
   useEffect(() => {
     if (!viewing || cursorSeq === undefined) return;
@@ -449,14 +460,16 @@ export function useViewedSession(
       connectionRef,
     };
     const storageKey = spaceStorageKey('kiki.sessionSeen.v1');
+    const syncLegacy = connectionSpaceKey === effectiveSpaceKey;
     if (
       confirmedViewRef.current !== null &&
       confirmedViewRef.current.ref.spaceKey === ref.spaceKey &&
       confirmedViewRef.current.ref.id === ref.id
     ) {
       confirmedViewRef.current.cursor = activeCursor;
+      confirmedViewRef.current.persistence = effectivePersistence;
     } else {
-      confirmedViewRef.current = { ref, cursor: activeCursor, confirmed: false, storageKey };
+      confirmedViewRef.current = { ref, cursor: activeCursor, confirmed: false, storageKey, syncLegacy, persistence: effectivePersistence };
     }
 
     let stopped = false;
@@ -468,9 +481,8 @@ export function useViewedSession(
         confirmedViewRef.current.confirmed = true;
         confirmedViewRef.current.cursor = activeCursor;
       }
-      commitPendingConversationOpen(ref, activeCursor, true);
-      markConversationSeen(ref, activeCursor);
-      markSessionSeen(sessionId, activeCursor.seq);
+      recordViewedSession(ref, activeCursor, effectivePersistence, syncLegacy);
+      if (effectivePersistence !== 'saved' || options !== undefined) return;
       const scopeKey = notificationScopeKey(scope);
       for (const sending of sendingNotifications) {
         if (sending.scopeKey === scopeKey && sending.sessionIds.includes(sessionId)) sending.viewed.add(sessionId);
@@ -519,7 +531,7 @@ export function useViewedSession(
       window.removeEventListener('focus', confirmFromEvent);
       document.removeEventListener('visibilitychange', confirmFromEvent);
     };
-  }, [host, viewing, sessionId, cursorEpoch, cursorSeq, effectiveSpaceKey, scopeId, meta.server_home_id, connectionRef]);
+  }, [host, viewing, sessionId, cursorEpoch, cursorSeq, connectionSpaceKey, effectiveSpaceKey, effectivePersistence, temporary, scopeId, meta.server_home_id, connectionRef, options !== undefined]);
 }
 
 /** Focus-aware viewed coordinator for `/rooms/:id` (replaces blind background-poll seen writes). */

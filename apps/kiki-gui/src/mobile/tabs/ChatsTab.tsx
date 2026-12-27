@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { UnifiedInboxItem } from '@kiki/session-core/sessions';
 
 import { Icon } from '../../components/icons';
+import { TemporaryMark } from '../../components/EphemeralBar';
 import { RelativeTime } from '../../components/RelativeTime';
 import { useI18n } from '../../i18n';
 import { SpacePill } from '../SpacePill';
@@ -50,6 +51,15 @@ function SwipeChatRow({
   const [offsetX, setOffsetX] = useState(0);
   const startRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const swipingRef = useRef(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const temporary = item.ephemeral === true;
+  // Archiving is a saved-conversation action; a temporary one can only leave
+  // the inbox, and only while the inbox still holds it.
+  const showArchive = !temporary
+    || (!item.needsYou && (item.triageClass === 'active' || item.triageClass === 'working'));
+  const hasActions = item.unread || showArchive;
+  /** How far the row slides to uncover the actions, whatever their labels measure. */
+  const revealWidth = () => actionsRef.current?.offsetWidth || 124;
 
   const initial = (item.title.trim()[0] ?? 'K').toUpperCase();
   const dotClass = item.needsYou
@@ -62,7 +72,7 @@ function SwipeChatRow({
 
   return (
     <div className="relative overflow-hidden">
-      <div className="absolute inset-y-0 right-0 flex items-center gap-1.5 pr-4">
+      <div ref={actionsRef} className="absolute inset-y-0 right-0 flex items-center gap-1.5 pr-4 pl-2">
         {item.unread ? (
           <button
             type="button"
@@ -75,16 +85,19 @@ function SwipeChatRow({
             {t('mobile.chats.markRead')}
           </button>
         ) : null}
-        <button
-          type="button"
-          onClick={() => {
-            setOffsetX(0);
-            onArchive();
-          }}
-          className="flex h-11 items-center rounded-full bg-ink/[0.08] px-3.5 text-[12px] font-normal text-ink"
-        >
-          {t('mobile.chats.archive')}
-        </button>
+        {showArchive ? (
+          <button
+            type="button"
+            data-mobile-chat-archive={temporary ? 'inbox' : 'session'}
+            onClick={() => {
+              setOffsetX(0);
+              onArchive();
+            }}
+            className="flex h-11 items-center rounded-full bg-ink/[0.08] px-3.5 text-[12px] font-normal text-ink"
+          >
+            {t(temporary ? 'sidebar.inbox.archive' : 'mobile.chats.archive')}
+          </button>
+        ) : null}
       </div>
 
       <button
@@ -103,16 +116,17 @@ function SwipeChatRow({
           if (start === null || touch === undefined) return;
           const dx = touch.clientX - start.x;
           const dy = touch.clientY - start.y;
-          if (!swipingRef.current && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          if (hasActions && !swipingRef.current && Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
             swipingRef.current = true;
           }
           if (swipingRef.current) {
-            setOffsetX(Math.max(-132, Math.min(0, dx)));
+            setOffsetX(Math.max(-(revealWidth() + 8), Math.min(0, dx)));
           }
         }}
         onTouchEnd={() => {
           if (swipingRef.current) {
-            setOffsetX((cur) => (cur < -56 ? -124 : 0));
+            const reveal = revealWidth();
+            setOffsetX((cur) => (cur < -56 ? -reveal : 0));
           }
           startRef.current = null;
         }}
@@ -144,6 +158,7 @@ function SwipeChatRow({
             <RelativeTime at={item.at} className="shrink-0 text-[12px] tabular-nums text-ink-faint" />
           </span>
           <span className="mt-0.5 flex items-center gap-1.5 text-[13px] text-ink-faint">
+            {temporary ? <TemporaryMark /> : null}
             {showSpaceTag ? (
               <span className="shrink-0 rounded bg-ink/[0.05] px-1.5 py-0.5 text-[11px] font-normal text-ink-soft">
                 {item.spaceName}
@@ -234,6 +249,8 @@ export function ChatsTab({
     const localMatches = items.filter((item) => {
       if (!matchesFilter(item)) return false;
       if (q !== '') {
+        // Temporary conversations stay out of search, as on the desktop.
+        if (item.ephemeral === true) return false;
         const hay = `${item.title} ${item.preview ?? ''} ${item.spaceName} ${item.workspaceName ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }

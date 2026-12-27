@@ -7,7 +7,7 @@
  */
 
 import { randomUuid } from '@kiki/session-core/util';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 import type { EffortMismatchPolicy, ModelAliasCatalogItem, ModelBinding, ModelSwitchPreflightInput, ModelSwitchThinkingPreview } from '@kiki/protocol';
@@ -25,12 +25,15 @@ import type { I18nKey, I18nParams } from '@kiki/session-core/i18n';
 import { fallbackOnEmbedForbidden, useEmbedMode } from '../../embed/embedContext';
 import { useI18n } from '../../i18n';
 import type {
+  KikiClient,
   KikiConfigPatch,
   KikiConfigResponse,
   ModelSwitchInput,
   ModelSwitchMode,
   ModelSwitchReceipt,
 } from '../../lib/client';
+import { FailedRunSwitchError, UnconfirmedRecoveryError, failedRunSwitchModeAllowed, switchAndRecoverFailedRun,
+  type FailedRunRecoveryResult, type FailedRunTarget } from '../../lib/failedRunRecovery';
 import { useModelPickerMemory } from '../../lib/modelPickerMemory';
 import { pushToast } from '../../lib/toasts';
 import { useOptionalConnection } from '../../state/connection';
@@ -165,6 +168,12 @@ export interface ModelSwitchDialogEffort {
   readonly adjustedFrom: string | undefined;
 }
 
+export interface FailedRunModelSwitchFlow {
+  readonly client: KikiClient;
+  readonly target: FailedRunTarget;
+  readonly run: (submit: () => Promise<FailedRunRecoveryResult>) => void;
+}
+
 export interface UseModelSwitchFlowInput {
   readonly client: ModelSwitchFlowClient;
   readonly sessionId: string;
@@ -179,6 +188,7 @@ export interface UseModelSwitchFlowInput {
   readonly profileDefaultEffort?: (toModel: string) => string | undefined;
   readonly dialog?: ModelSwitchDialogState;
   readonly onChangeDialog?: (dialog: ModelSwitchDialogState | undefined) => void;
+  readonly failedRunRecovery?: FailedRunModelSwitchFlow;
 }
 
 export interface OptimisticBindingSetting {
@@ -190,6 +200,7 @@ export interface UseModelSwitchFlowResult {
   readonly dialog: ModelSwitchDialogState | undefined;
   readonly setDialog: (dialog: ModelSwitchDialogState | undefined) => void;
   readonly dialogEffort: ModelSwitchDialogEffort | undefined;
+  readonly dialogModeDisabledReason: (mode: ModelSwitchMode) => string | undefined;
   /**
    * Effort levels a switch to `toModel` would offer, with `carried` resolved
    * against that model's catalog row. Surfaces that let the user retarget an
@@ -228,10 +239,12 @@ export function useModelSwitchFlow({
   profileDefaultEffort,
   dialog: controlledDialog,
   onChangeDialog,
+  failedRunRecovery,
 }: UseModelSwitchFlowInput): UseModelSwitchFlowResult {
   const { t } = useI18n();
   const queryClient = useQueryClient();
-  const { record } = useModelPickerMemory(useOptionalConnection());
+  const connection = useOptionalConnection();
+  const { record } = useModelPickerMemory(connection);
   const pendingRecent = useRef(new Map<string, typeof record>());
   useEffect(() => {
     for (const { receipt } of modelSwitches.switches) {
@@ -243,10 +256,11 @@ export function useModelSwitchFlow({
   }, [modelSwitches.switches]);
 
   const embedMode = useEmbedMode();
+  const readConfig = useCallback((): ReturnType<typeof client.getConfig> =>
+    fallbackOnEmbedForbidden(embedMode, () => client.getConfig(), () => ({ providers: {} })), [client, embedMode]);
   const configQuery = useQuery({
     queryKey: ['config'],
-    queryFn: (): ReturnType<typeof client.getConfig> =>
-      fallbackOnEmbedForbidden(embedMode, () => client.getConfig(), () => ({ providers: {} })),
+    queryFn: readConfig,
     staleTime: 60_000,
     retry: false,
     enabled: rawConfigModelSwitch === undefined,
@@ -258,23 +272,41 @@ export function useModelSwitchFlow({
     [effectiveModelSwitchConfig],
   );
 
+  const autoPreflight = useRef<AbortController | undefined>(undefined);
+  const recoveryController = useRef<AbortController | undefined>(undefined);
+  const recoveryTarget = failedRunRecovery?.target;
+  const recoveryIncident = recoveryTarget?.kind === 'subagent' ? recoveryTarget.taskId
+    : recoveryTarget === undefined ? undefined : `${recoveryTarget.tail.turnId}:${recoveryTarget.tail.endedAt}`;
+  const recoveryConnection = failedRunRecovery?.client.klient;
+  const isRecovery = failedRunRecovery !== undefined;
+  useLayoutEffect(() => () => {
+    if (recoveryIncident !== undefined) autoPreflight.current?.abort();
+    recoveryController.current?.abort();
+  }, [sessionId, agentId, connection?.scopeId, recoveryConnection, recoveryIncident]);
+
+  const dialogModeDisabledReason = useCallback((mode: ModelSwitchMode) => recoveryTarget !== undefined && !failedRunSwitchModeAllowed(recoveryTarget, mode)
+    ? t('modelSwitch.retry.incompatible') : undefined, [recoveryTarget, t]);
   const [internalDialog, setInternalDialog] = useState<ModelSwitchDialogState | undefined>(undefined);
   const dialog = onChangeDialog !== undefined ? controlledDialog : internalDialog;
   const setDialog = useCallback(
     (next: ModelSwitchDialogState | undefined) => {
+      if (next === undefined && isRecovery) {
+        autoPreflight.current?.abort();
+        recoveryController.current?.abort();
+      }
       if (onChangeDialog !== undefined) {
         onChangeDialog(next);
       } else {
         setInternalDialog(next);
       }
     },
-    [onChangeDialog],
+    [isRecovery, onChangeDialog],
   );
 
   const [preflightRevision, setPreflightRevision] = useState(0);
   const checkThinking = useCallback((model: string, effort: string | undefined, signal: AbortSignal) =>
-    client.preflightAgentModelSwitch(sessionId, agentId, { model, thinking: effort ?? null }, signal), [agentId, client, sessionId]);
-  const autoPreflight = useRef<AbortController | undefined>(undefined);
+    client.preflightAgentModelSwitch(sessionId, agentId, { model, thinking: effort ?? null, failedRunRecovery: isRecovery ? true : undefined }, signal),
+    [agentId, client, isRecovery, sessionId]);
   useEffect(() => () => autoPreflight.current?.abort(), [checkThinking]);
 
   const [submitting, setSubmitting] = useState(false);
@@ -415,6 +447,16 @@ export function useModelSwitchFlow({
         return false;
       }
       if (submittingRef.current) return false;
+      if (failedRunRecovery !== undefined) {
+        const { target } = failedRunRecovery;
+        const disabled = dialogModeDisabledReason(choice.mode);
+        if (target.sessionId !== sessionId || target.agentId !== agentId || choice.toModel === choice.fromModel) return false;
+        if (disabled !== undefined) {
+          pushToast({ tone: 'error', text: disabled });
+          return false;
+        }
+        if (choice.aliasRepoint !== undefined || choice.editingOperationId !== undefined) return false;
+      }
       submittingRef.current = true;
       setSubmitting(true);
       let optimisticSeq: number | undefined;
@@ -448,6 +490,22 @@ export function useModelSwitchFlow({
             }
           }
           setDialog(undefined);
+        } else if (failedRunRecovery !== undefined) {
+          const controller = new AbortController();
+          recoveryController.current = controller;
+          let work: Promise<FailedRunRecoveryResult> | undefined;
+          failedRunRecovery.run(() => {
+            work = switchAndRecoverFailedRun(failedRunRecovery.client, failedRunRecovery.target, choice, controller.signal);
+            return work;
+          });
+          if (work === undefined) return false;
+          const result = await work;
+          if (controller.signal.aborted || result === 'cancelled') return false;
+          modelSwitches.refresh();
+          void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+          setDialog(undefined);
+          if (result === 'stale') return false;
+          record(choice.toModel);
         } else {
           let receipt: ModelSwitchReceipt;
           if (choice.editingOperationId !== undefined) {
@@ -524,6 +582,24 @@ export function useModelSwitchFlow({
           setDialog(undefined);
         }
       } catch (error) {
+        if (failedRunRecovery !== undefined) {
+          const detail = error instanceof UnconfirmedRecoveryError ? error.cause : error;
+          if (detail instanceof FailedRunSwitchError) {
+            if (detail.reason === 'afterSwitch') {
+              modelSwitches.refresh();
+              void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+            }
+            const key = error instanceof UnconfirmedRecoveryError && detail.reason === 'afterSwitch'
+              ? 'modelSwitch.retry.afterSwitchUnconfirmed' : `modelSwitch.retry.${detail.reason}` as const;
+            pushToast({ tone: 'error', text: t(key, { model: detail.model ?? choice.toModel }) });
+            return false;
+          }
+          if (error instanceof UnconfirmedRecoveryError) {
+            pushToast({ tone: 'error', text: t('modelSwitch.retry.unconfirmed') });
+            return false;
+          }
+          if (recoveryController.current?.signal.aborted) return false;
+        }
         if (optimisticSeq !== undefined) {
           const seq = optimisticSeq;
           setPendingSettingState((current) => (current?.seq === seq ? undefined : current));
@@ -542,6 +618,7 @@ export function useModelSwitchFlow({
         });
         return false;
       } finally {
+        recoveryController.current = undefined;
         submittingRef.current = false;
         setSubmitting(false);
       }
@@ -588,7 +665,7 @@ export function useModelSwitchFlow({
       }
       return true;
     },
-    [agentId, carriedThinking, catalogAliases, catalogItems, client, modelSwitchPrefs, modelSwitches, queryClient, record, sessionId, setDialog, t],
+    [agentId, carriedThinking, catalogAliases, catalogItems, client, dialogModeDisabledReason, failedRunRecovery, modelSwitchPrefs, modelSwitches, queryClient, record, sessionId, setDialog, t],
   );
 
   const open = useCallback(
@@ -607,11 +684,35 @@ export function useModelSwitchFlow({
         ? (targetAlias !== undefined && targetAlias.name === currentModelBinding.ref)
         : (targetAlias === undefined && toCanonical === fromCanonical);
       if (sameBindingAndModel && explicitMode === undefined) return;
+      if (isRecovery && (toCanonical === fromCanonical || submittingRef.current)) return;
 
       autoPreflight.current?.abort();
+      const controller = new AbortController();
+      autoPreflight.current = controller;
+      const target = targetAlias?.name ?? toModel;
+      let preferences = modelSwitchPrefs;
+      if (isRecovery) {
+        try {
+          const [preview, savedConfig] = await Promise.all([
+            checkThinking(target, undefined, controller.signal),
+            rawConfigModelSwitch === undefined ? queryClient.fetchQuery({ queryKey: ['config'], queryFn: readConfig, staleTime: 60_000 }) : undefined,
+          ]);
+          if (controller.signal.aborted) return;
+          if (preview.failedRunRecovery !== true) {
+            pushToast({ tone: 'error', text: t('modelSwitch.retry.unsupported') });
+            return;
+          }
+          if (preview.model === fromCanonical) return;
+          const latestPreferences = savedConfig === undefined ? preferences : readModelSwitchPreferences(savedConfig.model_switch);
+          preferences = { ...latestPreferences, defaultMode: preview.failedRunDefaultMode ?? 'direct' };
+        } catch (error) {
+          if (!controller.signal.aborted) pushToast({ tone: 'error', text: t('modelSwitch.submitFailed', { detail: formatSwitchThinkingError(error, t) }) });
+          return;
+        }
+      }
       const adoptBinding = explicitMode === undefined && toCanonical === fromCanonical && !sameBindingAndModel;
       const resolved = resolveModelSwitchPreferences(
-        modelSwitchPrefs,
+        preferences,
         fromCanonical,
         toCanonical,
         explicitMode,
@@ -622,7 +723,6 @@ export function useModelSwitchFlow({
           aliasEffortMismatch: targetAlias?.effort_mismatch,
         },
       );
-      const target = targetAlias?.name ?? toModel;
       const nextDialog = {
         fromModel: fromCanonical,
         toModel: target,
@@ -630,24 +730,23 @@ export function useModelSwitchFlow({
         effortMismatch: resolved.effortMismatch,
         matchedRuleId: resolved.matchedRuleId,
       };
-      if (resolved.confirm && !adoptBinding) {
+      if ((resolved.confirm && !adoptBinding) || dialogModeDisabledReason(nextDialog.initialMode) !== undefined) {
         setDialog(nextDialog);
         return;
       }
-      const controller = new AbortController();
-      autoPreflight.current = controller;
       const { effort } = resolveTargetSwitchEffort(toModel, adoptBinding && targetAlias !== undefined ? undefined : carriedThinking, resolved.effortMismatch);
       try {
         const expectedThinking = await checkThinking(target, effort, controller.signal);
         if (controller.signal.aborted) return;
         const accepted = await submit({ ...nextDialog, mode: nextDialog.initialMode, remember: false, effort, expectedThinking });
-        if (accepted) pushToast({ text: formatSwitchThinking(expectedThinking, t), tone: 'success' });
-        else if (!controller.signal.aborted) setDialog(nextDialog);
+        if (accepted && !isRecovery) pushToast({ text: formatSwitchThinking(expectedThinking, t), tone: 'success' });
+        else if (!accepted && !controller.signal.aborted) setDialog(nextDialog);
       } catch {
         if (!controller.signal.aborted) setDialog(nextDialog);
       }
     },
-    [carriedThinking, catalogAliases, catalogItems, checkThinking, currentModel, currentModelBinding, modelSwitchPrefs, resolveTargetSwitchEffort, setDialog, submit, t],
+    [carriedThinking, catalogAliases, catalogItems, checkThinking, currentModel, currentModelBinding, dialogModeDisabledReason, isRecovery,
+      modelSwitchPrefs, queryClient, rawConfigModelSwitch, readConfig, resolveTargetSwitchEffort, setDialog, submit, t],
   );
 
   const applyEffortSetting = useCallback(
@@ -834,6 +933,7 @@ export function useModelSwitchFlow({
     dialog,
     setDialog,
     dialogEffort,
+    dialogModeDisabledReason,
     resolveTargetSwitchEffort,
     pendingSetting,
     submitting,

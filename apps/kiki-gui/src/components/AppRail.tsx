@@ -624,6 +624,8 @@ export interface AppRailProps {
   readonly needsYouCount: number;
   readonly unreadCount: number;
   readonly multiSpaceSources: readonly SpaceConversationSource[];
+  /** Sources behind the per-space activity dots; includes temporary conversations. */
+  readonly activitySources?: readonly SpaceConversationSource[];
   readonly healthBySpace?: ReadonlyMap<string, MultiSpaceHealth>;
   readonly localHomeStatuses?: readonly LocalHomeStatusItem[];
   readonly hasMultipleSpaces?: boolean;
@@ -635,6 +637,7 @@ export function AppRail({
   needsYouCount,
   unreadCount,
   multiSpaceSources,
+  activitySources = multiSpaceSources,
   healthBySpace,
   localHomeStatuses = [],
   hasMultipleSpaces: hasMultipleSpacesProp,
@@ -1286,7 +1289,7 @@ export function AppRail({
       multiSpaceSources.find((src) => src.spaceKey === MAIN_SPACE_ID),
     [multiSpaceSources],
   );
-  const mainActivity = sourceRunningState(mainSource);
+  const mainActivity = sourceRunningState(activitySources.find((src) => src.spaceKey === MAIN_SPACE_ID));
   const mainRunningCount = useMemo(() => countSpaceRunningSessions(mainSource), [mainSource]);
   const blockingCount = useMemo(
     () => countBlockingInteractions(multiSpaceSources),
@@ -1457,7 +1460,7 @@ export function AppRail({
     const spaceLabel = space.name ?? space.id;
     const badge = deriveSpaceBadge(spaceLabel, 'SP', locale);
     const childSrc = multiSpaceSources.find((item) => item.spaceKey === space.id);
-    const childActivity = sourceRunningState(childSrc);
+    const childActivity = sourceRunningState(activitySources.find((item) => item.spaceKey === space.id));
     const childStatus = localHomeStatusMap.get(space.id);
     const childRunning = Math.max(
       countSpaceRunningSessions(childSrc),
@@ -1631,7 +1634,7 @@ export function AppRail({
           {remoteComputers.map((record, remoteIdx) => {
             const remoteKey = `remote:${record.id}`;
             const src = multiSpaceSources.find((item) => item.spaceKey === remoteKey);
-            const activity = sourceRunningState(src);
+            const activity = sourceRunningState(activitySources.find((item) => item.spaceKey === remoteKey));
             const remoteRunning = countSpaceRunningSessions(src);
             const health = healthBySpace?.get(remoteKey);
             const ext = readExtendedRemoteConnection(record);

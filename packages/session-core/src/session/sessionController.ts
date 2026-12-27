@@ -95,6 +95,7 @@ import { isSteerDeliveredBeforeCutTail, isSteerSettled, newSteerPromptId, withPe
 import type { DurableIngressItem } from './transcript/types';
 import type { AgentForest, AgentTreeNode } from './agentTree';
 import { messageContentSchema } from '@kiki/protocol/message';
+import { editableMessageContentSchema } from '@kiki/protocol/rest/message';
 import { captureSubmissionKey, forgetUnconfirmedSubmission, preserveSubmission } from '../composer/submissionRecovery';
 
 function branchTarget(agentId: string): [] | [string] {
@@ -535,6 +536,12 @@ export class SendNowError extends Error {
   }
 }
 
+type ConfirmedStoppedPrompt = Extract<import('@kiki/protocol').StoppedPromptResponse, { kind: 'edit' | 'retrieve' }>;
+
+export type StoppedPromptCandidate =
+  | { readonly kind: 'edit'; readonly agentId: string; readonly promptId: string; readonly turnId: number; readonly userMessageId: string; readonly content: readonly MessageContent[]; readonly expectedCursor: SessionCursor }
+  | { readonly kind: 'retrieve'; readonly agentId: string; readonly promptId: string; readonly turnId?: number; readonly userMessageId?: string; readonly content: readonly MessageContent[] };
+
 export class SessionController {
   private readonly client: SessionTransport;
   private readonly submissionKey: string;
@@ -558,7 +565,8 @@ export class SessionController {
   private composedSession: { readonly shell: SessionShell; readonly view: SessionViewState; readonly state: SessionViewState } | undefined;
   /** `subscribe` listeners: the session view, which every publication of main or of the shell changes. */
   private readonly listeners = new Set<Listener>();
-  private readonly interruptedPromptListeners = new Set<(content: readonly MessageContent[]) => void>();
+  private readonly stoppedPromptListeners = new Set<(candidate: StoppedPromptCandidate) => void>();
+  private readonly stoppedEditCandidates = new WeakSet<Extract<StoppedPromptCandidate, { kind: 'edit' }>>();
   private readonly scheduler: PublicationScheduler;
   private readonly usesBrowserScheduler: boolean;
   private readonly visibilityDocument: VisibilityDocument | undefined;
@@ -602,8 +610,7 @@ export class SessionController {
   private lastRewriteSignal?: Extract<SessionViewSignal, { type: 'historyRewritten' }>;
   private rewriteHoldToken = 0;
   private closed = false;
-  private abortActiveInFlight: Promise<void> | undefined;
-  private lastRestoredPromptId: string | undefined;
+  private readonly abortActiveInFlight = new Map<string, Promise<void>>();
 
   private readonly snapshotControllers = new Set<AbortController>();
   /** Agents whose working view awaits publication together (see `publish`). */
@@ -760,9 +767,9 @@ export class SessionController {
     return () => this.contentListeners.delete(listener);
   };
 
-  subscribeInterruptedPrompt = (listener: (content: readonly MessageContent[]) => void): (() => void) => {
-    this.interruptedPromptListeners.add(listener);
-    return () => this.interruptedPromptListeners.delete(listener);
+  subscribeStoppedPrompt = (listener: (candidate: StoppedPromptCandidate) => void): (() => void) => {
+    this.stoppedPromptListeners.add(listener);
+    return () => this.stoppedPromptListeners.delete(listener);
   };
 
   /** Any agent's published view; for main this is `getState()`. */
@@ -1464,6 +1471,7 @@ export class SessionController {
 
   close(): void {
     this.closed = true;
+    this.stoppedPromptListeners.clear();
     this.finishBootstrapOpening();
     this.pauseDurableSteerReads();
     this.durableSteerReads.clear();
@@ -5933,6 +5941,20 @@ export class SessionController {
     }, input.expectedCursor);
   }
 
+  /** Replace only the stopped turn that was offered by this controller. Never falls back to a normal edit. */
+  async editStoppedMessage(
+    candidate: Extract<StoppedPromptCandidate, { kind: 'edit' }>,
+    input: { text: string; content?: MessageContent[] },
+  ): Promise<import('@kiki/protocol').MessageActionResponse> {
+    if (this.closed || this.isSuspended || !this.stoppedEditCandidates.has(candidate)) {
+      throw new Error('This stopped message is no longer available for editing.');
+    }
+    return this.runMessageRewrite('edit', candidate.agentId, candidate.userMessageId, {
+      content: input.content ?? [{ type: 'text', text: input.text }],
+      stopped_prompt: { prompt_id: candidate.promptId, turn_id: candidate.turnId },
+    }, candidate.expectedCursor);
+  }
+
   /**
    * Regenerate the turn behind an assistant message
    * (`POST …/messages/{mid}:regenerate`). Same rewrite + resync shape as
@@ -5949,6 +5971,7 @@ export class SessionController {
       planGate?: PromptPlanGate;
       expectedCursor?: SessionCursor;
       stopActiveWork?: boolean;
+      expectedFailedTurnId?: number;
     } = {},
   ): Promise<import('@kiki/protocol').MessageActionResponse> {
     return this.runMessageRewrite('regenerate', input.agentId ?? MAIN_AGENT_ID, messageId, {
@@ -5958,6 +5981,7 @@ export class SessionController {
       plan_gate: input.planGate,
       plan_mode: input.planMode === true ? true : undefined,
       stop_active_work: input.stopActiveWork === true ? true : undefined,
+      expected_failed_turn_id: input.expectedFailedTurnId,
     }, input.expectedCursor);
   }
 
@@ -6082,78 +6106,80 @@ export class SessionController {
     }
   }
 
-  async abortActive(): Promise<void> {
-    if (this.abortActiveInFlight !== undefined) return this.abortActiveInFlight;
-    const pending = this.abortActiveAndRestore();
-    this.abortActiveInFlight = pending;
+  async abortActive(agentId = MAIN_AGENT_ID): Promise<void> {
+    const existing = this.abortActiveInFlight.get(agentId);
+    if (existing !== undefined) return existing;
+    const flight = this.stopActivePrompt(agentId);
+    this.abortActiveInFlight.set(agentId, flight);
     try {
-      await pending;
+      await flight;
     } finally {
-      this.abortActiveInFlight = undefined;
+      this.abortActiveInFlight.delete(agentId);
     }
   }
 
-  private unansweredPromptContent(promptId: string, afterAbort = false): readonly MessageContent[] | undefined {
-    const store = this.timelines.get(MAIN_AGENT_ID)?.store;
-    if (store === undefined || this.timelines.get(MAIN_AGENT_ID)?.appliedGrade !== 'delta') return undefined;
-    const snapshot = store.snapshot();
-    const prompt = snapshot.prompts.find((item) => item.promptId === promptId);
-    if (prompt === undefined || prompt.steeredAt !== undefined ||
-        (prompt.status !== 'running' && !(afterAbort && prompt.status === 'aborted'))) return undefined;
-    const turn = snapshot.items.find((item) => item.kind === 'turn' && (
-      item.promptId === promptId || item.origin.kind === 'user' &&
-      typeof item.origin.payload === 'object' && item.origin.payload !== null &&
-      'promptId' in item.origin.payload && item.origin.payload.promptId === promptId
-    ));
-    if (turn?.kind === 'turn') {
-      if (turn.origin.kind !== 'user') return undefined;
-      if (turn.steps.some((step) => step.frames.some((frame) => frame.kind === 'tool' ||
-          frame.kind === 'text' && frame.role === 'assistant' && (frame.text !== '' || (frame.attachmentIds?.length ?? 0) > 0)))) return undefined;
-    }
-    const parsed = messageContentSchema.array().safeParse(prompt.content);
-    if (!parsed.success || parsed.data.length === 0 || parsed.data.some((part) =>
-      part.type !== 'text' && part.type !== 'image' && part.type !== 'video' && part.type !== 'file')) return undefined;
-    return parsed.data;
-  }
-
-  private async abortActiveAndRestore(): Promise<void> {
-    const main = this.viewOf(MAIN_AGENT_ID);
-    if (!main.busy) return;
-    const promptId = main.abortablePromptId;
-    if (promptId !== undefined) {
-      const content = this.unansweredPromptContent(promptId);
-      let result: Awaited<ReturnType<SessionTransport['abortPrompt']>>;
-      try {
-        result = await this.client.abortPrompt(this.sessionId, promptId);
-      } catch (error) {
-        const code = error instanceof ApiError || error instanceof RPCError ? error.code : undefined;
-        if (code === API_CODES.PROMPT_NOT_FOUND || code === API_CODES.PROMPT_ALREADY_COMPLETED) {
-          await this.refreshPrompts();
-          return;
+  private async stopActivePrompt(agentId: string): Promise<void> {
+    const state = this.viewOf(agentId);
+    if (!state.busy) return;
+    const promptId = state.abortablePromptId;
+    try {
+      if (promptId !== undefined) {
+        const result = await this.client.abortPrompt(this.sessionId, promptId, ...branchTarget(agentId));
+        if (result.aborted && this.stoppedPromptListeners.size > 0) {
+          await this.observeStoppedPrompt(agentId, promptId, state.abortableTurnId);
         }
-        throw error;
+        await this.refreshPrompts();
+      } else if (agentId === MAIN_AGENT_ID && state.abortableTurnId !== undefined) {
+        await this.client.abortTurn(this.sessionId, state.abortableTurnId);
       }
+    } catch (error) {
+      const code = error instanceof ApiError || error instanceof RPCError ? error.code : undefined;
+      if (code !== API_CODES.PROMPT_NOT_FOUND && code !== API_CODES.PROMPT_ALREADY_COMPLETED) throw error;
       await this.refreshPrompts();
-      if (result.aborted && content !== undefined && this.lastRestoredPromptId !== promptId &&
-          this.unansweredPromptContent(promptId, true) !== undefined) {
-        this.lastRestoredPromptId = promptId;
-        for (const listener of this.interruptedPromptListeners) listener(content);
-      }
-      return;
     }
-    const turnId = main.abortableTurnId;
-    if (turnId !== undefined) {
-      try {
-        await this.client.abortTurn(this.sessionId, turnId);
-      } catch (error) {
-        const code = error instanceof ApiError || error instanceof RPCError ? error.code : undefined;
-        if (code === API_CODES.PROMPT_NOT_FOUND || code === API_CODES.PROMPT_ALREADY_COMPLETED) {
-          await this.refreshPrompts();
-          return;
+  }
+
+  private async observeStoppedPrompt(agentId: string, promptId: string, turnId: number | undefined): Promise<void> {
+    const read = this.client.readStoppedPrompt?.bind(this.client);
+    if (read === undefined) return;
+    const signal = AbortSignal.timeout(12_000);
+    let delay = 50;
+    while (!this.closed && !this.isSuspended && !signal.aborted && this.stoppedPromptListeners.size > 0) {
+      const evidence = await read(this.sessionId, promptId, agentId, signal).catch(() => undefined);
+      if (this.closed || this.isSuspended || signal.aborted) return;
+      if (evidence === undefined || evidence.kind === 'unavailable') {
+        if (turnId === undefined) await this.retrievePreAdmissionStop(agentId, promptId, signal);
+        return;
+      }
+      if (evidence.kind !== 'pending') {
+        if (evidence.prompt_id === promptId && (turnId === undefined || turnId === evidence.turn_id)) {
+          this.publishStoppedPrompt(agentId, evidence);
         }
-        throw error;
+        return;
       }
+      await waitUnlessAborted(delay, signal);
+      delay = Math.min(500, delay * 2);
     }
+  }
+
+  private async retrievePreAdmissionStop(agentId: string, promptId: string, signal: AbortSignal): Promise<void> {
+    const item = await this.client.getDurableIngress?.(this.sessionId, promptId, ...branchTarget(agentId)).catch(() => undefined);
+    if (this.closed || this.isSuspended || signal.aborted || item?.prompt_id !== promptId || (item.agent_id ?? MAIN_AGENT_ID) !== agentId ||
+        item.admission !== 'cancelled' || item.admission_cancelled_before_submit !== true || item.admission_content_truncated === true) return;
+    const content = editableMessageContentSchema.array().min(1).safeParse(item.content);
+    if (content.success) this.publishStoppedPrompt(agentId, {
+      kind: 'retrieve', prompt_id: promptId, user_message_id: item.user_message_id, content: content.data,
+    });
+  }
+
+  private publishStoppedPrompt(agentId: string, evidence: ConfirmedStoppedPrompt): void {
+    const candidate = { agentId, promptId: evidence.prompt_id, turnId: evidence.turn_id,
+      userMessageId: evidence.user_message_id, content: evidence.content };
+    const disposition: StoppedPromptCandidate = evidence.kind === 'edit'
+      ? { ...candidate, kind: 'edit', turnId: evidence.turn_id, userMessageId: evidence.user_message_id, expectedCursor: evidence.expected_cursor }
+      : { ...candidate, kind: 'retrieve' };
+    if (disposition.kind === 'edit') this.stoppedEditCandidates.add(disposition);
+    for (const listener of this.stoppedPromptListeners) listener(disposition);
   }
 
   async abortPrompt(promptId: string, agentId = MAIN_AGENT_ID): Promise<boolean> {

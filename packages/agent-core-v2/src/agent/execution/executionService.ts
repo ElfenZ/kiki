@@ -245,6 +245,9 @@ export class AgentExecutionService implements IAgentExecutionService {
       }
       session = await this.resolveSession();
       controller.signal.throwIfAborted();
+      if (options.afterFailedRunModelSwitch !== undefined && !(session instanceof NativeAgentExecutorSession)) {
+        throw new Error2(ErrorCodes.AGENT_ALREADY_RUNNING, 'The failed task no longer uses the native model binding. No prompt was sent.');
+      }
       this.broken = undefined;
       this.externalCleanupFailure = undefined;
       if ((binding.executorId ?? 'native') !== 'native') await options.onBeforeExternalRun?.();

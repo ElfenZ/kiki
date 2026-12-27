@@ -7,17 +7,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SessionViewFacade, SessionViewSignal } from '@kiki/klient/session-view';
-import type { SessionSnapshotResponse } from '@kiki/protocol';
-import { appendToDraft, clearComposerState, readComposerState, readDraft, restorePromptToDraft, writeDraft } from '@kiki/session-core/composer';
+import type { ProviderQuotaSnapshot, SessionSnapshotResponse } from '@kiki/protocol';
+import { agentDraftKey, appendToDraft, clearComposerState, flushDrafts, readComposerState, readDraft, resetDraftMemoryForTests, restorePromptToDraft, writeDraft } from '@kiki/session-core/composer';
 import { SessionController } from '@kiki/session-core/session';
 import { ApiError, API_CODES } from '@kiki/session-core/transport';
 
 import { I18nProvider } from '../../i18n';
 import type { KikiClient } from '../../lib/client';
-import { ControllerRegistryProvider, LiveControllerRegistry } from '../../state/connection';
+import { visitRailQuotaSpace } from '../../lib/railQuotaEntry';
+import { resetWindowViewMemory } from '../../lib/windowViewMemory';
+import { ConnectionScope, ControllerRegistryProvider, LiveControllerRegistry, type ConnectionValue } from '../../state/connection';
 import { MobileChatScreen } from './MobileChatScreen';
 
+import { composerInput, setComposerInputValue } from '../../components/composerInputTestUtils';
 import './MobileChatWorkspace';
+import '../../components/RightRail';
 
 const roots: Root[] = [];
 const containers: HTMLDivElement[] = [];
@@ -99,7 +103,7 @@ async function flushMicrotasks(): Promise<void> {
   }
 }
 
-async function mountMobileChat(client: KikiClient): Promise<HTMLDivElement> {
+async function mountMobileChat(client: KikiClient, connection?: Partial<ConnectionValue>): Promise<HTMLDivElement> {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
@@ -107,20 +111,23 @@ async function mountMobileChat(client: KikiClient): Promise<HTMLDivElement> {
   containers.push(container);
   const registry = new LiveControllerRegistry({ maxParked: 0 });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const screen = (
+    <MobileChatScreen
+      spaceKey="local"
+      spaceName="Main space"
+      sessionId="session_test"
+      client={client}
+      onOpenWorkbench={() => {}}
+      onOpenVoiceForChat={() => {}}
+    />
+  );
   await act(async () => {
     flushSync(() => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <I18nProvider>
             <ControllerRegistryProvider value={registry}>
-              <MobileChatScreen
-                spaceKey="local"
-                spaceName="Main space"
-                sessionId="session_test"
-                client={client}
-                onOpenWorkbench={() => {}}
-                onOpenVoiceForChat={() => {}}
-              />
+              {connection === undefined ? screen : <ConnectionScope value={connection as ConnectionValue}>{screen}</ConnectionScope>}
             </ControllerRegistryProvider>
           </I18nProvider>
         </QueryClientProvider>,
@@ -164,6 +171,53 @@ function idleSnapshot(): SessionSnapshotResponse {
     pending_questions: [],
   };
 }
+
+it('starts a new quota round when the mobile inspector is opened from each user control', async () => {
+  visitRailQuotaSpace('reset');
+  resetWindowViewMemory();
+  const quota: ProviderQuotaSnapshot = { schema_version: '1', generated_at: new Date().toISOString(), sources: [{
+    id: 'service:example', kind: 'external_service', provider_id: 'example', label: 'Example', account_label: 'Key',
+    enabled: true, supported: true, status: 'unknown', refreshing: false, refresh_mode: 'explicit',
+    auth: { action: 'external_service_settings', provider: 'example' }, source: { label: 'Example' }, meters: [],
+  }] };
+  const getProviderQuotas = vi.fn(async () => quota);
+  const refreshProviderQuota = vi.fn(async () => quota);
+  const client = Object.assign(createStubClient({ getSnapshot: async () => idleSnapshot() }), {
+    getProviderQuotas, refreshProviderQuota, listCronTasks: async () => ({ items: [], has_more: false }),
+    klient: {
+      events: { on: () => ({ ready: Promise.resolve(), dispose: () => {} }) },
+      global: { agentPanel: { read: async () => ({}) } },
+    },
+  });
+  // Without a connection the phone falls back to a paired, cache-only source.
+  const screen = await mountMobileChat(client, { connectionSource: 'stored' });
+  await vi.waitFor(() => expect(screen.querySelector('[data-composer-card]')).not.toBeNull());
+  expect(getProviderQuotas).not.toHaveBeenCalled();
+
+  const click = async (node: HTMLElement | null) => {
+    expect(node).not.toBeNull();
+    await act(async () => { node!.click(); });
+  };
+  const expectReads = async (count: number) => {
+    await vi.waitFor(() => expect(document.querySelector('[data-mobile-inspector-drawer] [data-rail-panel="run"]')).not.toBeNull());
+    await vi.waitFor(() => expect(getProviderQuotas).toHaveBeenCalledTimes(count));
+    await vi.waitFor(() => expect(refreshProviderQuota).toHaveBeenCalledTimes(count));
+  };
+  const close = async () => {
+    await click(document.querySelector('[data-mobile-inspector-drawer] [data-rail-close]'));
+    await vi.waitFor(() => expect(document.querySelector('[data-mobile-inspector-drawer]')).toBeNull());
+  };
+
+  await click(screen.querySelector('[data-rail-toggle]'));
+  await expectReads(1);
+  await close();
+  await click(screen.querySelector('h1')?.closest('button') ?? null);
+  await expectReads(2);
+  await close();
+  await click(screen.querySelector('[data-mobile-chat-more]'));
+  await click(document.querySelector('[data-mobile-chat-more-sheet] [role="menuitem"]'));
+  await expectReads(3);
+});
 
 describe('MobileChatScreen drafts', () => {
   it.each(['failed', 'cancelled', 'admitted'] as const)('clears a submitted draft only on admission: %s', async (admission) => {
@@ -242,7 +296,7 @@ describe('MobileChatScreen drafts', () => {
 });
 
 describe('MobileChatScreen inline approvals', () => {
-  it('retries a rejection with its session scope and note, and submits the chosen external option ID', async () => {
+  it('retries a rejection with its note, and submits the chosen external option ID', async () => {
     let receive!: (signal: SessionViewSignal) => void;
     const client = createStubClient({
       getSnapshot: async () => idleSnapshot(),
@@ -273,17 +327,20 @@ describe('MobileChatScreen inline approvals', () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    await act(async () => {
-      card.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
-      card.querySelector<HTMLButtonElement>('[data-approval-reject-note]')!.click();
+    await act(async () => { card.querySelector<HTMLButtonElement>('[data-approval-reject-menu]')!.click(); });
+    const withNote = await vi.waitFor(() => {
+      const item = document.querySelector<HTMLButtonElement>('[data-approval-reject-note]');
+      expect(item).not.toBeNull();
+      return item!;
     });
+    await act(async () => { withNote.click(); });
     const note = card.querySelector<HTMLInputElement>('[data-approval-note]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Keep the file');
       note.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const reject = card.querySelector<HTMLButtonElement>('[data-approval-reject-send]')!;
-    const expected = { decision: 'rejected', scope: 'session', feedback: 'Keep the file' };
+    const expected = { decision: 'rejected', feedback: 'Keep the file' };
     await act(async () => { reject.click(); });
     expect(resolve).toHaveBeenNthCalledWith(1, 'session_test', 'write', expected);
     expect(card.querySelector('[role="alert"]')).not.toBeNull();
@@ -600,4 +657,31 @@ describe('MobileChatScreen rewrite parity (E04, E16, E17)', () => {
       regenerateSpy.mockRestore();
     }
   });
+});
+
+// Last in the file: it registers a temporary storage class for the shared test session.
+it.each(['temporary', 'save-pending'] as const)('keeps a %s chat opened by link out of storage and ordinary read marks', async (kind) => {
+  resetDraftMemoryForTests();
+  localStorage.clear();
+  const sessionKey = agentDraftKey('local', 'session_test', 'main');
+  localStorage.setItem('kiki.drafts', JSON.stringify({ 'local::session_test': 'old phone draft' }));
+  const flags = kind === 'temporary' ? { ephemeral: true } : { ephemeral_save_pending: true };
+  const client = createStubClient({
+    getSnapshot: async () => {
+      const snapshot = idleSnapshot();
+      return { ...snapshot, session: { ...snapshot.session, ...flags } };
+    },
+  });
+  const screen = await mountMobileChat(client);
+  await vi.waitFor(() => expect(screen.querySelector('[data-composer-card]')).not.toBeNull());
+  await flushMicrotasks();
+
+  await act(async () => { setComposerInputValue(composerInput(screen), 'temporary words'); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+  flushDrafts();
+
+  expect(readDraft(sessionKey)).toBe('temporary words');
+  const stored = JSON.stringify(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key)]));
+  expect(stored).not.toContain('temporary words');
+  expect(stored).not.toContain('kiki.sessionSeen.v1');
 });

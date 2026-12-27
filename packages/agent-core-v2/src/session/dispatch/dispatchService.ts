@@ -1,4 +1,4 @@
-import { adhocEndpointModelId, mergeEndpointInputs } from '@kiki/protocol';
+import { adhocEndpointModelId, classifyTransientTurnFailure, mergeEndpointInputs } from '@kiki/protocol';
 import { IAdhocEndpointVault } from '#/session/adhocEndpoint/adhocEndpointVault';
 import { resolveEndpointBinding, endpointThinking, assertEndpointConstraints } from '#/session/adhocEndpoint/endpointBinding';
 import { assertEndpointSourceTrusted, authorizeEndpoint } from '#/session/adhocEndpoint/endpointConsent';
@@ -16,9 +16,10 @@ import { resolveNativeTargetBinding } from '#/session/subagent/nativeTargetBindi
 import { randomUUID } from 'node:crypto';
 
 import { IAgentModelSwitchService, resolveResumeContextMode } from '#/agent/modelSwitch/modelSwitch';
+import { retainsFailedRunContext } from '#/agent/modelSwitch/modelSwitchOps';
 import { IAgentContextMemoryService } from '#/agent/contextMemory/contextMemory';
 import { resolveAgentRunSource } from '#/agent/prompt/agentReferences';
-import { assertResumeFingerprint, bindResumeTask, readResumeRecord, resumeFingerprint, writeResumeRecord, type DispatchResumeRecord } from './resume';
+import { assertResumeFingerprint, bindResumeTask, outcomeTurnForTask, readResumeRecord, resumeFingerprint, writeResumeRecord, type DispatchResumeRecord } from './resume';
 
 import { Emitter } from '#/_base/event';
 import { DispatchCapacity } from './capacity';
@@ -30,11 +31,15 @@ import { LifecycleScope } from '#/app/scopes';
 import { IWorkAdmissionService } from '#/app/workAdmission/workAdmission';
 import { ScopeActivation, registerScopedService, type IAgentScopeHandle } from '#/_base/di/scope';
 import { Error2, ErrorCodes, isCodedError } from '#/errors';
+import { IAgentActivityView } from '#/agent/activityView/activityView';
 import { brokenOriginalResumeRefusal, IAgentExecutionService } from '#/agent/execution/execution';
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { hasUnfinishedTurn, turnKey } from '#/agent/loop/turnOps';
+import { IAgentStateService } from '#/agent/state/agentState';
 import { constrainPermissionMode, IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
 import { IAgentProfileService, type ProfileData } from '#/agent/profile/profile';
 import { assertNativeToolOverride } from '#/agent/profile/toolBinding';
+import { IAgentPromptService } from '#/agent/prompt/prompt';
 import { IAgentMemorySnapshot } from '#/app/memory/memorySnapshot';
 import { IAgentTaskService } from '#/agent/task/task';
 import { SubagentTask, type SubagentHandle } from '#/agent/tools/agent/subagent-task';
@@ -635,6 +640,9 @@ export class SessionDispatchService implements ISessionDispatchService {
     const meta = child.meta ?? (await this.metadata.read()).agents?.[child.agentId];
     const delegator = meta === undefined ? undefined : delegatorRef(meta);
     const owner = delegator?.kind === 'agent' ? delegator.agentId : options.requesterAgentId ?? 'main';
+    if (options.recoverFailedTaskId !== undefined && (delegator?.kind !== 'agent' || options.requesterAgentId !== owner || meta?.labels?.['branch'] === 'true')) {
+      throw new Error2(ErrorCodes.AGENT_NOT_OWNED, 'The failed task does not belong to the original requester.');
+    }
     const reservation = child.agentId === 'main'
       ? undefined
       : this.capacity.reserve(owner, resolveDispatchCapacityLimits(this.config), child.agentId);
@@ -642,7 +650,8 @@ export class SessionDispatchService implements ISessionDispatchService {
     let cleanup = (): void => {};
     try {
       const branchMailbox = requestInput.kind === 'mailbox' && meta?.labels?.['branch'] === 'true';
-      const requester = !branchMailbox && delegator?.kind === 'agent' && options.requesterAgentId === undefined
+      const requester = !branchMailbox && delegator?.kind === 'agent' &&
+        (options.requesterAgentId === undefined || options.recoverFailedTaskId !== undefined)
         ? this.requireHandle(delegator.agentId, 'Delegator agent')
         : undefined;
       const controller = requester === undefined ? undefined : new AbortController();
@@ -710,6 +719,7 @@ export class SessionDispatchService implements ISessionDispatchService {
       ];
     };
     await options.onBeforeRun?.(child);
+    if (options.recoverFailedTaskId !== undefined) await this.assertFailedTaskRecoverable(child, options, options.recoverFailedTaskId);
     checkResume();
     this.requireIdle(child.agent, options.idlePolicy ?? 'execution');
     const callerConstraints = readCallerConstraints();
@@ -756,6 +766,10 @@ export class SessionDispatchService implements ISessionDispatchService {
     const originalRequest: AgentRunRequest = typeof requestInput === 'string' ? { kind: 'prompt', prompt: requestInput } : requestInput;
     const fingerprint = resumeFingerprint(originalRequest, options);
     const saved = readResumeRecord((await this.metadata.read()).agents?.[child.agentId], operationId);
+    if (options.recoverFailedTaskId !== undefined && (saved?.state === 'started' ||
+      (saved?.state === 'ready' && saved.externalStart !== 'not_sent'))) {
+      throw alreadyRunning(child.agentId);
+    }
     if (saved !== undefined) assertResumeFingerprint(saved.fingerprint, fingerprint);
     if (saved !== undefined && (childData.executorId ?? 'native') !== 'native' &&
       (saved.state === 'started' || (saved.externalStart !== 'not_sent' && (saved.state === 'ready' || saved.externalStart !== undefined)))) {
@@ -779,6 +793,7 @@ export class SessionDispatchService implements ISessionDispatchService {
       for (const constraint of callerConstraints) policyProfile = applySpawnPolicy(policyProfile, constraint.constraints);
       resolveNativeTargetBinding(policyProfile, {}, this.config, this.executors, childData.execution);
       checkResume();
+      if (options.recoverFailedTaskId !== undefined) await this.assertFailedTaskRecoverable(child, options, options.recoverFailedTaskId);
       const record = saved ?? { operationId, fingerprint, request: originalRequest,
         switchInput: { operationId, mode: 'direct' as const }, state: 'accepted' as const };
       if (options.ephemeralResumeRecord !== true) await writeResumeRecord(this.metadata, child.agentId, { ...record, state: 'ready',
@@ -875,6 +890,7 @@ export class SessionDispatchService implements ISessionDispatchService {
       }
     }
     assertAdmission();
+    if (options.recoverFailedTaskId !== undefined) await this.assertFailedTaskRecoverable(child, options, options.recoverFailedTaskId);
     if (options.ephemeralResumeRecord !== true) await writeResumeRecord(this.metadata, child.agentId, { ...record, state: 'ready',
       externalStart: (childData.executorId ?? 'native') !== 'native' ? 'not_sent' : undefined });
     assertAdmission();
@@ -892,6 +908,49 @@ export class SessionDispatchService implements ISessionDispatchService {
       lineage: options.lineage,
       started,
     };
+  }
+
+  private async assertFailedTaskRecoverable(child: DispatchChild, options: DispatchRunOptions, taskId: string): Promise<void> {
+    const ownerId = options.requesterAgentId!;
+    const owner = this.requireHandle(ownerId, 'Original requester');
+    const tasks = owner.accessor.get(IAgentTaskService);
+    const task = await tasks.getTaskSnapshot(taskId);
+    const meta = (await this.metadata.read()).agents?.[child.agentId];
+    const delegator = meta === undefined ? undefined : delegatorRef(meta);
+    if (delegator?.kind !== 'agent' || delegator.agentId !== ownerId || meta?.labels?.[COLLABORATION_LATEST_TASK_LABEL] !== taskId ||
+      task?.kind !== 'agent' || task.taskId !== taskId || task.agentId !== child.agentId ||
+      (task.ownerAgentId !== undefined && task.ownerAgentId !== ownerId) || task.status !== 'failed' || task.cleanupPending === true || task.continued === true ||
+      classifyTransientTurnFailure(task.stopReason ?? meta.error) === undefined || meta.status === 'cancelled') {
+      throw alreadyRunning(child.agentId);
+    }
+    const turns = child.agent.accessor.get(IAgentStateService).get(turnKey);
+    const lastTurn = turns.lastEnded;
+    const boundTurnId = outcomeTurnForTask(meta, taskId);
+    if (boundTurnId === undefined || lastTurn?.turnId !== boundTurnId || hasUnfinishedTurn(turns)) throw alreadyRunning(child.agentId);
+    if (lastTurn.reason === 'completed') {
+      if (meta.taskId !== taskId || meta.status !== 'completed' || !/\bended without a final receipt\b/i.test(task.stopReason ?? '') ||
+        (meta.resultSummary?.trim() ?? '') !== '' || (task.receipt?.bytes ?? 0) > 0 || task.receiptVerification === 'invalid' ||
+        (await tasks.readOutput(taskId, 1024)).trim() !== '') throw alreadyRunning(child.agentId);
+    } else if (lastTurn.reason !== 'failed' || classifyTransientTurnFailure(lastTurn.error?.message, lastTurn.error) === undefined) {
+      throw alreadyRunning(child.agentId);
+    }
+    const loop = child.agent.accessor.get(IAgentLoopService).status();
+    const activity = child.agent.accessor.get(IAgentActivityView).state();
+    if (loop.finalizing || loop.executionPaused || activity.turn !== undefined || activity.background.length > 0 ||
+      this.runs.hasPendingAutonomousReceipt?.(child.agentId) === true) throw alreadyRunning(child.agentId);
+    this.requireIdle(child.agent, 'execution');
+    this.requireIdle(child.agent, 'quiescent');
+    const prompt = child.agent.accessor.get(IAgentPromptService);
+    if (prompt.list().pending.length > 0) throw alreadyRunning(child.agentId);
+    if (options.recoverModelSwitchId !== undefined) {
+      const entry = prompt.listModelSwitches().find(item => item.input.operationId === options.recoverModelSwitchId);
+      const binding = child.agent.accessor.get(IAgentProfileService);
+      const states = child.agent.accessor.get(IAgentStateService);
+      if (entry?.input.failedRun?.taskId !== taskId || entry.input.failedRun.turnId !== boundTurnId ||
+          entry.receipt.state !== 'completed' || entry.receipt.mode !== 'direct' || entry.receipt.binding?.model !== binding.getModel() ||
+          entry.receipt.binding?.thinking !== binding.getEffectiveThinkingLevel() ||
+          !retainsFailedRunContext(states, entry.receipt)) throw alreadyRunning(child.agentId);
+    }
   }
 
   private async startResume(
@@ -912,6 +971,7 @@ export class SessionDispatchService implements ISessionDispatchService {
     try {
       const handle = await this.runs.run(child.agentId, request, {
         signal: options.signal, onReady: options.onReady, onQueued: options.onQueued, capacityReservation: reservation,
+        afterFailedRunModelSwitch: options.recoverModelSwitchId,
         onBeforeExternalRun: external ? () => persistExternalStart('attempting') : undefined,
         onExternalRunNotSent: external ? () => persistExternalStart('not_sent') : undefined,
       });

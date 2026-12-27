@@ -186,7 +186,7 @@ export function useModelSwitches(
   const latestSetting = switches.findLast((entry) => entry.placement === 'setting');
   const recoveringSetting = switches.find(entry => entry.placement === 'setting' && entry.receipt.state === 'preparing' && entry.receipt.error !== undefined);
   const setting = recoveringSetting ?? (latestSetting?.receipt.state === 'completed' || latestSetting?.receipt.state === 'cancelled' ? undefined : latestSetting);
-  const dependency = switches.findLast((entry) => entry.receipt.state === 'pending')
-    ?? switches.find((entry) => entry.receipt.state === 'preparing');
+  const dependency = switches.findLast((entry) => entry.input.failedRun === undefined && entry.receipt.state === 'pending')
+    ?? switches.find((entry) => entry.input.failedRun === undefined && entry.receipt.state === 'preparing');
   return { switches, active, setting, dependency, loading, error, refresh };
 }

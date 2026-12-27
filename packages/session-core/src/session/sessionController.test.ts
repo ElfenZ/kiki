@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { MessageContent, PromptSubmitResult, SessionSnapshotResponse } from '@kiki/protocol';
+import type { MessageContent, PromptItem, PromptSubmitResult, SessionSnapshotResponse, StoppedPromptResponse } from '@kiki/protocol';
 import { sessionViewSignalSchema } from '@kiki/klient/contract/session/view';
 
 import type {
@@ -10,8 +10,6 @@ import type {
   SessionTransport as KikiClient,
 } from '../transport';
 import { ApiError, API_CODES, isDefiniteSessionAbsenceMessage, isSessionLockedError } from '../transport';
-import { readDraft, readComposerState, resetDraftMemoryForTests, resetComposerMemoryForTests, writeDraft, subscribeDraftAppends, restorePromptToDraft } from '../composer/drafts';
-import { buildPromptContent } from '../composer/attachments';
 import { resolveSelectedEffort } from '../settings/agentSettings';
 import { resolveEffectiveModel } from '../settings/settings';
 import type { SessionEventFrame } from '../wire';
@@ -2489,6 +2487,9 @@ describe('SessionController transcript authority', () => {
       replacePrompt: vi.fn(),
       abortPrompt: vi.fn(async () => ({ aborted: true, at_seq: 1 })),
       abortTurn: vi.fn(async () => ({ aborted: true })),
+      readStoppedPrompt: vi.fn(async (): Promise<StoppedPromptResponse> => ({ kind: 'unavailable' })),
+      getDurableIngress: vi.fn<() => Promise<PromptItem>>(),
+      editMessage: vi.fn(),
       movePrompt: vi.fn(),
       steerPrompt: vi.fn(),
       steerPrompts: vi.fn(),
@@ -2894,69 +2895,76 @@ describe('SessionController transcript authority', () => {
     controller.close();
   });
 
-  it('restores an unanswered prompt and its attachments once without replacing an existing draft', async () => {
-    resetDraftMemoryForTests();
-    resetComposerMemoryForTests();
+  it('publishes a stopped candidate only after a matching terminal read and sends its condition on edit', async () => {
     const { controller, client } = await openTranscriptController();
-    const content: MessageContent[] = [
+    const snapshot = userTurnSnapshot({ streaming: true, assistantText: '' });
+    controller.handleTranscript(resetEvent('main', snapshot, 1));
+    const content: Extract<StoppedPromptResponse, { kind: 'edit' }>['content'] = [
       { type: 'text', text: 'original prompt' },
       { type: 'image', source: { kind: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } },
-      { type: 'file', file_id: 'example-file', name: 'report.txt', media_type: 'text/plain', size: 5 },
     ];
-    const canonical = userTurnSnapshot({ streaming: true, assistantText: '', prompt: 'original prompt' });
-    controller.handleTranscript(resetEvent('main', { ...canonical, prompts: canonical.prompts.map((prompt) => ({ ...prompt, content })) }, 1));
-    writeDraft('session_test', 'unsent follow-up');
+    const terminal = deferred<StoppedPromptResponse>();
+    const cursor = { seq: 5, epoch: 'epoch-1' };
+    client.readStoppedPrompt.mockResolvedValueOnce({ kind: 'pending' }).mockReturnValueOnce(terminal.promise);
+    client.editMessage.mockResolvedValueOnce({ prompt_id: 'replacement' });
     const listener = vi.fn();
-    const unsubscribe = subscribeDraftAppends(listener);
-    const stopRestoring = controller.subscribeInterruptedPrompt((parts) => restorePromptToDraft('session_test', parts));
+    controller.subscribeStoppedPrompt(listener);
     try {
-      await Promise.all([controller.abortActive(), controller.abortActive()]);
-      await controller.abortActive();
-      expect(readDraft('session_test')).toBe('unsent follow-up\n\noriginal prompt');
-      expect(buildPromptContent('', readComposerState('session_test').attachments ?? [])).toEqual(content.slice(1));
-      expect(listener).toHaveBeenCalledOnce();
-      expect(client.abortPrompt).toHaveBeenCalledTimes(2);
+      const stop = controller.abortActive();
+      const duplicateStop = controller.abortActive();
+      await vi.waitFor(() => expect(client.readStoppedPrompt).toHaveBeenCalledTimes(2));
+      expect(client.abortPrompt).toHaveBeenCalledOnce();
+      expect(listener).not.toHaveBeenCalled();
+      terminal.resolve({ kind: 'edit', prompt_id: 'p-canonical-1', turn_id: controller.getState().abortableTurnId!,
+        user_message_id: 'original-logical-id', content, expected_cursor: cursor });
+      await Promise.all([stop, duplicateStop]);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'edit', agentId: 'main', content,
+        promptId: 'p-canonical-1', userMessageId: 'original-logical-id', expectedCursor: cursor }));
+      const candidate = listener.mock.calls[0]![0];
+      await controller.editStoppedMessage(candidate, { text: 'revised', content });
+      expect(client.editMessage).toHaveBeenCalledExactlyOnceWith('session_test', 'original-logical-id', expect.objectContaining({
+        content, expected_cursor: cursor, stopped_prompt: { prompt_id: 'p-canonical-1', turn_id: candidate.turnId },
+      }));
     } finally {
-      unsubscribe();
-      stopRestoring();
       controller.close();
-      resetDraftMemoryForTests();
-      resetComposerMemoryForTests();
     }
   });
 
-  it.each(['answered', 'steered', 'tool-started', 'missing-content', 'abort-failed', 'completed-race', 'reply-race'] as const)('does not refill a %s prompt', async (condition) => {
-    resetDraftMemoryForTests();
+  it.each(['abort-failed', 'completed-race', 'unavailable', 'changed-turn'] as const)('does not offer a stopped candidate for %s', async (condition) => {
     const { controller, client } = await openTranscriptController();
-    const canonical = userTurnSnapshot({ streaming: true, assistantText: condition === 'answered' ? 'reply' : '' });
-    const turn = canonical.items[0];
-    if (condition === 'tool-started' && turn?.kind === 'turn') turn.steps[0]!.frames.push({
-      kind: 'tool', frameId: 'example-tool', toolCallId: 'example-call', name: 'Read', state: 'running',
-    });
-    const prepared = condition === 'steered'
-      ? { ...canonical, prompts: canonical.prompts.map((prompt) => ({ ...prompt, steeredAt: '2026-01-01T00:00:01.000Z' })) }
-      : condition === 'missing-content'
-        ? { ...canonical, prompts: canonical.prompts.map((prompt) => ({ ...prompt, content: undefined })) }
-        : canonical;
-    controller.handleTranscript(resetEvent('main', prepared, 1));
-    writeDraft('session_test', 'keep my edits');
-    const restored = vi.fn();
-    const unsubscribe = controller.subscribeInterruptedPrompt(restored);
+    controller.handleTranscript(resetEvent('main', userTurnSnapshot({ streaming: true }), 1));
+    const listener = vi.fn();
+    controller.subscribeStoppedPrompt(listener);
     if (condition === 'abort-failed') client.abortPrompt.mockRejectedValueOnce(new Error('abort unavailable'));
     if (condition === 'completed-race') client.abortPrompt.mockResolvedValueOnce({ aborted: false, at_seq: 2 });
-    if (condition === 'reply-race') client.abortPrompt.mockImplementationOnce(async () => {
-      controller.handleTranscript(resetEvent('main', userTurnSnapshot({ streaming: true, assistantText: 'late reply' }), 2));
-      return { aborted: true, at_seq: 2 };
-    });
+    if (condition === 'changed-turn') client.readStoppedPrompt.mockResolvedValueOnce({ kind: 'retrieve', prompt_id: 'p-canonical-1',
+      turn_id: controller.getState().abortableTurnId! + 1, content: [{ type: 'text', text: 'other turn' }] });
     try {
       if (condition === 'abort-failed') await expect(controller.abortActive()).rejects.toThrow('abort unavailable');
       else await controller.abortActive();
-      expect(readDraft('session_test')).toBe('keep my edits');
-      expect(restored).not.toHaveBeenCalled();
+      expect(listener).not.toHaveBeenCalled();
+      if (condition === 'abort-failed' || condition === 'completed-race') expect(client.readStoppedPrompt).not.toHaveBeenCalled();
     } finally {
-      unsubscribe();
       controller.close();
-      resetDraftMemoryForTests();
+    }
+  });
+
+  it.each([true as const, undefined])('only retrieves a durable stop with proof it never submitted (%s)', async (proved) => {
+    const { controller, client } = await openTranscriptController();
+    const snapshot = userTurnSnapshot({ streaming: true });
+    controller.handleTranscript(resetEvent('main', { ...snapshot, items: [] }, 1));
+    expect(controller.getState().abortableTurnId).toBeUndefined();
+    const content: PromptItem['content'] = [{ type: 'file', file_id: 'fixture', name: 'notes.txt', media_type: 'text/plain', size: 10 }];
+    client.getDurableIngress.mockResolvedValueOnce({ prompt_id: 'p-canonical-1', user_message_id: 'p-canonical-1',
+      content, status: 'queued', created_at: FIXED_AT, admission: 'cancelled', admission_cancelled_before_submit: proved });
+    const listener = vi.fn();
+    controller.subscribeStoppedPrompt(listener);
+    try {
+      await controller.abortActive();
+      if (proved) expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'retrieve', content }));
+      else expect(listener).not.toHaveBeenCalled();
+    } finally {
+      controller.close();
     }
   });
 

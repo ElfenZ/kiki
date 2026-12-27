@@ -189,6 +189,13 @@ export class SessionSubagentService extends Service implements ISessionSubagentS
     await super.dispose();
   }
 
+  hasPendingAutonomousReceipt(agentId: string): boolean {
+    for (const receipt of this.pendingReceipts) {
+      if (receipt.child.id === agentId) return true;
+    }
+    return false;
+  }
+
   async stopReceiptDiscovery(): Promise<void> {
     const subscription = this.receiptRecoverySubscription;
     this.receiptRecoverySubscription = undefined;
@@ -372,6 +379,7 @@ export class SessionSubagentService extends Service implements ISessionSubagentS
           signal: opts.signal,
           onReady: opts.onReady,
           onQueued: opts.onQueued,
+          afterFailedRunModelSwitch: opts.afterFailedRunModelSwitch,
           onBeforeExternalRun: opts.onBeforeExternalRun,
           onExternalRunNotSent: opts.onExternalRunNotSent,
           capacityReservation: opts.capacityReservation,

@@ -1151,6 +1151,28 @@ describe('event hub', () => {
     expect(channel.subscriptions[0]!.dispose).toHaveBeenCalledOnce();
   });
 
+  it('signals every acknowledged event attachment, including after reconnect, only while subscribed', async () => {
+    const channel = new FakeChannel();
+    const klient = createKlientFromChannel(channel);
+    const attached = vi.fn();
+    const later = vi.fn();
+    const first = klient.events.on('session.temporaryInboxChanged', () => {}, { onAttached: attached });
+    const source = channel.subscriptions[0]!;
+    expect(attached).not.toHaveBeenCalled();
+    source.onReady?.();
+    await first.ready;
+    expect(attached).toHaveBeenCalledTimes(1);
+    const second = klient.events.on('session.temporaryInboxChanged', () => {}, { onAttached: later });
+    await second.ready;
+    expect(later).toHaveBeenCalledTimes(1);
+    source.onError?.(new Error('connection lost'));
+    first.dispose();
+    source.onReady?.();
+    expect(attached).toHaveBeenCalledTimes(1);
+    expect(later).toHaveBeenCalledTimes(2);
+    second.dispose();
+  });
+
   it.each(['dispose', 'close', 'error'] as const)('rejects attachment when %s happens before readiness', async (action) => {
     const channel = new FakeChannel();
     const klient = createKlientFromChannel(channel);

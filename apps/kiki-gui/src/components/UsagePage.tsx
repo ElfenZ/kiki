@@ -49,6 +49,7 @@ import {
   type UsageWindow,
 } from '../lib/usageV2';
 import { useConnection } from '../state/connection';
+import { providerQuotaQueryKey } from '../lib/quotaQueryKeys';
 import { Icon } from './icons';
 import { lazyPage } from './LazyPage';
 import { PAGE_WIDTH, PageHeader, PageMoreMenu } from './PageChrome';
@@ -473,7 +474,7 @@ function SessionsTab({
 // ---------------------------------------------------------------------------
 
 export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) {
-  const { client, scopeId } = useConnection();
+  const { client, scopeId, meta } = useConnection();
   const queryClient = useQueryClient();
   const { t, tp, locale } = useI18n();
   const location = useLocation();
@@ -844,7 +845,7 @@ export function UsagePage({ onToggleSidebar }: { onToggleSidebar: () => void }) 
 
   // Observe cached provider quotas without triggering a fetch on Live/History.
   const cachedQuotaQuery = useQuery<ProviderQuotaSnapshot>({
-    queryKey: ['provider-quotas', scopeId],
+    queryKey: providerQuotaQueryKey(scopeId, meta?.server_id),
     queryFn: () => client.getProviderQuotas(),
     enabled: false,
   });

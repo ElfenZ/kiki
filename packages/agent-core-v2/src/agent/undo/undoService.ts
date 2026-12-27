@@ -97,6 +97,7 @@ export class AgentConversationUndoService
     turns: number,
     historyMutationLease?: SessionHistoryMutationLease,
     replacementPrompt?: import('#/agent/prompt/promptService').PromptEnqueuedPayload,
+    assertNonPreemptive?: () => void,
   ): Promise<number> {
     if (!isValidUndoCount(turns)) {
       throw new Error2(
@@ -106,7 +107,7 @@ export class AgentConversationUndoService
       );
     }
     return this.historyMutation.runAdmission(historyMutationLease, async () => {
-      const run = this.undoQueue.then(() => this.undoNow(turns, replacementPrompt));
+      const run = this.undoQueue.then(() => this.undoNow(turns, replacementPrompt, assertNonPreemptive));
       this.undoQueue = run.then(
         () => undefined,
         () => undefined,
@@ -115,16 +116,17 @@ export class AgentConversationUndoService
     });
   }
 
-  private async undoNow(turns: number, replacementPrompt?: import('#/agent/prompt/promptService').PromptEnqueuedPayload): Promise<number> {
+  private async undoNow(turns: number, replacementPrompt?: import('#/agent/prompt/promptService').PromptEnqueuedPayload, assertNonPreemptive?: () => void): Promise<number> {
     let quiescence: IDisposable | undefined;
     try {
-      quiescence = this.loop.tryAcquireQuiescence({ pendingSteps: 'preserve' });
+      quiescence = this.loop.tryAcquireQuiescence(assertNonPreemptive === undefined ? { pendingSteps: 'preserve' } : undefined);
       if (quiescence === undefined) {
         throw this.busyError('loop');
       }
       if (this.fullCompaction.compacting !== null) {
         throw this.busyError('compaction');
       }
+      assertNonPreemptive?.();
       this.assertUndoAvailable(turns);
       const { fromTurnId, cutToTurnId, removedTurnIds } = this.removedTurnInfo(turns);
       if (replacementPrompt === undefined) this.context.undo(turns);

@@ -53,7 +53,7 @@ export type InboxSource = Pick<
   | 'last_turn_reason'
   | 'last_prompt'
 > &
-  Partial<Pick<Session, 'agent_config' | 'metadata' | 'usage' | 'attention_cursor' | 'interrupted_work'>> & {
+  Partial<Pick<Session, 'agent_config' | 'metadata' | 'usage' | 'attention_cursor' | 'interrupted_work' | 'ephemeral'>> & {
     readonly roomId?: string;
     readonly needsYouReason?: 'budget';
   };
@@ -409,6 +409,7 @@ export interface UnifiedInboxItem {
   readonly workspaceId: string;
   readonly workspaceName?: string;
   readonly sessionId: string;
+  readonly ephemeral?: boolean;
   readonly roomId?: string;
   readonly title: string;
   readonly reason: InboxReason;
@@ -627,6 +628,7 @@ export function buildUnifiedInbox(
         workspaceId: session.workspace_id,
         workspaceName: entry.workspaceName,
         sessionId: session.id,
+        ephemeral: session.ephemeral === true || undefined,
         roomId: session.roomId,
         title: session.title,
         reason,

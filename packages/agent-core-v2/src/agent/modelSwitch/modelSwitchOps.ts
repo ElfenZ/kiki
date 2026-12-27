@@ -3,6 +3,9 @@ import { sliceUtf16 } from '#/_base/text/utf16';
 import { defineState } from '#/state/state';
 import type { ContextMessageSource } from '#/agent/contextMemory/types';
 import { ContextAppendMessage } from '#/agent/contextMemory/contextEvents';
+import { contextRevisionKey } from '#/agent/contextMemory/contextOps';
+import { contextWindowEpochKey } from '#/agent/fullCompaction/windowEpoch';
+import type { IAgentStateService } from '#/agent/state/agentState';
 import { originalHumanText } from '#/session/todo/continuityState';
 import type { ModelSwitchInput, ModelSwitchReceipt } from './modelSwitch';
 import { AgentModelSwitch } from './modelSwitchEvent';
@@ -12,6 +15,7 @@ export { AgentModelSwitch } from './modelSwitchEvent';
 export interface ModelSwitchCompletion {
   readonly input: ModelSwitchInput;
   readonly receipt: ModelSwitchReceipt;
+  readonly contextRevision?: number;
 }
 
 export const modelSwitchCompletionsKey = defineState('modelSwitch.completions', (): Map<string, ModelSwitchCompletion> => new Map())
@@ -26,8 +30,15 @@ export const modelSwitchCompletionsKey = defineState('modelSwitch.completions', 
       },
       windowEpoch: e.newEpoch, summaryGenerated: e.summaryGenerated,
     };
-    s.set(e.operationId, { input: e.input, receipt: e.notice === undefined ? base : { ...base, notice: e.notice } });
+    s.set(e.operationId, { input: e.input, receipt: e.notice === undefined ? base : { ...base, notice: e.notice },
+      contextRevision: e.input.failedRun === undefined ? undefined : e.contextRevision + (e.context === undefined ? 0 : 1) });
   });
+
+export function retainsFailedRunContext(states: IAgentStateService, receipt: ModelSwitchReceipt): boolean {
+  const completion = states.get(modelSwitchCompletionsKey).get(receipt.operationId);
+  return receipt.windowEpoch === states.get(contextWindowEpochKey) &&
+    completion?.contextRevision === states.get(contextRevisionKey);
+}
 
 export interface ModelSwitchInputReference {
   readonly text: string;

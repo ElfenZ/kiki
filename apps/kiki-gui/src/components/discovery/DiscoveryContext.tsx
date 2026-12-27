@@ -39,7 +39,8 @@ import {
   type DiscoveryState,
   type DiscoveryTryAction,
 } from '@kiki/session-core/discovery';
-import { appendToDraft, readDraft } from '@kiki/session-core/composer';
+import { appendToDraft, qualifyPlaceDraftKey, readDraft } from '@kiki/session-core/composer';
+import { currentPendingCapabilityScope } from '../capabilities/newSessionCapabilities';
 
 function hasRouterErrors(routerState?: { errors?: Record<string, unknown> | null }): boolean {
   if (!routerState || !routerState.errors) return false;
@@ -80,7 +81,7 @@ export function resolveAnchorElement(id: string): HTMLElement | null {
   const el = document.querySelector(`[data-anchor="${id}"]`)
     ?? document.querySelector(`[data-discovery-anchor="${id}"]`)
     ?? document.querySelector(`[data-${id}]`)
-    ?? document.getElementById(id);
+    ?? document.querySelector(`#${id}`);
   return el instanceof HTMLElement ? el : null;
 }
 
@@ -232,8 +233,11 @@ export function DiscoveryProvider({
 
   const currentHref = `${location.pathname}${location.search}`;
 
-  const draftKey = activeSessionId ?? 'new';
-  const currentDraft = readDraft(draftKey);
+  const resolveDraftKey = useCallback(() => activeSessionId !== undefined
+    ? qualifyPlaceDraftKey(scopeId, activeSessionId)
+    : currentPendingCapabilityScope({ scopeId, spaceKey: connection?.spaceKey ?? '', connectionId: connection?.connectionId ?? null }).draftKey,
+  [activeSessionId, scopeId, connection?.spaceKey, connection?.connectionId]);
+  const currentDraft = readDraft(resolveDraftKey());
   const draftEmpty = currentDraft.trim() === '';
 
   const needsDomProbe = (anchorsProp === undefined || dataProp === undefined)
@@ -519,7 +523,7 @@ export function DiscoveryProvider({
       }
 
       if (action.kind === 'draft') {
-        const draftTarget = activeSessionId ?? 'new';
+        const draftTarget = resolveDraftKey();
         const freshDraft = readDraft(draftTarget);
         if (freshDraft.trim() !== '') return 'cancelled';
 
@@ -546,7 +550,7 @@ export function DiscoveryProvider({
 
       return 'unavailable';
     },
-  }), [activeSessionId, t, navigationPort]);
+  }), [resolveDraftKey, t, navigationPort]);
 
   const performAction = useCallback(async (actionId: DiscoveryTryAction['id']): Promise<boolean> => {
     const next = await tryDiscoveryAction(state, actionId, coreContext, actionPort);

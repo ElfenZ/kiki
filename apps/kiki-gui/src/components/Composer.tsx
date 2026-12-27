@@ -52,7 +52,11 @@ import {
   ACCEPTED_IMAGE_MIMES,
   prepareThreadRefContext,
   agentRefDeletionRange,
+  agentDraftKey,
+  draftPersistenceForKey,
   fileToImageAttachment,
+  isPendingUploadAttachment,
+  materializeDeferredUploads,
   findAgentRefs,
   findConversationRefs,
   formatBytes,
@@ -685,7 +689,10 @@ function ComposerFull({
   abortPending = false,
   queueEditing = false,
   messageEditing = false,
+  messageEditBanner,
   attachmentScopeKey,
+  draftOwnsAttachmentReads = false,
+  deferAttachmentUploads = false,
   onQueueEditConfirm,
   onQueueEditCancel,
   header,
@@ -1013,8 +1020,17 @@ function ComposerFull({
   queueEditing?: boolean;
   /** Inline history edit: submit verbatim content to the existing edit-resend action. */
   messageEditing?: boolean;
+  /** Message editing that has taken over the composer seat: names itself in a
+      banner and spells both actions out instead of the inline icon pair. */
+  messageEditBanner?: { readonly title: string; readonly submitLabel: string };
   /** Draft/edit identity for delayed clipboard and native picker results. */
   attachmentScopeKey?: string;
+  /** `onChangeAttachments` stays bound to its own draft, so a read that finishes
+      after the user looked elsewhere still lands there. */
+  draftOwnsAttachmentReads?: boolean;
+  /** Keep picked files in memory and upload them only on submit. Sessions that
+      exist already are decided by their draft storage class instead. */
+  deferAttachmentUploads?: boolean;
   onQueueEditConfirm?: (text: string, attachments: readonly ComposerAttachment[], presentation?: import('@kiki/transcript').TextPresentation) => void | Promise<unknown>;
   onQueueEditCancel?: () => void;
   onQueueEditRemove?: () => void;
@@ -1388,6 +1404,8 @@ function ComposerFull({
   // same-tick paste/drop batches reserve against one another.
   const attachmentBaselineRef = useRef(attachments);
   attachmentBaselineRef.current = attachments;
+  const deferUploadsRef = useRef(deferAttachmentUploads);
+  deferUploadsRef.current = deferAttachmentUploads;
   const attachmentKeyMapRef = useRef(new WeakMap<ComposerAttachment, number>());
   const nextAttachmentKeyRef = useRef(1);
   const attachmentKeyOf = (attachment: ComposerAttachment): string => {
@@ -2186,7 +2204,7 @@ function ComposerFull({
   const pendingAttachments = attachments.some(
     (attachment) =>
       (attachment.kind === 'image' && attachment.data === '') ||
-      (attachment.kind === 'upload' && attachment.fileId === undefined),
+      (attachment.kind === 'upload' && isPendingUploadAttachment(attachment)),
   );
 
   // Edits bypass send-only model selection, but still wait for all media.
@@ -2429,7 +2447,7 @@ function ComposerFull({
   const hasPluginStatusCapsules =
     centerChrome &&
     composerSlots.some((slot) => slot.slot === 'status-capsule');
-  const hasModeBanner = queueEditing;
+  const hasModeBanner = queueEditing || messageEditBanner !== undefined;
   const payloadAttachments = attachments.filter((attachment) => attachment.kind !== 'ssh');
   const hasTray =
     draftSkills.length > 0 ||
@@ -2880,6 +2898,25 @@ function ComposerFull({
       read: () => Promise.resolve(file),
     }));
 
+  // A temporary (or not yet identified) conversation must not leave a file on the
+  // server before the user sends it.
+  const uploadsDeferred = (): boolean => sessionId === undefined
+    ? deferUploadsRef.current
+    : draftPersistenceForKey(agentDraftKey(scopeId, sessionId, agentId)) !== 'saved';
+
+  /** Turn in-memory files into uploads right before a submit hands them over. */
+  const materialized = (items: readonly ComposerAttachment[]): Promise<readonly ComposerAttachment[]> | undefined => {
+    // A draft that owns its attachments and has no session yet uploads them
+    // itself, once it has a session to upload into.
+    if (sessionId === undefined && draftOwnsAttachmentReads) return undefined;
+    if (!items.some((item) => item.kind === 'upload' && item.fileId === undefined && item.localFile !== undefined)) return undefined;
+    return materializeDeferredUploads(
+      items,
+      agentDraftKey(scopeId, sessionId ?? '', agentId),
+      (file) => client.uploadFile(file, sessionId),
+    );
+  };
+
   const addImageFiles = (files: readonly SelectedAttachmentFile[]) => {
     // Reserve stubs against the synchronous baseline before starting reads.
     // A second paste in this same tick therefore sees the first paste's count
@@ -2902,7 +2939,7 @@ function ComposerFull({
     void Promise.allSettled(
       accepted.map(async (file) => fileToImageAttachment(await file.read())),
     ).then((results) => {
-      if (!ownsReservedAttachmentResult()) return;
+      if (!draftOwnsAttachmentReads && !ownsReservedAttachmentResult()) return;
       let firstError: unknown;
       updateAttachments((current) =>
         current.flatMap((item) => {
@@ -2938,17 +2975,26 @@ function ComposerFull({
     for (const [index, file] of accepted.entries()) {
       const stub = stubs[index];
       if (stub === undefined) continue;
+      const deferredAtPick = uploadsDeferred();
+      const lands = () => draftOwnsAttachmentReads || ownsReservedAttachmentResult();
+      const settle = (ready: ComposerAttachment) => {
+        if (lands()) updateAttachments((current) => current.map((item) => (item === stub ? ready : item)));
+      };
       file
         .read()
-        .then((contents) => client.uploadFile(contents, sessionId))
-        .then((meta) => {
-          if (!ownsReservedAttachmentResult()) return;
-          updateAttachments((current) =>
-            current.map((item) => (item === stub ? { ...stub, fileId: meta.id } : item)),
-          );
+        .then(async (contents) => {
+          // Checked again after the read: the draft may have turned temporary.
+          // Once the user has looked away, what was on screen can no longer
+          // answer that, so the file stays in memory.
+          if (deferredAtPick || uploadsDeferred() || draftOwnsAttachmentReads && !ownsAttachmentResult()) {
+            settle({ ...stub, localFile: contents });
+            return;
+          }
+          const meta = await client.uploadFile(contents, sessionId);
+          settle({ ...stub, fileId: meta.id });
         })
         .catch((error: unknown) => {
-          if (!ownsReservedAttachmentResult()) return;
+          if (!lands()) return;
           updateAttachments((current) => current.filter((item) => item !== stub));
           if (!ownsAttachmentResult()) return;
           setAttachmentError(
@@ -3298,9 +3344,12 @@ function ComposerFull({
     if (queueEditing || messageEditing) {
       setMenu(null);
       const edited = prepareThreadRefContext(currentText, threadRefDirectory.info, roomRefInfoOf);
-      runAgentTurn(async () => {
-        if (queueEditing) await onQueueEditConfirm?.(edited.text, attachments, edited.presentation);
-        else await onSend(edited.text, attachments, { presentation: edited.presentation });
+      runAgentTurn(async (flight) => {
+        const uploads = materialized(attachments);
+        const ready = uploads === undefined ? attachments : await uploads;
+        if (uploads !== undefined && !submissionVisible(flight)) return;
+        if (queueEditing) await onQueueEditConfirm?.(edited.text, ready, edited.presentation);
+        else await onSend(edited.text, ready, { presentation: edited.presentation });
       });
       return;
     }
@@ -3423,10 +3472,10 @@ function ComposerFull({
     // attachments. On /new there is no session yet: the preselected hosts ride
     // the create request, which joins them BEFORE the first prompt; the draft's
     // own send path splits them back out, so they never reach the message.
-    const sentAttachments = sessionId === undefined && ssh.snapshot.length > 0
+    const draftAttachments = sessionId === undefined && ssh.snapshot.length > 0
       ? [...attachments, ...ssh.snapshot]
       : attachments;
-    const deliver = (raw: string) => {
+    const deliver = (raw: string, sentAttachments: readonly ComposerAttachment[]) => {
       const prepared = withContext(raw);
       if (now && options?.goalObjective === undefined && onSendNow !== undefined) {
         if (options?.skills !== undefined) {
@@ -3442,10 +3491,23 @@ function ComposerFull({
         : onSend(prepared.text, sentAttachments, merged);
     };
     const submittedText = liveTextRef.current;
+    // Files held in memory go up first. A failure keeps them and sends nothing;
+    // so does leaving the conversation before the upload finished.
+    const deliverReady = (flight: SendFlight, raw: string) => {
+      const uploads = materialized(draftAttachments);
+      if (uploads === undefined) {
+        recordSubmission(submissionVisible(flight), submittedText);
+        return deliver(raw, draftAttachments);
+      }
+      return uploads.then((ready) => {
+        if (!submissionVisible(flight)) return;
+        recordSubmission(true, submittedText);
+        return deliver(raw, ready);
+      });
+    };
     if (!vscodeRuntime) {
       runAgentTurn(async (flight) => {
-        recordSubmission(submissionVisible(flight), submittedText);
-        await deliver(content);
+        await deliverReady(flight, content);
       });
       return;
     }
@@ -3455,8 +3517,7 @@ function ComposerFull({
     // mutations wait until this flight is still that visible generation.
     runAgentTurn(async (flight) => {
       const prepared = await vscodeHost.preparePrompt(content, vscodeConversationId, true);
-      recordSubmission(submissionVisible(flight), submittedText);
-      await deliver(prepared);
+      await deliverReady(flight, prepared);
     });
   };
 
@@ -3465,17 +3526,20 @@ function ComposerFull({
     const sentAttachments = sessionId === undefined && ssh.snapshot.length > 0
       ? [...attachments, ...ssh.snapshot]
       : attachments;
+    const activate = async (flight: SendFlight) => {
+      const uploads = materialized(sentAttachments);
+      const ready = uploads === undefined ? sentAttachments : await uploads;
+      if (uploads !== undefined && !submissionVisible(flight)) return;
+      recordSubmission(submissionVisible(flight), submittedText);
+      await onActivateSkill?.(name, args, ready, submittedText);
+    };
     if (!vscodeRuntime) {
-      runAgentTurn(async (flight) => {
-        recordSubmission(submissionVisible(flight), submittedText);
-        await onActivateSkill?.(name, args, sentAttachments, submittedText);
-      });
+      runAgentTurn(activate);
       return;
     }
     runAgentTurn(async (flight) => {
       await vscodeHost.preparePrompt('', vscodeConversationId, false);
-      recordSubmission(submissionVisible(flight), submittedText);
-      await onActivateSkill?.(name, args, sentAttachments, submittedText);
+      await activate(flight);
     });
   };
 
@@ -4599,6 +4663,14 @@ function ComposerFull({
               Session SSH and active plugin capsules live in the bare external ContextStrip below. */}
           {hasModeBanner ? (
             <div data-composer-mode-banner className="flex flex-col gap-1.5 px-3 pt-2.5 pb-1">
+              {messageEditBanner !== undefined ? (
+                <div data-message-edit-banner className="anim-enter flex items-center gap-2 rounded-md bg-amber-card px-3 py-1.5">
+                  <span aria-hidden className="flex h-4 shrink-0 items-center text-amber-ink">
+                    <Icon name="edit" />
+                  </span>
+                  <p role="status" className="min-w-0 flex-1 text-[11.5px] leading-snug text-amber-ink">{messageEditBanner.title}</p>
+                </div>
+              ) : null}
               {queueEditing ? (
                 <div
                   data-queue-edit-banner
@@ -4711,7 +4783,7 @@ function ComposerFull({
               }
               if (attachment.kind === 'upload') {
                 const name = attachment.name === '' ? t('attach.pastedFile') : attachment.name;
-                const uploading = attachment.fileId === undefined;
+                const uploading = isPendingUploadAttachment(attachment);
                 const extTag = fileExtensionTag(name, false, 'DIR');
                 shelfItems.push(
                   <TextTile
@@ -5314,9 +5386,11 @@ function ComposerFull({
                   onClick={() => { cancelQueueOrMessageEdit(); }}
                   title={t('common.cancel')}
                   aria-label={t('common.cancel')}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 pointer-coarse:w-11"
+                  className={`flex h-8 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors duration-[var(--kiki-motion-quick)] hover:bg-ink/[0.05] hover:text-ink focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40 pointer-coarse:h-11 ${
+                    messageEditBanner === undefined ? 'w-8 pointer-coarse:w-11' : 'px-3 text-[12.5px]'
+                  }`}
                 >
-                  <Icon name="close" size={12} />
+                  {messageEditBanner === undefined ? <Icon name="close" size={12} /> : t('common.cancel')}
                 </button>
               ) : null}
               {busy && !canSend && !queueEditing && !messageEditing && onAbort !== undefined ? null : (
@@ -5341,6 +5415,7 @@ function ComposerFull({
                   title={
                     sendDisabled && !disabled && sendDisabledTitle !== undefined
                       ? sendDisabledTitle
+                      : messageEditBanner !== undefined ? messageEditBanner.submitLabel
                       : messageEditing ? t('transcript.editSubmitTitle') : queueEditing
                         ? t(sendShortcut === 'cmd-enter' ? 'composer.queueEditConfirmTitleCmdEnter' : 'composer.queueEditConfirmTitle')
                         : busy && sendNowDegrades
@@ -5351,18 +5426,19 @@ function ComposerFull({
                           ? t(sendShortcut === 'cmd-enter' ? 'composer.queueTitleCmdEnter' : 'composer.queueTitle')
                           : t(sendShortcut === 'cmd-enter' ? 'composer.sendTitleCmdEnter' : 'composer.sendTitle')
                   }
-                  aria-label={messageEditing ? t('transcript.editSubmit') : queueEditing ? t('composer.queueEditConfirm') : busy ? t(busySendsNow ? 'composer.sendNowAria' : 'composer.queueAria') : t('composer.sendAria')}
+                  aria-label={messageEditBanner !== undefined ? messageEditBanner.submitLabel : messageEditing ? t('transcript.editSubmit') : queueEditing ? t('composer.queueEditConfirm') : busy ? t(busySendsNow ? 'composer.sendNowAria' : 'composer.queueAria') : t('composer.sendAria')}
                   data-edit-submit={messageEditing ? '' : undefined}
                   data-send-ready={canSend ? '' : undefined}
                   className={`flex h-8 shrink-0 items-center justify-center transition-colors duration-[var(--kiki-motion-quick)] focus-visible:ring-2 focus-visible:ring-selected-ink/50 focus-visible:outline-none pointer-coarse:h-11 ${
-                    sendTimingAvailable && canSend ? 'w-8 rounded-l-full pointer-coarse:w-11' : 'w-8 rounded-full pointer-coarse:w-11'
+                    messageEditBanner !== undefined ? 'rounded-full px-3.5 text-[12.5px]'
+                      : sendTimingAvailable && canSend ? 'w-8 rounded-l-full pointer-coarse:w-11' : 'w-8 rounded-full pointer-coarse:w-11'
                   } ${
                     canSend
                       ? 'bg-accent text-primary-foreground hover:bg-accent-deep'
                       : 'bg-paper text-ink-faint'
                   }`}
                 >
-                  {queueEditing ? (
+                  {messageEditBanner !== undefined ? messageEditBanner.submitLabel : queueEditing ? (
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden>
                       <path
                         d="M3 8.5 6.5 12 13 4.5"

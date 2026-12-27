@@ -29,6 +29,7 @@ export interface KlientEvents<TPayloadMap extends object = KlientEventPayloads> 
   on<E extends keyof TPayloadMap & string>(
     event: E,
     listener: (payload: TPayloadMap[E]) => void,
+    options?: { readonly onAttached?: () => void },
   ): EventSubscription;
   /**
    * Observe authoritative state, not an event replay. All selected event sources
@@ -62,6 +63,7 @@ interface SharedSub {
   refs: number;
   attached: boolean;
   readonly waiters: Set<AttachmentWaiter>;
+  readonly attachmentListeners: Set<() => void>;
 }
 
 /** Stable identity of a registration's underlying channel subscription. */
@@ -100,6 +102,7 @@ export class EventHub<TPayloadMap extends object = KlientEventPayloads>
   on<E extends keyof TPayloadMap & string>(
     event: E,
     listener: (payload: TPayloadMap[E]) => void,
+    options?: { readonly onAttached?: () => void },
   ): EventSubscription {
     if (this.closed) throw new Error('event hub is closed');
     if (this.registrations[event] === undefined) {
@@ -127,12 +130,22 @@ export class EventHub<TPayloadMap extends object = KlientEventPayloads>
     }
 
     let disposed = false;
+    const onAttached = options?.onAttached;
+    const notifyAttached = onAttached === undefined ? undefined : () => {
+      if (disposed || this.closed || !sub.attached) return;
+      try { onAttached(); } catch (error) { this.reportError(error instanceof Error ? error : new Error(String(error))); }
+    };
+    if (notifyAttached !== undefined) {
+      sub.attachmentListeners.add(notifyAttached);
+      if (sub.attached) queueMicrotask(notifyAttached);
+    }
     return {
       ready: ready.promise,
       dispose: () => {
         if (disposed) return;
         disposed = true;
         sub.waiters.delete(ready);
+        if (notifyAttached !== undefined) sub.attachmentListeners.delete(notifyAttached);
         ready.reject(new Error('event subscription disposed before attachment'));
         set.delete(entry);
         if (set.size === 0) {
@@ -264,6 +277,7 @@ export class EventHub<TPayloadMap extends object = KlientEventPayloads>
         refs: 0,
         attached: false,
         waiters: new Set([waiter]),
+        attachmentListeners: new Set(),
       };
       this.subs.set(key, sub);
       try {
@@ -320,6 +334,7 @@ export class EventHub<TPayloadMap extends object = KlientEventPayloads>
       sub.attached = true;
       for (const waiter of sub.waiters) waiter.resolve();
       sub.waiters.clear();
+      for (const listener of sub.attachmentListeners) listener();
     });
   }
 

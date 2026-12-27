@@ -7,7 +7,7 @@ import type {
   PromptSteerRequest, PromptSteerResult, PromptTimingRequest, PromptTimingResult, PromptHoldRequest, PromptHoldResult, TurnAbortResponse,
   PromptSubmission, PromptSubmitResult, QuestionDismissResult, QuestionResolveRequest,
   QuestionResolveResult, RegenerateMessageRequest, Session, SetSessionBranchToolsLockRequest,
-  SetSessionBranchToolsLockResponse, StartBtwSessionResponse,
+  SetSessionBranchToolsLockResponse, StartBtwSessionResponse, StoppedPromptResponse,
 } from '@kiki/protocol';
 import type { CallOptions } from '../channel.js';
 import type { SessionCommandChannel, SessionCommandName } from '../../contract/session/commandRoutes.js';
@@ -27,6 +27,7 @@ export interface SessionCommandsFacade {
   promoteAgent(agentId: string, body?: PromoteAgentRequest, options?: CallOptions): Promise<Session>;
   abort(promptId: string, agentId?: string, queuedOnly?: boolean): Promise<PromptAbortResponse>;
   abortTurn(turnId: number): Promise<TurnAbortResponse>;
+  readStoppedPrompt(promptId: string, agentId?: string, options?: CallOptions): Promise<StoppedPromptResponse>;
   move(promptId: string, body: PromptMoveRequest, agentId?: string): Promise<PromptMoveResult>;
   replace(promptId: string, body: PromptReplaceRequest, agentId?: string): Promise<PromptReplaceResult>;
   timing(promptId: string, body: PromptTimingRequest, agentId?: string): Promise<PromptTimingResult>;
@@ -84,6 +85,7 @@ export function createSessionCommandsFacadeCore(
     promoteAgent: (target, body = {}, options) => invoke('promoteAgent', { target, body }, options),
     abort: (target, agentId, queuedOnly) => invoke('abort', queuedOnly ? { target, query: { agent_id: agentId === 'main' ? undefined : agentId, queued_only: 'true' } } : agentScoped(target, agentId)),
     abortTurn: (turnId) => invoke('abortTurn', { target: String(turnId) }),
+    readStoppedPrompt: (target, agentId, options) => invoke('readStoppedPrompt', agentScoped(target, agentId), options),
     move: (target, body, agentId) => invoke('move', { ...agentScoped(target, agentId), body }),
     replace: (target, body, agentId) => invoke('replace', { ...agentScoped(target, agentId), body }),
     timing: (target, body, agentId) => invoke('timing', { ...agentScoped(target, agentId), body }),

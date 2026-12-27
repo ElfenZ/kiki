@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { errorText } from '@kiki/session-core/i18n';
 import { useI18n } from '../../../i18n';
-import { isPeerConnectionSource } from '../../../lib/peerAccess';
 import {
   arrangeQuotaSources,
   effectiveEngineQuotaSourceOf,
   HARNESS_QUOTA_UNAVAILABLE_MESSAGE,
   harnessQuotaQueryKey,
   isNativeQuotaNeverFetched,
+  isQuotaReadOnly,
   isSourceRefreshable,
   normalizeQuotaSources,
   pluginQuotaNextExpiryMs,
@@ -28,23 +28,26 @@ import { asConfigRecord, EXECUTORS_QUERY_KEY, useExecutorCatalogQuery } from '..
 const EMPTY_PLUGIN_QUOTA_SOURCES: readonly PluginHarnessQuotaSnapshot[] = [];
 
 export function useQuotaPanelState() {
-  const { locale } = useI18n();
-  const { client, scopeId, meta, connectionSource } = useConnection();
+  const { t, locale } = useI18n();
+  const connection = useConnection();
+  const { client, scopeId, meta } = connection;
+  const readOnly = isQuotaReadOnly(connection);
   const queryClient = useQueryClient();
   const quotas = useProviderQuotas();
   const providersQuery = useQuery({ queryKey: ['providers'], queryFn: () => client.listProviders(), staleTime: 60_000 });
   const configQuery = useQuery({ queryKey: ['config'], queryFn: () => client.getConfig(), staleTime: 60_000, retry: false });
   const executorsQuery = useExecutorCatalogQuery();
   const pluginQuotaKey = harnessQuotaQueryKey(scopeId, meta?.server_id);
+  const pluginCatalogEnabled = !readOnly && client.klient?.rest?.harnessQuota !== undefined;
   const harnessQuotaQuery = useQuery({
     queryKey: pluginQuotaKey,
     queryFn: ({ signal }) => readCachedHarnessQuota(client.klient?.rest?.harnessQuota, signal),
-    enabled: client.klient?.rest?.harnessQuota !== undefined && !isPeerConnectionSource(connectionSource),
+    enabled: pluginCatalogEnabled,
     refetchOnWindowFocus: false,
     retry: false,
   });
 
-  const pluginQuotaSources = harnessQuotaQuery.data?.sources ?? EMPTY_PLUGIN_QUOTA_SOURCES;
+  const pluginQuotaSources = pluginCatalogEnabled ? harnessQuotaQuery.data?.sources ?? EMPTY_PLUGIN_QUOTA_SOURCES : EMPTY_PLUGIN_QUOTA_SOURCES;
   const pluginCatalogError = harnessQuotaQuery.isError ? errorText(locale, harnessQuotaQuery.error) : undefined;
   const [, setExpiryTick] = useState(0);
   const now = Date.now();
@@ -60,7 +63,6 @@ export function useQuotaPanelState() {
   const sources = normalizeQuotaSources(quotas.snapshot);
   const providers = providersQuery.data?.items;
   const signedOut = useMemo(() => signedOutProviderIds(providers), [providers]);
-  const pluginCatalogEnabled = client.klient?.rest?.harnessQuota !== undefined && !isPeerConnectionSource(connectionSource);
   const engineScope = configQuery.isPending ? 'pending' as const : configQuery.isError ? null : quotaEngineScopeOf(configQuery.data);
   const arranged = arrangeQuotaSources(sources, engineScope, signedOut, {
     configRaw,
@@ -97,6 +99,7 @@ export function useQuotaPanelState() {
   }, []);
 
   const refreshNativeSource = useCallback((sourceId: string): Promise<unknown> => {
+    if (readOnly) return quotas.refetch();
     const existing = inFlightNativeReadsRef.current.get(sourceId);
     if (existing !== undefined) return existing;
 
@@ -109,9 +112,10 @@ export function useQuotaPanelState() {
     });
     inFlightNativeReadsRef.current.set(sourceId, task);
     return task;
-  }, [meta?.server_id, queryClient, quotas, scopeId]);
+  }, [meta?.server_id, queryClient, quotas, readOnly, scopeId]);
 
   const refreshPluginSource = useCallback(async (pluginSourceId: string) => {
+    if (readOnly) return;
     const api = client.klient?.rest?.harnessQuota;
     if (api === undefined) return;
     const existing = inFlightPluginReadsRef.current.get(pluginSourceId);
@@ -143,13 +147,14 @@ export function useQuotaPanelState() {
       });
     inFlightPluginReadsRef.current.set(pluginSourceId, task);
     return task;
-  }, [client, locale, meta?.server_id, queryClient, scopeId]);
+  }, [client, locale, meta?.server_id, queryClient, readOnly, scopeId]);
 
   const performPluginAction = useCallback(async (
     pluginSourceId: string,
     action: HarnessQuotaActionId,
     accountId?: string,
   ) => {
+    if (readOnly) return;
     const api = client.klient?.rest?.harnessQuota;
     if (api === undefined || typeof api.performAction !== 'function') {
       setPluginActionFeedbacks((prev) => ({
@@ -201,9 +206,10 @@ export function useQuotaPanelState() {
         return next;
       });
     }
-  }, [client, locale, refreshPluginSource]);
+  }, [client, locale, readOnly, refreshPluginSource]);
 
   const handleSelectEngineQuotaSource = useCallback(async (engineId: string, nextSourceId: string) => {
+    if (readOnly) return;
     setSavingEngineSourceIds((prev) => new Set(prev).add(engineId));
     clearFeedback(`executor:${engineId}`);
     const engine = sources.find((entry) => entry.kind === 'executor' && entry.provider_id === engineId);
@@ -231,7 +237,7 @@ export function useQuotaPanelState() {
         return next;
       });
     }
-  }, [clearFeedback, client, locale, pluginQuotaSources, queryClient, sources]);
+  }, [clearFeedback, client, locale, pluginQuotaSources, queryClient, readOnly, sources]);
 
   const seenTargetRevisionsRef = useRef<Map<string, string>>(new Map());
   const initialCacheReady =
@@ -242,7 +248,7 @@ export function useQuotaPanelState() {
     (!pluginCatalogEnabled || !harnessQuotaQuery.isPending);
 
   useEffect(() => {
-    if (!initialCacheReady) return;
+    if (readOnly || !initialCacheReady) return;
     const scopeKey = `${scopeId}:${meta?.server_id ?? ''}`;
     const isInitialScope = autoRefreshedScopeRef.current !== scopeKey;
     if (isInitialScope) {
@@ -319,12 +325,14 @@ export function useQuotaPanelState() {
     pluginQuotaSources,
     refreshNativeSource,
     refreshPluginSource,
+    readOnly,
     scopeId,
     signedOut,
   ]);
 
   const handleHeaderRefresh = async () => {
     if (quotas.loading || quotas.isRefetching || refreshingAll) return;
+    if (readOnly) { await quotas.refetch(); return; }
     const effectiveForEngine = (engine: (typeof arranged.engines)[number]): string =>
       effectiveEngineQuotaSourceOf(
         configRaw,
@@ -403,6 +411,10 @@ export function useQuotaPanelState() {
     savingEngineSourceIds,
     clearFeedback,
     refreshSource: refreshNativeSource,
+    setSourceEnabled: async (sourceId: string, enabled: boolean) => {
+      if (readOnly) throw new Error(t('st.remote.fail.ownerOnly'));
+      return quotas.setSourceEnabled(sourceId, enabled);
+    },
     refreshPluginSource,
     performPluginAction,
     handleSelectEngineQuotaSource,

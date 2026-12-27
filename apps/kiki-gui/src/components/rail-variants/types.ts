@@ -45,6 +45,10 @@ export interface RailProps {
   subagent?: SubagentRailContext;
   taskOwnerAgentId?: string;
   onClose?: () => void;
+  /** Changes only when the reader asks the shell to open a closed inspector. */
+  openIntent?: object;
+  /** A closing drawer can keep rendering its children through the exit animation. */
+  visible?: boolean;
   onCancelTask: (taskId: string, ownerAgentId?: string) => void;
   /**
    * Stops one running subagent task through its owning agent's scope

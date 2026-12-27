@@ -36,6 +36,7 @@ import {
   restorePromptToDraft,
   resolveComposerModelOverrides,
   settlePendingSubmission,
+  setSessionDraftPersistence,
   subscribeDraftAppends,
   subscribePendingSubmissions,
   writeComposerState,
@@ -156,6 +157,71 @@ describe('debounced composer drafts', () => {
     } finally {
       writes.mockRestore();
     }
+  });
+
+  it('revokes just the temporary session and its agents from queued and stored drafts', () => {
+    const main = 'temporary-session';
+    const child = agentDraftKey('local', main, 'reviewer');
+    const remote = agentDraftKey('remote:another', main, 'reviewer');
+    writeDraft(main, 'old local copy');
+    writeDraft(child, 'old child copy');
+    writeComposerState(child, emptyState({ modelOverride: 'old/private-model' }));
+    flushDrafts();
+    writeDraft(main, 'pending local copy');
+    writeDraft(child, 'pending child copy');
+    writeDraft(remote, 'ordinary remote draft');
+    writeDraft('neighbor', 'ordinary local draft');
+    setSessionDraftPersistence('local', main, 'temporary');
+    restorePromptToDraft(child, [{ type: 'text', text: 'recovered child text' }]);
+    writeComposerState(child, emptyState({ modelOverride: 'volatile/private-model' }));
+    vi.advanceTimersByTime(400);
+    window.dispatchEvent(new Event('pagehide'));
+
+    expect(readDraft(main)).toBe('pending local copy');
+    expect(readDraft(child)).toContain('recovered child text');
+    expect(readComposerState(child).modelOverride).toBe('volatile/private-model');
+    expect(JSON.parse(localStorage.getItem('kiki.drafts') ?? '{}')).toEqual({ neighbor: 'ordinary local draft' });
+    expect(localStorage.getItem('kiki.composerStates')).toBeNull();
+    expect(readDraft(remote)).toBe('ordinary remote draft');
+    resetDraftMemoryForTests();
+    resetComposerMemoryForTests();
+    expect(readDraft(main)).toBe('');
+    expect(readDraft(child)).toBe('');
+    expect(readComposerState(child)).toEqual({});
+    expect(readDraft('neighbor')).toBe('ordinary local draft');
+    expect(readDraft(remote)).toBe('ordinary remote draft');
+  });
+
+  it('keeps an unresolved draft and recovery copy volatile, then persists only normal fields once saved', () => {
+    const main = agentDraftKey('local:project', 'newly-known-session');
+    const file = { kind: 'file' as const, path: 'private-reference.txt', name: 'private-reference.txt', isDir: false };
+    setSessionDraftPersistence('local:project', 'newly-known-session', 'unknown');
+    expect(recoverSubmittedDraft(main, 'unsent reply', [file])).toBe(true);
+    writeComposerState(main, emptyState({ attachments: [file], modelOverride: 'known/model' }));
+    const recovery = preserveSubmission({
+      sessionId: main, agentId: 'main', promptId: 'prompt-1', createdAt: '2026-01-01T00:00:00Z',
+      content: [{ type: 'text', text: 'unconfirmed reply' }],
+    }, { persist: true });
+    flushDrafts();
+    expect(recovery.persisted).toBe(false);
+    expect(localStorage.getItem('kiki.space.project.kiki.drafts')).toBeNull();
+    expect(localStorage.getItem('kiki.space.project.kiki.composerStates')).toBeNull();
+    expect(localStorage.getItem('kiki.space.project.kiki.unconfirmedSubmissions')).toBeNull();
+    expect(readUnconfirmedSubmissions(main)).toMatchObject([{ promptId: 'prompt-1', content: [{ text: 'unconfirmed reply' }] }]);
+    expect(readComposerState(main).attachments).toEqual([file]);
+
+    setSessionDraftPersistence('local:project', 'newly-known-session', 'saved');
+    flushDrafts();
+    expect(JSON.parse(localStorage.getItem('kiki.space.project.kiki.drafts') ?? '{}')).toEqual({ 'newly-known-session': 'unsent reply' });
+    expect(JSON.parse(localStorage.getItem('kiki.space.project.kiki.composerStates') ?? '{}')).toEqual({ 'newly-known-session': { modelOverride: 'known/model' } });
+    expect(JSON.parse(localStorage.getItem('kiki.space.project.kiki.unconfirmedSubmissions') ?? '[]')).toMatchObject([
+      { promptId: 'prompt-1', content: [{ text: 'unconfirmed reply' }] },
+    ]);
+    resetDraftMemoryForTests();
+    expect(readUnconfirmedSubmissions(main)).toMatchObject([{ promptId: 'prompt-1' }]);
+    recovery.acknowledge();
+    expect(readUnconfirmedSubmissions(main)).toEqual([]);
+    expect(localStorage.getItem('kiki.space.project.kiki.unconfirmedSubmissions')).toBeNull();
   });
 
   it('flushes pending input on pagehide, preserving other-tab edits', () => {

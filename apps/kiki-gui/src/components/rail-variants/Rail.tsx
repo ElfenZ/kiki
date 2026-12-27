@@ -43,6 +43,7 @@ import { cssZoomFactor, unzoomedViewport } from '../../lib/uiZoom';
 import { usePromoteAgent } from '../../lib/usePromoteAgent';
 import { usageSessionDeepLink } from '../../lib/usageV2';
 import { readRailTab, writeRailTab } from '../../lib/windowViewMemory';
+import { useRailQuotaEntry } from '../../lib/railQuotaEntry';
 import { useOptionalConnection } from '../../state/connection';
 import { AgentPanelContainer } from '../AgentPanelContainer';
 import { PluginPanelHost } from '../capabilities/PluginPanelHost';
@@ -313,6 +314,8 @@ export const Rail = memo(function Rail({
   memory,
   onSearchSubagents,
   onClose,
+  openIntent,
+  visible = true,
   className,
 }: RailProps) {
   const { t, locale } = useI18n();
@@ -336,16 +339,23 @@ export const Rail = memo(function Rail({
   const requestedTab: RailTab = runJump === tabMemoryKey
     ? 'run'
     : ((readRailTab(tabMemoryKey, tabIdentity) as RailTab | undefined) ?? 'run');
+  const { slots: guiSlots } = usePluginGuiSlots({ sessionId: state.sessionId === '' ? undefined : state.sessionId });
+  const pluginTabSlots = useMemo(() => selectInspectorTabSlots(guiSlots), [guiSlots]);
+  const activePluginSlot = pluginTabSlots.find((slot) => pluginTabKey(slot) === requestedTab);
+  const activeTab: RailTab = requestedTab.startsWith('plugin:') && activePluginSlot === undefined ? 'run' : requestedTab;
+  const [runTabIntent, setRunTabIntent] = useState<object>();
   const chooseTab = (tab: RailTab) => {
+    if (tab === 'run' && activeTab !== 'run') setRunTabIntent({});
     writeRailTab(tabMemoryKey, { tab, ...tabIdentity });
     setRunJump(null);
     setTabRevision((revision) => revision + 1);
   };
   const jumpToRun = () => { setRunJump(tabMemoryKey); };
-  const { slots: guiSlots } = usePluginGuiSlots({ sessionId: state.sessionId === '' ? undefined : state.sessionId });
-  const pluginTabSlots = useMemo(() => selectInspectorTabSlots(guiSlots), [guiSlots]);
-  const activePluginSlot = pluginTabSlots.find((slot) => pluginTabKey(slot) === requestedTab);
-  const activeTab: RailTab = requestedTab.startsWith('plugin:') && activePluginSlot === undefined ? 'run' : requestedTab;
+  const switchToRun = () => {
+    if (activeTab !== 'run') setRunTabIntent({});
+    jumpToRun();
+  };
+  const quotaEntry = useRailQuotaEntry(connection?.scopeId, connection?.meta?.server_id, visible && activeTab === 'run', openIntent, runTabIntent);
   const pluginTabActive = activePluginSlot !== undefined;
   // A plugin tab stays mounted once opened so its own state (open folders, scroll) survives switching tabs.
   const [visitedPluginTabs, setVisitedPluginTabs] = useState<ReadonlySet<string>>(() => new Set());
@@ -883,7 +893,7 @@ export const Rail = memo(function Rail({
 
   const runSections = ([
     ['overview', overviewSection],
-    ['quota', <AccountQuotaSection enabled={railSecondaryReady} className={SECTION} />],
+    ['quota', <AccountQuotaSection enabled={railSecondaryReady} entry={quotaEntry} className={SECTION} />],
     ['branches', branchesSection],
     ['todos', todosSection],
     ['tasks', runningTasksSection],
@@ -971,7 +981,7 @@ export const Rail = memo(function Rail({
           title={t('inspector.needsYou')}
           aria-label={`${t('inspector.needsYou')} (${sessionPending.length})`}
           onClick={() => {
-            jumpToRun();
+            switchToRun();
             const scroller = railScrollRef.current;
             if (scroller !== null) scroller.scrollTop = 0;
           }}
@@ -1169,14 +1179,14 @@ export const Rail = memo(function Rail({
                 activeCronTasks={isMainAgent ? activeCronTasks : undefined}
                 waitingAgentIds={waitingAgentIds}
                 pendingCount={topologyPendingCount}
-                onSwitchToRun={jumpToRun}
+                onSwitchToRun={switchToRun}
                 onOpenAgent={openAgentInRun}
                 onOpenCron={() => {
                   const target = railScrollRef.current?.querySelector<HTMLElement>('[data-rail-section="cron"]');
                   if (target !== null && target !== undefined && typeof target.scrollIntoView === 'function') {
                     target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                   } else {
-                    jumpToRun();
+                    switchToRun();
                   }
                 }}
               />

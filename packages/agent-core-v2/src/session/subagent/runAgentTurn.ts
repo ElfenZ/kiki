@@ -30,6 +30,7 @@ export interface RunAgentTurnOptions {
   readonly signal: AbortSignal;
   readonly onReady?: () => void;
   readonly onQueued?: () => void;
+  readonly afterFailedRunModelSwitch?: string;
 }
 
 /** Runs the selected native request and its summary turns without releasing older recovery-held prompts. */
@@ -43,7 +44,8 @@ export async function runAgentTurn(
   const promptInput: PromptInput | undefined = request.kind === 'prompt' ? { parentReceiptManaged: true, id: request.promptId, message: {
     role: 'user', content: [{ type: 'text', text: request.prompt }], toolCalls: [],
     origin: request.origin ?? AGENT_RUN_PROMPT_ORIGIN,
-  }, signal: options.signal } : undefined;
+  }, signal: options.signal, execution: options.afterFailedRunModelSwitch === undefined
+    ? undefined : { afterModelSwitch: options.afterFailedRunModelSwitch } } : undefined;
   if (request.kind === 'prompt' && request.promptId !== undefined) {
     const previous = promptService.lookup(request.promptId, promptInput);
     if (previous?.phase === 'launched') {
@@ -113,7 +115,12 @@ async function launchRunPrompt(target: AgentExecutorAgentContext, input: PromptI
       signal.throwIfAborted();
       if (prompt.state === 'pending') onQueued();
     }
-    return await prompt.launched;
+    const turn = await prompt.launched;
+    if (turn === undefined && input.execution?.afterModelSwitch !== undefined) {
+      const { result } = await prompt.completion;
+      if (result?.type === 'failed') throw result.error;
+    }
+    return turn;
   } finally {
     signal.removeEventListener('abort', cancel);
   }

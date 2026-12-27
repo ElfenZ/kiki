@@ -9,9 +9,10 @@
  * made before this change keep applying.
  */
 
-import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import {
+  agentDraftKey,
   annotationOverrideId,
   getAnnotationOverride,
   subscribeAnnotationOverrideIds,
@@ -19,10 +20,13 @@ import {
 } from '@kiki/session-core/composer';
 import { findFileReferences } from '@kiki/session-core/composer/media';
 import { useI18n } from '../i18n';
+import { useOptionalConnection } from '../state/connection';
 import { Icon } from './icons';
 import { Markdown } from './Markdown';
 import { hasBareNetworkHostHint } from './markdown/remarkLinks';
 import { AnchoredPopover, usePopover } from './overlays';
+import { TranscriptAnnotationsContext } from './timeline/transcriptAnnotationStore';
+import { useTranscriptTarget } from './transcriptDetail';
 
 interface SentNote {
   readonly id: string;
@@ -36,7 +40,7 @@ const MAX_NOTE_BUBBLES = 3;
 const NOTE_PREVIEW_LENGTH = 7;
 
 function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+  return text.replaceAll(/\s+/g, ' ').trim();
 }
 
 /** First few characters of a comment, single line, ellipsized past the cap. */
@@ -67,6 +71,11 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
   readonly annotations: readonly { quote: string; comment: string }[];
 }) {
   const { t, tp } = useI18n();
+  const annotationStore = useContext(TranscriptAnnotationsContext);
+  const target = useTranscriptTarget();
+  const connection = useOptionalConnection();
+  const draftKey = annotationStore?.draftKey ?? (target === undefined ? undefined
+    : agentDraftKey(connection?.scopeId, target.sessionId, target.agentId));
   // Same id scheme as collectTimelineAnnotations: the annotation segments lead
   // the carry-over prefix, so the ordinal is the index inside `annotations`.
   const baseNotes = useMemo<readonly SentNote[]>(
@@ -91,7 +100,7 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
     const next: SentNote[] = [];
     for (let index = 0; index < baseNotes.length; index += 1) {
       const note = baseNotes[index]!;
-      const override = getAnnotationOverride(note.id);
+      const override = getAnnotationOverride(note.id, draftKey);
       if (override?.deleted === true) continue;
       if (override?.comment !== undefined && override.comment !== note.comment) {
         next.push({ id: note.id, quote: note.quote, comment: override.comment });
@@ -104,7 +113,7 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
     }
     cachedNotesRef.current = next;
     return next;
-  }, [baseNotes]);
+  }, [baseNotes, draftKey]);
 
   const notes = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
@@ -114,6 +123,7 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
     return (
       <NoteBubble
         blockId={blockId}
+        draftKey={draftKey}
         notes={notes}
         ariaLabel={tp('transcript.annotation.bubbleAria', notes.length)}
         title={tp('transcript.annotation.bubbleAria', notes.length)}
@@ -126,6 +136,7 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
     <NoteBubble
       key={note.id}
       blockId={blockId}
+      draftKey={draftKey}
       noteId={note.id}
       notes={notes}
       ariaLabel={t('transcript.annotation.openAria', { quote: oneLine(note.quote) })}
@@ -137,6 +148,7 @@ export const SentAnnotationsBubble = memo(function SentAnnotationsBubble({
 
 function NoteBubble({
   blockId,
+  draftKey,
   noteId,
   notes,
   ariaLabel,
@@ -144,6 +156,7 @@ function NoteBubble({
   label,
 }: {
   readonly blockId: string;
+  readonly draftKey?: string;
   readonly noteId?: string;
   readonly notes: readonly SentNote[];
   readonly ariaLabel: string;
@@ -154,10 +167,10 @@ function NoteBubble({
   const pop = usePopover();
 
   const saveNote = (id: string, comment: string) => {
-    writeAnnotationOverride(id, { ...getAnnotationOverride(id), comment });
+    writeAnnotationOverride(id, { ...getAnnotationOverride(id, draftKey), comment }, draftKey);
   };
   const removeNote = (id: string) => {
-    writeAnnotationOverride(id, { ...getAnnotationOverride(id), deleted: true });
+    writeAnnotationOverride(id, { ...getAnnotationOverride(id, draftKey), deleted: true }, draftKey);
   };
 
   return (

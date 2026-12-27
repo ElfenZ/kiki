@@ -16,6 +16,7 @@
  */
 
 import { spaceStorage, spaceStorageKey } from '../storage/spaceStorage';
+import { hasTemporaryInboxEntry, showTemporaryInboxOpen, updateTemporaryInbox, type ConversationPersistence } from './temporaryInboxState';
 
 const KEY = 'kiki.sessionSeen.v1';
 const CONVERSATION_SEEN_KEY = 'kiki.conversationSeen.v2';
@@ -453,12 +454,20 @@ export function subscribeConversationSeen(listener: () => void): () => void {
 }
 
 /** Record a conversation as seen, advancing only within its current epoch. */
-export function markConversationSeen(ref: ConversationRef, cursor: AttentionCursor): void {
+export function markConversationSeen(ref: ConversationRef, cursor: AttentionCursor, persistence: ConversationPersistence = 'saved'): void {
   const normalizedRef = normalizeConversationRef(ref);
   const normalizedCursor = normalizeCursor(cursor);
   if (normalizedRef === undefined || normalizedCursor === undefined) return;
   const key = encodeConversationRef(normalizedRef);
   const incoming = recordFromCursor(normalizedCursor);
+  if (persistence === 'temporary') {
+    updateTemporaryInbox(key, (state) => {
+      const seen = mergeConversationSeenRecord(state.seen, incoming);
+      return seen === state.seen ? state : { ...state, seen };
+    });
+    return;
+  }
+  if (persistence === 'unknown' || hasTemporaryInboxEntry(key)) return;
   updateConversationSeen((latest) => {
     const merged = mergeConversationSeenRecord(latest[key], incoming);
     return merged === undefined ? latest : withConversationRecord(latest, key, merged);
@@ -473,7 +482,8 @@ export function markConversationsSeen(
     const normalizedRef = normalizeConversationRef(ref);
     const normalizedCursor = normalizeCursor(cursor);
     if (normalizedRef === undefined || normalizedCursor === undefined) return [];
-    return [{ key: encodeConversationRef(normalizedRef), record: recordFromCursor(normalizedCursor) }];
+    const key = encodeConversationRef(normalizedRef);
+    return hasTemporaryInboxEntry(key) ? [] : [{ key, record: recordFromCursor(normalizedCursor) }];
   });
   if (normalized.length === 0) return;
   updateConversationSeen((latest) => {
@@ -487,21 +497,25 @@ export function markConversationsSeen(
 }
 
 /** Lower a mark to just before the supplied cursor, explicitly making it unread. */
-export function markConversationUnread(ref: ConversationRef, cursor: AttentionCursor): void {
+export function markConversationUnread(ref: ConversationRef, cursor: AttentionCursor, persistence: ConversationPersistence = 'saved'): void {
   const normalizedRef = normalizeConversationRef(ref);
   const normalizedCursor = normalizeCursor(cursor);
   if (normalizedRef === undefined || normalizedCursor === undefined) return;
   const key = encodeConversationRef(normalizedRef);
   const targetSeq = Math.max(0, normalizedCursor.seq - 1);
-  updateConversationSeen((latest) => {
-    const current = latest[key];
-    const effectiveEpoch = normalizedCursor.epoch ?? current?.epoch;
-    const target = effectiveEpoch === undefined
-      ? { seq: targetSeq, updatedAt: Date.now() }
-      : { epoch: effectiveEpoch, seq: targetSeq, updatedAt: Date.now() };
-    if (current !== undefined && sameEpoch(current, target) && current.seq <= targetSeq) return latest;
-    return withConversationRecord(latest, key, target);
-  });
+  const lowerMark = (current: ConversationSeenRecord | undefined) => {
+    const target = recordFromCursor({ epoch: normalizedCursor.epoch ?? current?.epoch, seq: targetSeq });
+    return current !== undefined && sameEpoch(current, target) && current.seq <= targetSeq ? current : target;
+  };
+  if (persistence === 'temporary') {
+    updateTemporaryInbox(key, (state) => {
+      const seen = lowerMark(state.seen);
+      return seen === state.seen ? state : { ...state, seen };
+    });
+    return;
+  }
+  if (persistence === 'unknown' || hasTemporaryInboxEntry(key)) return;
+  updateConversationSeen((latest) => withConversationRecord(latest, key, lowerMark(latest[key])));
 }
 
 /** Forget exactly one conversation's mark, preserving all other fresh storage values. */
@@ -587,6 +601,7 @@ export function seedLegacySeenForSpace(spaceKey: string, legacySeenMap: SessionS
 export function beginOpenConversation(
   ref: ConversationRef,
   cursor: AttentionCursor,
+  persistence: ConversationPersistence = 'saved',
 ): { commit(): void; cancel(): void } {
   const normalizedRef = normalizeConversationRef(ref);
   const normalizedCursor = normalizeCursor(cursor);
@@ -594,6 +609,14 @@ export function beginOpenConversation(
     return { commit: () => {}, cancel: () => {} };
   }
   const key = encodeConversationRef(normalizedRef);
+  if (persistence === 'unknown') return { commit: () => {}, cancel: () => {} };
+  if (persistence === 'temporary' || hasTemporaryInboxEntry(key)) {
+    const cancel = showTemporaryInboxOpen(key, recordFromCursor(normalizedCursor));
+    return {
+      cancel: () => { cancel(); },
+      commit: () => { if (cancel()) markConversationSeen(normalizedRef, normalizedCursor, 'temporary'); },
+    };
+  }
   const real = ensureConversationCache();
   const overlayId = ++nextConversationOverlayId;
   const overlay: ConversationOverlay = {
@@ -616,6 +639,12 @@ export function beginOpenConversation(
       settled = true;
       const currentOverlay = conversationOverlays.get(overlayId);
       if (currentOverlay === undefined) return;
+      if (hasTemporaryInboxEntry(key)) {
+        conversationOverlays.delete(overlayId);
+        conversationSnapshotCache = undefined;
+        notifyConversationListeners();
+        return;
+      }
       const beforeCommit = conversationSeenSnapshot();
       const latest = readLatestConversationForMutation();
       const current = latest[key];

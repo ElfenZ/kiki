@@ -20,6 +20,7 @@ import { useContentContinuation, useTranscriptController, useTranscriptTarget, t
 import { ActivityRow } from './ActivityRow';
 import { CopyButton } from './ContentCopyButton';
 import { useFindReveal } from './findReveal';
+import { useSubagentRecovery } from './subagentRecovery';
 
 /** How many thumbnails a settled strip shows before "+N". */
 export const MEDIA_STRIP_MAX = 6;
@@ -267,7 +268,7 @@ export function endingReceipt(ending: SubagentEnding, summary: string | undefine
       && !/^<\/?output-(?:preview|file)\b/.test(trimmed)
       && trimmed !== 'Persisted full output.';
   });
-  return body.join('\n').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&').trim();
+  return body.join('\n').replaceAll(/&gt;/g, '>').replaceAll(/&lt;/g, '<').replaceAll(/&amp;/g, '&').trim();
 }
 
 function EndedMark({ outcome }: { outcome: SubagentEnding['outcome'] }) {
@@ -328,6 +329,13 @@ export function SubagentEndedRow({
   const canExpand = receipt !== '' || pending || hasModelRawId;
   const headline = firstSentence(receipt);
   const how = t(`transcript.agentEnd.${ending.outcome}` as const);
+  const recovery = useSubagentRecovery({
+    agentId: ending.agentId,
+    taskId: ending.taskId,
+    name,
+    failed: ending.outcome === 'failed',
+    error: ending.task?.stop_reason ?? ending.note.text,
+  });
   const receiptLabel = t('transcript.agentEnd.receiptAria', { name });
   const copyRoot = useTaskContinuation
     ? (taskContinuation.pending.some((ref) => ref.path[0] === 'outputTail') && !taskContinuation.pending.some((ref) => ref.path[0] === 'resultSummary')
@@ -338,6 +346,7 @@ export function SubagentEndedRow({
     ? undefined
     : (signal: AbortSignal) => controller.copyContentField(callerAgentId, activeSource, [copyRoot], signal);
   return (
+    <>
     <ActivityRow
       shrinkLabel
       attrs={{ 'data-subagent-ended': ending.agentId, 'data-subagent-outcome': ending.outcome }}
@@ -362,11 +371,12 @@ export function SubagentEndedRow({
           {headline === '' ? null : <> · {headline}</>}
         </span>
       }
-      meta={elapsed}
+      meta={recovery.crowded ? undefined : elapsed}
       expanded={open}
       onToggle={!canExpand ? undefined : () => { setOpen((value) => !value); }}
       aside={
         <span className="flex shrink-0 items-center">
+          {recovery.inline}
           {ending.dispatchOnPage && onLocateDispatch !== undefined ? (
             <button
               type="button"
@@ -428,5 +438,7 @@ export function SubagentEndedRow({
         </div>
       ) : undefined}
     </ActivityRow>
+    {recovery.below}
+    </>
   );
 }

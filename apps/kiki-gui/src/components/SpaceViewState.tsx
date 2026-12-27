@@ -9,6 +9,8 @@ import { useI18n } from '../i18n';
 import { createBotRoomApi } from '../lib/botRooms';
 import { takePrefetchedSession } from '../lib/bootMetaPrefetch';
 import { isSessionNotFoundMessage } from '../lib/client';
+import { isTemporaryInboxRoute } from '../lib/temporaryInboxRoute';
+import { confirmNavSessionPersistence } from '../lib/navHistory';
 import { placeNewPath, stripPlacePrefix } from '../lib/placeRoutes';
 import { markSpaceViewRoute, writeSpaceViewRoute } from '../lib/spaceViewState';
 import { cachedSessionsFromQueryData } from '../lib/threadRefs';
@@ -21,11 +23,15 @@ const CONSUMED_VERIFIED_VISITS_MAX = 64;
 const consumedVerifiedVisits = new Set<string>();
 
 /** A loaded roster row is independent evidence that the id is not a deletion event. */
-export function sessionListedInCache(queryClient: QueryClient, sessionId: string): boolean {
-  for (const [, data] of queryClient.getQueriesData({ queryKey: ['sessions'] })) {
-    if (cachedSessionsFromQueryData(data).some((item) => item.id === sessionId)) return true;
+function listedSessionPersistence(queryClient: QueryClient, sessionId: string): 'saved' | 'temporary' | undefined {
+  let saved = false;
+  for (const [key, data] of queryClient.getQueriesData({ queryKey: ['sessions'] })) {
+    const row = cachedSessionsFromQueryData(data).find((item) => item.id === sessionId);
+    if (row === undefined) continue;
+    if (key[1] === 'ephemeral' || row.ephemeral === true || row.ephemeral_save_pending === true) return 'temporary';
+    saved = true;
   }
-  return false;
+  return saved ? 'saved' : undefined;
 }
 
 export function SpaceViewMemory() {
@@ -44,7 +50,7 @@ export function SpaceViewMemory() {
 
 /** Check id-bearing routes before their controllers or task queries mount. */
 export function SpaceViewState({ children }: { readonly children: ReactNode }) {
-  const { client, config, scopeId } = useConnection();
+  const { client, config, scopeId, spaceKey } = useConnection();
   const host = useHost();
   const { t } = useI18n();
   const location = useLocation();
@@ -98,6 +104,7 @@ export function SpaceViewState({ children }: { readonly children: ReactNode }) {
               // Seed the place query cache with the verified session record so
               // SessionView knows persistence ('saved' vs 'temporary') on frame 0.
               queryClient.setQueryData(['session', sessionId], verifiedSession);
+              return { persistence: verifiedSession.ephemeral === true || verifiedSession.ephemeral_save_pending === true ? 'temporary' : 'saved' } as const;
             }
             return true;
           } catch (error) {
@@ -110,8 +117,8 @@ export function SpaceViewState({ children }: { readonly children: ReactNode }) {
             // A roster row still carrying this id contradicts an absence. Admit the
             // view and let the session surface own its error and Retry; the roster
             // dropping the row turns the next absence back into a deletion.
-            if (sessionListedInCache(queryClient, sessionId)) return true;
-            return false;
+            const persistence = listedSessionPersistence(queryClient, sessionId);
+            return persistence === undefined ? false : { persistence };
           }
         }
       }
@@ -136,7 +143,8 @@ export function SpaceViewState({ children }: { readonly children: ReactNode }) {
   }, [client, registry, sessionId]);
   // Only this visit's creation result, a retained controller, or an already admitted target can keep
   // its controller mounted during revalidation; an old cache entry cannot.
-  const confirmed = (target.data === true && (createdHere || verifiedHere ||
+  const targetExists = target.data === true || typeof target.data === 'object';
+  const confirmed = (targetExists && (createdHere || verifiedHere ||
     (admittedTarget.current?.queryClient === queryClient && admittedTarget.current.key === targetKey))) || hasRetainedController;
   // A cached result is not a read: an old negative must be re-read before the route can leave,
   // and an old positive must be re-read before the controller may mount.
@@ -147,14 +155,14 @@ export function SpaceViewState({ children }: { readonly children: ReactNode }) {
     target.data === false && readThisVisit;
   const navigate = useNavigate();
   useLayoutEffect(() => {
-    admittedTarget.current = !checking && target.data === true ? { queryClient, key: targetKey } : null;
+    admittedTarget.current = !checking && targetExists ? { queryClient, key: targetKey } : null;
     if (!createdHere || checking || missing) return;
     // Consume only the creation fact, including empty/failed-load handoffs.
     // The initial prompt/skill still belongs to SessionView's existing flow.
     const nextState = { ...(location.state as Record<string, unknown>) };
     delete nextState['createdSession'];
     void navigate(route, { replace: true, state: nextState });
-  }, [queryClient, targetKey, checking, target.data, createdHere, missing, location.state, navigate, route]);
+  }, [queryClient, targetKey, checking, targetExists, createdHere, missing, location.state, navigate, route]);
 
   useEffect(() => {
     if (!verifiedHere || verifiedVisitId === undefined) return;
@@ -168,12 +176,21 @@ export function SpaceViewState({ children }: { readonly children: ReactNode }) {
     };
   }, [verifiedHere, verifiedVisitId]);
 
+  const sessionPersistence = readThisVisit && !target.isFetching && !target.isError && typeof target.data === 'object'
+    ? target.data.persistence : undefined;
   useEffect(() => {
     if (missing && sessionId !== undefined && readLastSessionId() === sessionId) writeLastSessionId(undefined);
-    if (!isDesktopHost(host) || checking || missing || (targetId !== undefined && target.isError)) return;
+    if (checking || missing || (targetId !== undefined && target.isError)) return;
+    if (sessionId !== undefined) {
+      if (sessionPersistence === undefined) return;
+      const persistence = isTemporaryInboxRoute(location.pathname, spaceKey || 'main') ? 'temporary' : sessionPersistence;
+      confirmNavSessionPersistence(location.key, location.pathname, persistence);
+      if (persistence !== 'saved') return;
+    }
+    if (!isDesktopHost(host)) return;
     writeSpaceViewRoute(route, scopeId);
     markSpaceViewRoute(route);
-  }, [checking, missing, targetId, target.isError, sessionId, route, scopeId, host]);
+  }, [checking, missing, targetId, target.isError, sessionId, sessionPersistence, route, scopeId, host, location.key, location.pathname, spaceKey]);
 
   if (missing) return <Navigate to={placeNewPath(scopeId)} replace />;
   if (checking) return <div className="p-8 text-[12.5px] text-ink-faint">{t('sidebar.loadingSessions')}</div>;

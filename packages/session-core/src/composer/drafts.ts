@@ -35,7 +35,7 @@ export function qualifyPlaceDraftKey(scopeId: string | null | undefined, session
   return targetHome === undefined ? sessionKey : `${PLACE_TARGET_KEY_PREFIX}${targetHome}/${sessionKey}`;
 }
 
-function resolveTargetKey(rawKey: string): {
+export function resolveDraftStorage(rawKey: string): {
   readonly scope: string;
   readonly storage: SpaceStorage;
   readonly sessionKey: string;
@@ -59,6 +59,10 @@ function resolveTargetKey(rawKey: string): {
   };
 }
 
+export type DraftPersistence = 'unknown' | 'temporary' | 'saved';
+
+const persistenceByScope = new Map<string, Map<string, DraftPersistence>>();
+const promotionListeners = new Set<(scope: string, storage: SpaceStorage, matches: (key: string) => boolean) => void>();
 const memoryByScope = new Map<string, Map<string, string>>();
 const hydratedScopes = new Set<string>();
 interface PendingDraftBatch {
@@ -69,6 +73,27 @@ const pending = new Map<string, PendingDraftBatch>();
 const DRAFT_WRITE_DELAY_MS = 400;
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 let unloadListenersInstalled = false;
+
+function owningSessionKey(key: string): string {
+  if (!key.startsWith('[')) return key;
+  try {
+    const target: unknown = JSON.parse(key);
+    if (Array.isArray(target) && target.length === 3 && target.every((part) => typeof part === 'string')) {
+      return target[1] as string;
+    }
+  } catch { /* A non-agent key has no parent session. */ }
+  return key;
+}
+
+function persistenceForTarget(scope: string, sessionKey: string, fallback: DraftPersistence = 'saved'): DraftPersistence {
+  const policies = persistenceByScope.get(scope);
+  return policies?.get(sessionKey) ?? policies?.get(owningSessionKey(sessionKey)) ?? fallback;
+}
+
+export function draftPersistenceForKey(key: string, fallback?: DraftPersistence): DraftPersistence {
+  const { scope, sessionKey } = resolveDraftStorage(key);
+  return persistenceForTarget(scope, sessionKey, fallback);
+}
 
 function activeDraftScope(): string {
   return spaceStorageKey(KEY);
@@ -128,11 +153,12 @@ export function flushDrafts(): void {
   // Merge at flush time so edits from another tab to other sessions survive.
   // Each batch retains the space handle captured when its first edit arrived;
   // switching spaces before this flush must not redirect that write.
-  const batches = [...pending.values()];
+  const batches = [...pending.entries()];
   pending.clear();
-  for (const batch of batches) {
+  for (const [scope, batch] of batches) {
     const all = readAllStored(batch.storage);
     for (const [sessionId, text] of batch.drafts) {
+      if (persistenceForTarget(scope, sessionId) !== 'saved') continue;
       if (text === '') delete all[sessionId];
       else all[sessionId] = text;
     }
@@ -167,21 +193,34 @@ function hydrateFromDiskIfNeeded(
   hydratedScopes.add(scope);
   if (!draftsEnabled()) return scoped;
   for (const [sessionId, text] of Object.entries(readAllStored(storage))) {
-    if (typeof text === 'string' && text !== '') scoped.set(sessionId, text);
+    if (typeof text === 'string' && text !== '' && !scoped.has(sessionId) && persistenceForTarget(scope, sessionId) === 'saved') {
+      scoped.set(sessionId, text);
+    }
   }
   return scoped;
 }
 
 export function readDraft(sessionId: string): string {
-  const { scope, storage, sessionKey } = resolveTargetKey(sessionId);
-  return hydrateFromDiskIfNeeded(scope, storage).get(sessionKey) ?? '';
+  const { scope, storage, sessionKey } = resolveDraftStorage(sessionId);
+  const scoped = persistenceForTarget(scope, sessionKey) === 'saved'
+    ? hydrateFromDiskIfNeeded(scope, storage)
+    : draftMemoryForScope(scope);
+  return scoped.get(sessionKey) ?? '';
 }
 
 export function writeDraft(sessionId: string, text: string): void {
-  const { scope, storage, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, storage, sessionKey } = resolveDraftStorage(sessionId);
+  if (persistenceForTarget(scope, sessionKey) !== 'saved') {
+    draftMemoryForScope(scope).set(sessionKey, text);
+    return;
+  }
   const scoped = hydrateFromDiskIfNeeded(scope, storage);
   if (text === '') scoped.delete(sessionKey);
   else scoped.set(sessionKey, text);
+  queueDraftWrite(scope, sessionKey, text, storage);
+}
+
+function queueDraftWrite(scope: string, sessionKey: string, text: string, storage: SpaceStorage): void {
   if (!draftsEnabledForTyping()) {
     cancelDraftWrite();
     return;
@@ -193,6 +232,87 @@ export function writeDraft(sessionId: string, text: string): void {
   batch.drafts.set(sessionKey, text);
   pending.set(scope, batch);
   scheduleDraftWrite();
+}
+
+function removeStoredDraftEntries<T>(storage: SpaceStorage, storageKey: string, all: Record<string, T>, matches: (key: string) => boolean): void {
+  let changed = false;
+  for (const key of Object.keys(all)) {
+    if (!matches(key)) continue;
+    delete all[key];
+    changed = true;
+  }
+  if (!changed) return;
+  try {
+    if (Object.keys(all).length === 0) storage.removeItem(storageKey);
+    else storage.setItem(storageKey, JSON.stringify(all));
+  } catch { /* storage unavailable */ }
+}
+
+/** Change persistence without changing the live draft or cancelling an unrelated write. */
+export function setDraftPersistence(key: string, value: DraftPersistence): void {
+  updateDraftPersistence(key, value, false);
+}
+
+/** Apply a conversation's storage policy to its main composer and every child composer. */
+export function setSessionDraftPersistence(scopeId: string | undefined, sessionId: string, value: DraftPersistence): void {
+  updateDraftPersistence(qualifyPlaceDraftKey(scopeId, sessionId), value, true);
+}
+
+/** Observe when a previously volatile composer can persist its local data. */
+export function onDraftPersistencePromoted(listener: (scope: string, storage: SpaceStorage, matches: (key: string) => boolean) => void): () => void {
+  promotionListeners.add(listener);
+  return () => { promotionListeners.delete(listener); };
+}
+
+function updateDraftPersistence(key: string, value: DraftPersistence, includeAgents: boolean): void {
+  const { scope, storage, sessionKey } = resolveDraftStorage(key);
+  const policies = persistenceByScope.get(scope) ?? new Map<string, DraftPersistence>();
+  const previous = policies.get(sessionKey);
+  if (previous === value || (value === 'unknown' && previous !== undefined)) return;
+  policies.set(sessionKey, value);
+  persistenceByScope.set(scope, policies);
+  const matches = (candidate: string) => candidate === sessionKey || (includeAgents && owningSessionKey(candidate) === sessionKey);
+  if (value !== 'saved') {
+    const batch = pending.get(scope);
+    for (const candidate of batch?.drafts.keys() ?? []) {
+      if (matches(candidate)) batch?.drafts.delete(candidate);
+    }
+    if (batch?.drafts.size === 0) cancelDraftWriteForScope(scope);
+    if (value === 'temporary') {
+      removeStoredDraftEntries(storage, KEY, readAllStored(storage), matches);
+      removeStoredDraftEntries(storage, PERSISTED_COMPOSER_STATE_KEY, readAllStoredComposerScalars(storage), matches);
+    }
+    return;
+  }
+  if (previous === undefined) return;
+  for (const listener of promotionListeners) listener(scope, storage, matches);
+  if (!draftsEnabled()) return;
+  const memory = draftMemoryForScope(scope);
+  for (const [candidate, text] of memory) {
+    if (matches(candidate)) queueDraftWrite(scope, candidate, text, storage);
+  }
+  // Hydration may already have skipped these keys while their status was unknown.
+  if (previous === 'unknown' && hydratedScopes.has(scope)) {
+    for (const [candidate, text] of Object.entries(readAllStored(storage))) {
+      if (matches(candidate) && typeof text === 'string' && !memory.has(candidate)) memory.set(candidate, text);
+    }
+  }
+  for (const [candidate, state] of composerMemoryForScope(scope)) {
+    if (matches(candidate)) persistComposerScalars(candidate, composerScalars(state), storage);
+  }
+}
+
+/** Discard one draft and its scheduled write without flushing or deleting its neighbors. */
+export function discardDraft(key: string, revokeAttachments = true): void {
+  const { scope, storage, sessionKey } = resolveDraftStorage(key);
+  const batch = pending.get(scope);
+  batch?.drafts.delete(sessionKey);
+  if (batch?.drafts.size === 0) cancelDraftWriteForScope(scope);
+  draftMemoryForScope(scope).delete(sessionKey);
+  clearComposerState(key, revokeAttachments);
+  const matches = (candidate: string) => candidate === sessionKey;
+  removeStoredDraftEntries(storage, KEY, readAllStored(storage), matches);
+  removeStoredDraftEntries(storage, PERSISTED_COMPOSER_STATE_KEY, readAllStoredComposerScalars(storage), matches);
 }
 
 /** Drop the on-disk store for the active space. In-memory drafts for this app run stay put. */
@@ -212,6 +332,7 @@ export function resetDraftMemoryForTests(): void {
   cancelDraftWrite();
   memoryByScope.clear();
   hydratedScopes.clear();
+  persistenceByScope.clear();
 }
 
 // ---- per-session composer chrome ----
@@ -416,10 +537,10 @@ function persistComposerScalars(
   }
 }
 
-export function readNewSessionDraft(): PersistedNewSessionDraft {
+export function readNewSessionDraft(storage: SpaceStorage = spaceStorage): PersistedNewSessionDraft {
   if (!draftsEnabled()) return {};
   try {
-    const raw = spaceStorage.getItem(PERSISTED_NEW_SESSION_DRAFT_KEY);
+    const raw = storage.getItem(PERSISTED_NEW_SESSION_DRAFT_KEY);
     if (raw === null) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed !== 'object' || parsed === null) return {};
@@ -441,7 +562,7 @@ export function readNewSessionDraft(): PersistedNewSessionDraft {
   }
 }
 
-export function writeNewSessionDraft(draft: PersistedNewSessionDraft): void {
+export function writeNewSessionDraft(draft: PersistedNewSessionDraft, storage: SpaceStorage = spaceStorage): void {
   if (!draftsEnabled()) return;
   try {
     const hasValues =
@@ -452,9 +573,9 @@ export function writeNewSessionDraft(draft: PersistedNewSessionDraft): void {
       (draft.modelOverride !== undefined && draft.modelOverride !== '') ||
       (draft.effortOverride !== undefined && draft.effortOverride !== '');
     if (!hasValues) {
-      spaceStorage.removeItem(PERSISTED_NEW_SESSION_DRAFT_KEY);
+      storage.removeItem(PERSISTED_NEW_SESSION_DRAFT_KEY);
     } else {
-      spaceStorage.setItem(PERSISTED_NEW_SESSION_DRAFT_KEY, JSON.stringify({
+      storage.setItem(PERSISTED_NEW_SESSION_DRAFT_KEY, JSON.stringify({
         workspaceId: draft.workspaceId,
         cwd: draft.cwd,
         profile: draft.profile,
@@ -484,10 +605,10 @@ export function clearNewSessionDraft(): void {
 export function readComposerState(
   sessionId: string,
 ): Partial<ComposerSessionState> {
-  const { scope, storage, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, storage, sessionKey } = resolveDraftStorage(sessionId);
   const inMemory = composerMemoryForScope(scope).get(sessionKey);
   if (inMemory !== undefined) return inMemory;
-  if (!draftsEnabled()) return {};
+  if (persistenceForTarget(scope, sessionKey) !== 'saved' || !draftsEnabled()) return {};
   const stored = readAllStoredComposerScalars(storage)[sessionKey];
   if (typeof stored !== 'object' || stored === null) return {};
   return {
@@ -499,31 +620,36 @@ export function readComposerState(
   };
 }
 
-export function writeComposerState(sessionId: string, state: ComposerSessionState): void {
-  const { scope, storage, sessionKey } = resolveTargetKey(sessionId);
-  const scoped = composerMemoryForScope(scope);
-  const previous = scoped.get(sessionKey);
-  scoped.set(sessionKey, state);
-  const nextScalars: PersistedComposerScalars = {
+function composerScalars(state: ComposerSessionState): PersistedComposerScalars {
+  return {
     modelOverride: state.modelOverride,
     effortOverride: state.effortOverride,
     modelChoice: state.modelChoice,
     effortChoice: state.effortChoice,
     modelSwitchMode: state.modelSwitchMode,
   };
+}
+
+export function writeComposerState(sessionId: string, state: ComposerSessionState): void {
+  const { scope, storage, sessionKey } = resolveDraftStorage(sessionId);
+  const scoped = composerMemoryForScope(scope);
+  const previous = scoped.get(sessionKey);
+  scoped.set(sessionKey, state);
+  if (persistenceForTarget(scope, sessionKey) !== 'saved') return;
+  const nextScalars = composerScalars(state);
   if (previous !== undefined && samePersistedComposerScalars(previous, nextScalars)) {
     return;
   }
   persistComposerScalars(sessionKey, nextScalars, storage);
 }
 
-export function clearComposerState(sessionId: string): void {
-  const { scope, storage, sessionKey } = resolveTargetKey(sessionId);
+export function clearComposerState(sessionId: string, revokeAttachments = true): void {
+  const { scope, storage, sessionKey } = resolveDraftStorage(sessionId);
   const scopedComposer = composerMemoryForScope(scope);
-  revokeAttachmentPreviewUrls(scopedComposer.get(sessionKey)?.attachments);
+  if (revokeAttachments) revokeAttachmentPreviewUrls(scopedComposer.get(sessionKey)?.attachments);
   scopedComposer.delete(sessionKey);
   pendingSubmissionMemoryForScope(scope).delete(sessionKey);
-  if (draftsEnabled()) {
+  if (persistenceForTarget(scope, sessionKey) === 'saved' && draftsEnabled()) {
     persistComposerScalars(sessionKey, {}, storage);
   }
 }
@@ -581,12 +707,12 @@ export function subscribePendingSubmissions(listener: PendingSubmissionListener)
 }
 
 export function readPendingSubmission(sessionId: string): PendingComposerSubmission | undefined {
-  const { scope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, sessionKey } = resolveDraftStorage(sessionId);
   return pendingSubmissionMemoryForScope(scope).get(sessionKey);
 }
 
 export function isPendingSubmissionInFlight(sessionId: string, scope?: string): boolean {
-  const { scope: targetScope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope: targetScope, sessionKey } = resolveDraftStorage(sessionId);
   const current = pendingSubmissionMemoryForScope(targetScope).get(sessionKey);
   if (current?.inFlightGeneration === undefined) return false;
   return scope === undefined || current.scope === scope;
@@ -597,7 +723,7 @@ export function beginPendingSubmissionFlight(
   submission: Omit<PendingComposerSubmission, 'inFlightGeneration' | 'inFlightPromise' | 'retryInvalidated'>,
   inFlightPromise?: Promise<unknown>,
 ): { readonly submission: PendingComposerSubmission; readonly generation: number } {
-  const { scope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, sessionKey } = resolveDraftStorage(sessionId);
   nextPendingSubmissionGeneration += 1;
   const generation = nextPendingSubmissionGeneration;
   const next: PendingComposerSubmission = {
@@ -612,7 +738,7 @@ export function beginPendingSubmissionFlight(
 }
 
 export function finishPendingSubmissionFlight(sessionId: string, generation: number): void {
-  const { scope: preferredScope, storage: preferredStorage, sessionKey } = resolveTargetKey(sessionId);
+  const { scope: preferredScope, storage: preferredStorage, sessionKey } = resolveDraftStorage(sessionId);
   let ownerScope: string | undefined;
   let ownerMap: Map<string, PendingComposerSubmission> | undefined;
   let current: PendingComposerSubmission | undefined;
@@ -634,7 +760,7 @@ export function finishPendingSubmissionFlight(sessionId: string, generation: num
     }
   }
   if (current === undefined || ownerMap === undefined || ownerScope === undefined) return;
-  const currentDraft = ownerScope === preferredScope
+  const currentDraft = ownerScope === preferredScope && persistenceForTarget(ownerScope, sessionKey) === 'saved'
     ? (hydrateFromDiskIfNeeded(preferredScope, preferredStorage).get(sessionKey) ?? '')
     : (memoryByScope.get(ownerScope)?.get(sessionKey) ?? '');
   const notifyTarget = current.notifyKey ?? sessionId;
@@ -657,7 +783,7 @@ export function finishPendingSubmissionFlight(sessionId: string, generation: num
 }
 
 export function invalidatePendingSubmissionRetry(sessionId: string): void {
-  const { scope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, sessionKey } = resolveDraftStorage(sessionId);
   const scoped = pendingSubmissionMemoryForScope(scope);
   const current = scoped.get(sessionKey);
   if (current === undefined) return;
@@ -672,7 +798,7 @@ export function invalidatePendingSubmissionRetry(sessionId: string): void {
 }
 
 export function writePendingSubmission(sessionId: string, submission: PendingComposerSubmission | undefined): void {
-  const { scope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, sessionKey } = resolveDraftStorage(sessionId);
   const scoped = pendingSubmissionMemoryForScope(scope);
   if (submission === undefined) {
     const prev = scoped.get(sessionKey);
@@ -701,7 +827,7 @@ export function settlePendingSubmission(
   submissionKey: string,
   sentAnnotationIds?: ReadonlySet<string>,
 ): boolean {
-  const { scope, sessionKey } = resolveTargetKey(sessionId);
+  const { scope, sessionKey } = resolveDraftStorage(sessionId);
   const scoped = pendingSubmissionMemoryForScope(scope);
   const current = scoped.get(sessionKey);
   if (current === undefined || current.key !== submissionKey) return false;
@@ -763,7 +889,7 @@ function historyMemoryForScope(scope: string = activeDraftScope()): Map<string, 
  */
 export function pushInputHistory(key: string, text: string): void {
   if (text.trim() === '') return;
-  const { scope, sessionKey } = resolveTargetKey(key);
+  const { scope, sessionKey } = resolveDraftStorage(key);
   const scoped = historyMemoryForScope(scope);
   const list = scoped.get(sessionKey) ?? [];
   if (list.at(-1) !== text) list.push(text);
@@ -773,7 +899,7 @@ export function pushInputHistory(key: string, text: string): void {
 
 /** Newest-last recall order; the composer walks it backwards from the end. */
 export function readInputHistory(key: string): readonly string[] {
-  const { scope, sessionKey } = resolveTargetKey(key);
+  const { scope, sessionKey } = resolveDraftStorage(key);
   return historyMemoryForScope(scope).get(sessionKey) ?? [];
 }
 

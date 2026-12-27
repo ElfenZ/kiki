@@ -12,7 +12,7 @@
  */
 
 import { randomUuid } from '@kiki/session-core/util';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { UNSAFE_DataRouterContext } from 'react-router-dom';
 import { placeSessionPath } from '../lib/placeRoutes';
@@ -29,11 +29,18 @@ import {
 
 import {
   buildPromptContent,
+  captureSubmissionKey,
+  discardDraft,
   flushDrafts,
+  materializeDeferredUploads,
   qualifyPlaceDraftKey,
+  readComposerState,
   readDraft,
   readNewSessionDraft,
+  setDraftPersistence,
+  setSessionDraftPersistence,
   stripThreadRefContext,
+  subscribeDraftAppends,
   writeComposerState,
   writeDraft,
   writeNewSessionDraft,
@@ -65,7 +72,7 @@ import {
   subscribeSettings,
 } from '@kiki/session-core/settings';
 import { DEFAULT_AGENT_PROFILE } from './Composer';
-import { applyPendingNewSessionCapabilities, bindPendingNewSessionDraft } from './capabilities/newSessionCapabilities';
+import { applyPendingNewSessionCapabilities, bindPendingNewSessionDraft, currentPendingCapabilityScope } from './capabilities/newSessionCapabilities';
 import { personaDailyDraftKey, personaDailySettingsKey } from './persona/personaNavigation';
 import { usePersonaList } from './persona/usePersonas';
 import { useHost } from '../host';
@@ -97,15 +104,18 @@ import { parseServerPermissionMode } from '../lib/permissionModes';
 
 const DRAFT_KEY = 'new';
 const remoteDraftStorageKey = (scopeId: string) => `kiki.draft.new.${scopeId}`;
+const settingsKeyForScope = (scopeId: string) => scopeId === 'local' ? 'kiki.newSessionDraft' : remoteDraftStorageKey(scopeId);
 
 /**
  * A daily draft keeps its own target and settings. Sharing the /new key would
  * hand persona B the project persona A had picked for its daily conversation.
  */
-function readDailyDraftSettings(storageKey: string): PersistedNewSessionDraft {
+function readDraftSettings(storageKey: string, storage: SpaceStorage): PersistedNewSessionDraft {
   if (!readSettings().draftPersistence) return {};
   try {
-    const value = JSON.parse(spaceStorage.getItem(storageKey) ?? '{}') as unknown;
+    const stored = storage.getItem(storageKey);
+    if (stored === null) return {};
+    const value: unknown = JSON.parse(stored);
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
     const record = value as Record<string, unknown>;
     return {
@@ -125,46 +135,22 @@ function readDailyDraftSettings(storageKey: string): PersistedNewSessionDraft {
   }
 }
 
-function writeDailyDraftSettings(storageKey: string, draft: PersistedNewSessionDraft): void {
+function writeDraftSettings(storageKey: string, draft: PersistedNewSessionDraft, storage: SpaceStorage): void {
   if (!readSettings().draftPersistence) return;
   try {
-    spaceStorage.setItem(storageKey, JSON.stringify(draft));
+    storage.setItem(storageKey, JSON.stringify(draft));
   } catch {
     return;
   }
 }
 
-function readScopedNewSessionDraft(scopeId: string): PersistedNewSessionDraft {
-  if (scopeId === 'local' || !readSettings().draftPersistence) return scopeId === 'local' ? readNewSessionDraft() : {};
-  try {
-    const value = JSON.parse(spaceStorage.getItem(remoteDraftStorageKey(scopeId)) ?? '{}') as unknown;
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
-    const record = value as Record<string, unknown>;
-    return {
-      execution: readExecutionChoice(record['execution']),
-      workspaceId: typeof record['workspaceId'] === 'string' ? record['workspaceId'] : undefined,
-      cwd: typeof record['cwd'] === 'string' ? record['cwd'] : undefined,
-      profile: typeof record['profile'] === 'string' ? record['profile'] : undefined,
-      modelOverride: typeof record['modelOverride'] === 'string' ? record['modelOverride'] : undefined,
-      effortOverride: typeof record['effortOverride'] === 'string' ? record['effortOverride'] : undefined,
-      modelFromProfile: typeof record['modelFromProfile'] === 'boolean' ? record['modelFromProfile'] : undefined,
-      effortFromProfile: typeof record['effortFromProfile'] === 'boolean' ? record['effortFromProfile'] : undefined,
-      prefillSource: typeof record['prefillSource'] === 'string' ? record['prefillSource'] : undefined,
-      dismissedPersonaSource: typeof record['dismissedPersonaSource'] === 'string' ? record['dismissedPersonaSource'] : undefined,
-    };
-  } catch {
-    return {};
-  }
+function readScopedNewSessionDraft(scopeId: string, storage: SpaceStorage): PersistedNewSessionDraft {
+  return scopeId === 'local' ? readNewSessionDraft(storage) : readDraftSettings(remoteDraftStorageKey(scopeId), storage);
 }
 
-function writeScopedNewSessionDraft(scopeId: string, draft: PersistedNewSessionDraft): void {
-  if (scopeId === 'local') return writeNewSessionDraft(draft);
-  if (!readSettings().draftPersistence) return;
-  try {
-    spaceStorage.setItem(remoteDraftStorageKey(scopeId), JSON.stringify(draft));
-  } catch {
-    return;
-  }
+function writeScopedNewSessionDraft(scopeId: string, draft: PersistedNewSessionDraft, storage: SpaceStorage): void {
+  if (scopeId === 'local') writeNewSessionDraft(draft, storage);
+  else writeDraftSettings(remoteDraftStorageKey(scopeId), draft, storage);
 }
 
 export interface PersistedCreationIntent {
@@ -189,7 +175,11 @@ function creationIntentStorageKey(scopeKey: string): string {
   return `kiki.draft.new.intent.${scopeKey}`;
 }
 
-export function readPersistedCreationIntent(scopeKey: string, storage: SpaceStorage = spaceStorage): PersistedCreationIntent | undefined {
+export function readPersistedCreationIntent(scopeKey: string, storage: SpaceStorage = spaceStorage, memory?: TemporaryDraft['intents']): PersistedCreationIntent | undefined {
+  if (memory !== undefined) {
+    const intent = memory.get(scopeKey);
+    return intent?.status === 'pending' ? { ...intent, status: 'unknown' } : intent;
+  }
   if (!readSettings().draftPersistence) return undefined;
   try {
     const raw = storage.getItem(creationIntentStorageKey(scopeKey));
@@ -204,6 +194,7 @@ export function readPersistedCreationIntent(scopeKey: string, storage: SpaceStor
       : record['status'] === 'accepted' || record['status'] === 'unknown' || record['status'] === 'conflict'
       ? record['status'] : undefined;
     if (!creationId || !sessionId || !bodyKey || !status) return undefined;
+    if ((record['body'] as SessionCreate | undefined)?.ephemeral === true || (record['handoff'] as FirstSessionMessage | undefined)?.ephemeral === true) return undefined;
     return {
       creationId,
       sessionId,
@@ -221,8 +212,12 @@ export function readPersistedCreationIntent(scopeKey: string, storage: SpaceStor
   }
 }
 
-export function writePersistedCreationIntent(scopeKey: string, intent: PersistedCreationIntent, storage: SpaceStorage = spaceStorage): void {
-  if (!readSettings().draftPersistence) return;
+export function writePersistedCreationIntent(scopeKey: string, intent: PersistedCreationIntent, storage: SpaceStorage = spaceStorage, memory?: TemporaryDraft['intents']): void {
+  if (memory !== undefined) {
+    memory.set(scopeKey, intent);
+    return;
+  }
+  if (intent.body?.ephemeral === true || intent.handoff?.ephemeral === true || !readSettings().draftPersistence) return;
   try {
     storage.setItem(creationIntentStorageKey(scopeKey), JSON.stringify(intent));
   } catch {
@@ -230,7 +225,11 @@ export function writePersistedCreationIntent(scopeKey: string, intent: Persisted
   }
 }
 
-export function clearPersistedCreationIntent(scopeKey: string, storage: SpaceStorage = spaceStorage): void {
+export function clearPersistedCreationIntent(scopeKey: string, storage: SpaceStorage = spaceStorage, memory?: TemporaryDraft['intents']): void {
+  if (memory !== undefined) {
+    memory.delete(scopeKey);
+    return;
+  }
   try {
     storage.removeItem(creationIntentStorageKey(scopeKey));
   } catch {
@@ -259,8 +258,8 @@ function isConflictCreationError(cause: unknown): boolean {
   return false;
 }
 
-function clearScopedNewSessionDraft(scopeId: string, storage: SpaceStorage): void {
-  const key = scopeId === 'local' ? 'kiki.newSessionDraft' : remoteDraftStorageKey(scopeId);
+function clearScopedNewSessionDraft(scopeId: string, storage: SpaceStorage, settingsKey?: string): void {
+  const key = settingsKey ?? settingsKeyForScope(scopeId);
   try { storage.removeItem(key); } catch { return; }
 }
 
@@ -284,12 +283,32 @@ export function isAutoCreatedWorkspace(workspace: WorkspaceCatalogEntry | undefi
   return workspace !== undefined && AUTO_WORKSPACE_NAME.test(workspace.name);
 }
 
-// The temporary choice survives navigating back to /new, but not a window restart.
-let ephemeralForWindow = false;
+interface TemporaryDraft {
+  settings?: PersistedNewSessionDraft;
+  controls?: { readonly permissionMode?: PermissionMode; readonly planMode: boolean; readonly goalObjective: string; readonly worktreeRequested: boolean; readonly selectedPersonaId?: string };
+  readonly intents: Map<string, PersistedCreationIntent>;
+}
 
-/** Test seam: a fresh window's temporary choice. */
+const temporaryDrafts = new Map<string, TemporaryDraft>();
+interface CreationAttachmentDraft {
+  items: readonly ComposerAttachment[];
+  readonly listeners: Set<() => void>;
+}
+const creationAttachments = new Map<string, CreationAttachmentDraft>();
+
+function getCreationAttachmentDraft(key: string): CreationAttachmentDraft {
+  let draft = creationAttachments.get(key);
+  if (draft === undefined) {
+    draft = { items: [], listeners: new Set() };
+    creationAttachments.set(key, draft);
+  }
+  return draft;
+}
+
+/** Test seam: forget the window's volatile creation drafts. */
 export function resetEphemeralChoiceForTests(): void {
-  ephemeralForWindow = false;
+  temporaryDrafts.clear();
+  creationAttachments.clear();
 }
 
 /** One-shot skill activation carried across the /new → /s/:id navigation. */
@@ -313,6 +332,21 @@ function sshOf(attachments: readonly ComposerAttachment[]): readonly SshHostAtta
 /** Everything a message carries: a joined host is session state, not content. */
 function withoutSsh(attachments: readonly ComposerAttachment[]): readonly ComposerAttachment[] {
   return attachments.filter((item) => item.kind !== 'ssh');
+}
+
+function hasDeferredUploads(attachments: readonly ComposerAttachment[] | undefined): boolean {
+  return attachments?.some((item) => item.kind === 'upload' && item.localFile !== undefined && item.fileId === undefined) === true;
+}
+
+async function prepareHandoffUploads(
+  handoff: FirstSessionMessage, targetKey: string, upload: (file: File) => Promise<{ readonly id: string }>,
+): Promise<FirstSessionMessage> {
+  if (handoff.initialSkill !== undefined) {
+    const attachments = await materializeDeferredUploads(handoff.initialSkill.attachments, targetKey, upload);
+    return { ...handoff, initialSkill: { ...handoff.initialSkill, attachments } };
+  }
+  const initialAttachments = await materializeDeferredUploads(handoff.initialAttachments ?? [], targetKey, upload);
+  return { ...handoff, initialAttachments };
 }
 
 /** Build the create-time execution configuration applied before the first handoff runs. */
@@ -478,17 +512,27 @@ export function useNewSessionDraft({
    * personas (or one persona over SSH and locally) never read each other's.
    */
   const dailyPersonaId = isDailyDraft === true ? initialPersona : undefined;
-  const dailySettingsKey = dailyPersonaId === undefined
-    ? undefined
-    : personaDailySettingsKey(scopeId, dailyPersonaId);
-  const draftKey = dailyPersonaId !== undefined
-    ? personaDailyDraftKey(scopeId, dailyPersonaId)
-    : draftScopeId === 'local'
-      ? DRAFT_KEY
-      : draftScopeId.startsWith('local:') || draftScopeId.startsWith('remote:')
-        ? qualifyPlaceDraftKey(draftScopeId, DRAFT_KEY)
-        : `${DRAFT_KEY}:${draftScopeId}`;
-  bindPendingNewSessionDraft({ scopeId, spaceKey, connectionId, draftKey });
+  const dailySettingsKey = dailyPersonaId === undefined ? undefined : personaDailySettingsKey(scopeId, dailyPersonaId);
+  const roleSuffix = dailyPersonaId === undefined && (initialProfile !== undefined || initialPersona !== undefined)
+    ? `:role:${JSON.stringify([initialProfile ?? null, initialPersona ?? null])}` : '';
+  const draftSettingsKey = dailySettingsKey ?? (roleSuffix === '' ? undefined : `${settingsKeyForScope(draftScopeId)}${roleSuffix}`);
+  const baseDraftKey = draftScopeId === 'local' ? DRAFT_KEY
+    : draftScopeId.startsWith('local:') || draftScopeId.startsWith('remote:')
+      ? qualifyPlaceDraftKey(draftScopeId, DRAFT_KEY) : `${DRAFT_KEY}:${draftScopeId}`;
+  const ordinaryDraftKey = dailyPersonaId !== undefined ? personaDailyDraftKey(scopeId, dailyPersonaId) : `${baseDraftKey}${roleSuffix}`;
+  const scopedDraftKey = captureSubmissionKey(ordinaryDraftKey, scopeId);
+  const temporaryDraftKey = `${scopedDraftKey}:temporary:${JSON.stringify([scopeId, spaceKey])}`;
+  const scopeIntentKey = dailySettingsKey ?? `${draftScopeId}${roleSuffix}`;
+  const intentScope = useMemo(() => ({
+    storage: spaceStorage.capture(),
+    active: true,
+    consumed: false,
+    temporary: temporaryDrafts.get(temporaryDraftKey),
+  }), [scopeIntentKey, temporaryDraftKey, spaceKey, connectionId]);
+  const [ephemeral, setEphemeralState] = useState(() => intentScope.temporary !== undefined);
+  const draftKey = ephemeral ? temporaryDraftKey : scopedDraftKey;
+  const capabilityDraftKey = ephemeral ? temporaryDraftKey : ordinaryDraftKey;
+  bindPendingNewSessionDraft({ scopeId, spaceKey, connectionId, draftKey: capabilityDraftKey });
   const navigate = useGuardedNavigate();
   const { t, locale } = useI18n();
   const liveSettings = useSyncExternalStore(
@@ -497,17 +541,39 @@ export function useNewSessionDraft({
     settingsServerSnapshot,
   );
   const settings = useMemo(() => readSettings(), []);
-  const initialRestoredDraft = useMemo(
-    () => (dailySettingsKey === undefined ? readScopedNewSessionDraft(draftScopeId) : readDailyDraftSettings(dailySettingsKey)),
-    [dailySettingsKey, draftScopeId],
-  );
-  const [prefillSource] = useState(() => initialWorkspaceId !== undefined || initialProfile !== undefined
-    ? JSON.stringify([initialWorkspaceId ?? null, initialProfile ?? null, prefillNavigationKey ?? null])
-    : initialRestoredDraft.prefillSource);
+  const initialRestoredDraft = useMemo((): PersistedNewSessionDraft => {
+    if (intentScope.temporary !== undefined) return intentScope.temporary.settings ?? {};
+    if (draftSettingsKey === undefined) return readScopedNewSessionDraft(draftScopeId, intentScope.storage);
+    const restored = readDraftSettings(draftSettingsKey, intentScope.storage);
+    if (roleSuffix === '' || Object.keys(restored).length > 0) return restored;
+    // Preserve the existing manual effort default when opening a role for the first time.
+    // Text, execution, targets and creation receipts never inherit from the shared scratch draft.
+    const ordinary = readScopedNewSessionDraft(draftScopeId, intentScope.storage);
+    return ordinary.effortFromProfile === false ? { effortOverride: ordinary.effortOverride, effortFromProfile: false } : {};
+  }, [draftSettingsKey, draftScopeId, intentScope, roleSuffix]);
+  const [prefillSource] = useState(() => intentScope.temporary !== undefined
+    ? initialRestoredDraft.prefillSource
+    : initialWorkspaceId !== undefined || initialProfile !== undefined
+      ? JSON.stringify([initialWorkspaceId ?? null, initialProfile ?? null, prefillNavigationKey ?? null])
+      : initialRestoredDraft.prefillSource);
   const applyPrefill = prefillSource !== initialRestoredDraft.prefillSource;
 
-  const [draft, setDraft] = useState('');
-  const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([]);
+  const [draft, setDraft] = useState(() => readDraft(draftKey));
+  // An image read belongs to this draft, not the Composer mount that started it.
+  const attachmentDraft = useMemo(() => getCreationAttachmentDraft(temporaryDraftKey), [temporaryDraftKey]);
+  const subscribeAttachments = useCallback((listener: () => void) => {
+    attachmentDraft.listeners.add(listener);
+    return () => { attachmentDraft.listeners.delete(listener); };
+  }, [attachmentDraft]);
+  const readAttachments = useCallback(() => attachmentDraft.items, [attachmentDraft]);
+  const attachments = useSyncExternalStore(subscribeAttachments, readAttachments, readAttachments);
+  const setAttachments = useCallback((action: SetStateAction<readonly ComposerAttachment[]>) => {
+    if (creationAttachments.get(temporaryDraftKey) !== attachmentDraft) return;
+    const next = typeof action === 'function' ? action(attachmentDraft.items) : action;
+    if (next === attachmentDraft.items) return;
+    attachmentDraft.items = next;
+    for (const listener of attachmentDraft.listeners) listener();
+  }, [attachmentDraft, temporaryDraftKey]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [creationPending, setCreationPending] = useState(false);
@@ -518,36 +584,17 @@ export function useNewSessionDraft({
   const [cwd, setCwd] = useState(
     applyPrefill && initialWorkspaceId !== undefined ? '' : (initialRestoredDraft.cwd ?? ''),
   );
-  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(settings.defaultPermissionMode);
+  const [permissionMode, setPermissionModeState] = useState<PermissionMode>(intentScope.temporary?.controls?.permissionMode ?? settings.defaultPermissionMode);
   const setPermissionMode = useCallback((mode: PermissionMode) => {
     permissionTouched.current = true;
     setPermissionModeState(mode);
   }, []);
-  const [planMode, setPlanMode] = useState(settings.defaultPlanMode);
-  const [goalObjective, setGoalObjective] = useState('');
+  const [planMode, setPlanMode] = useState(intentScope.temporary?.controls?.planMode ?? settings.defaultPlanMode);
+  const [goalObjective, setGoalObjective] = useState(intentScope.temporary?.controls?.goalObjective ?? '');
   // Never persisted: every new draft starts in the current checkout.
-  const [worktreeRequested, setWorktreeRequested] = useState(false);
-  // Remembered for this window only, so a new window never starts temporary
-  // without the user choosing it again.
-  const [ephemeral, setEphemeralState] = useState(ephemeralForWindow);
+  const [worktreeRequested, setWorktreeRequested] = useState(intentScope.temporary?.controls?.worktreeRequested ?? false);
   const [privateSession, setPrivateSessionState] = useState(false);
-  const privateTouched = useRef(false);
-  const setEphemeral = useCallback((value: boolean) => {
-    ephemeralForWindow = value;
-    setEphemeralState(value);
-    if (value) {
-      privateTouched.current = true;
-      setPrivateSessionState(false);
-    }
-  }, []);
-  const setPrivateSession = useCallback((value: boolean) => {
-    privateTouched.current = true;
-    setPrivateSessionState(value);
-    if (value) {
-      ephemeralForWindow = false;
-      setEphemeralState(false);
-    }
-  }, []);
+  const privateTouched = useRef(ephemeral);
   const [modelOverride, setModelOverrideState] = useState(() =>
     resolveSessionModelOverride(initialRestoredDraft.modelOverride),
   );
@@ -576,7 +623,8 @@ export function useNewSessionDraft({
   // The persona bound at creation. Kept for this window only (like the
   // temporary choice); `?persona=` prefills it from the Personas page.
   const personaPrefillSource = initialPersona === undefined ? undefined : JSON.stringify([initialPersona, prefillNavigationKey ?? null]);
-  const restoredPersona = personaPrefillSource !== undefined && initialRestoredDraft.dismissedPersonaSource === personaPrefillSource ? undefined : initialPersona;
+  const restoredPersona = intentScope.temporary?.controls !== undefined ? intentScope.temporary.controls.selectedPersonaId
+    : personaPrefillSource !== undefined && initialRestoredDraft.dismissedPersonaSource === personaPrefillSource ? undefined : initialPersona;
   const [dismissedPersonaSource, setDismissedPersonaSource] = useState(initialRestoredDraft.dismissedPersonaSource);
   const [selectedPersonaId, setSelectedPersonaId] = useState<string | undefined>(restoredPersona);
   const [persona, setPersonaState] = useState<PersonaSnapshot | undefined>(undefined);
@@ -592,10 +640,6 @@ export function useNewSessionDraft({
     const summary = personaListQuery.data.find((item) => item.id === selectedPersonaId);
     const shouldBePrivate = summary?.hidden === true;
     setPrivateSessionState(shouldBePrivate);
-    if (shouldBePrivate) {
-      ephemeralForWindow = false;
-      setEphemeralState(false);
-    }
   }, [selectedPersonaId, personaListQuery.data]);
   const [selectionRevision, setSelectionRevision] = useState(0);
   const [profileCatalogTransitionPending, setProfileCatalogTransitionPending] = useState(false);
@@ -612,7 +656,7 @@ export function useNewSessionDraft({
   const effortTouched = useRef(!effortOverrideFromProfile.current && initialRestoredDraft.effortOverride !== undefined);
   const modelChoiceRevision = useRef(0);
   const effortChoiceRevision = useRef(0);
-  const permissionTouched = useRef(false);
+  const permissionTouched = useRef(intentScope.temporary?.controls?.permissionMode !== undefined);
 
   // Shares App's metadata catalog without waiting for session counts or Git.
   // A failed read is still distinct from a home with no workspaces yet.
@@ -734,8 +778,15 @@ export function useNewSessionDraft({
 
   useEffect(() => {
     setDraft(readDraft(draftKey));
-    return () => { flushDrafts(); };
-  }, [draftKey]);
+    const unsubscribe = subscribeDraftAppends((key, appendedAttachments) => {
+      if (intentScope.consumed || (key !== draftKey && key !== capabilityDraftKey)) return;
+      setDraft(readDraft(draftKey));
+      if (appendedAttachments !== undefined && appendedAttachments.length > 0) {
+        setAttachments((current) => [...current, ...appendedAttachments]);
+      }
+    });
+    return () => { unsubscribe(); flushDrafts(); };
+  }, [capabilityDraftKey, draftKey, intentScope, setAttachments]);
 
   const setModelOverride = useCallback((model: string | undefined) => {
     modelOverrideFromPersona.current = false;
@@ -837,22 +888,8 @@ export function useNewSessionDraft({
   }, [agentProfile, execution.profile_file, execution.executor, agentProfileCatalogMode, agentProfilesQuery.data, agentProfilesQuery.isSuccess, agentProfilesQuery.isPending, fileProfile, filePreviewQuery.isSuccess, filePreviewQuery.isPending]);
 
   useEffect(() => {
-    if (dailySettingsKey !== undefined) {
-      writeDailyDraftSettings(dailySettingsKey, {
-        execution,
-        workspaceId: workspaceId || effectiveWorkspace?.id,
-        cwd,
-        profile: agentProfile,
-        modelOverride: modelOverrideFromPersona.current ? undefined : modelOverride,
-        effortOverride: effortOverrideFromPersona.current ? undefined : effectiveEffort,
-        modelFromProfile: modelOverrideFromProfile.current || modelOverrideFromPersona.current,
-        effortFromProfile: !effortTouched.current,
-        prefillSource,
-        dismissedPersonaSource,
-      });
-      return;
-    }
-    writeScopedNewSessionDraft(draftScopeId, {
+    if (intentScope.consumed) return;
+    const draftSettings: PersistedNewSessionDraft = {
       execution,
       workspaceId: workspaceId || effectiveWorkspace?.id,
       cwd,
@@ -863,8 +900,19 @@ export function useNewSessionDraft({
       effortFromProfile: !effortTouched.current,
       prefillSource,
       dismissedPersonaSource,
-    });
-  }, [dailySettingsKey, draftScopeId, workspaceId, effectiveWorkspace?.id, cwd, agentProfile, execution, modelOverride, effectiveEffort, selectionRevision, prefillSource, dismissedPersonaSource]);
+    };
+    if (intentScope.temporary !== undefined) {
+      intentScope.temporary.settings = draftSettings;
+      intentScope.temporary.controls = {
+        permissionMode: permissionTouched.current ? permissionMode : undefined,
+        planMode, goalObjective, worktreeRequested, selectedPersonaId,
+      };
+    } else if (draftSettingsKey !== undefined) {
+      writeDraftSettings(draftSettingsKey, draftSettings, intentScope.storage);
+    } else {
+      writeScopedNewSessionDraft(draftScopeId, draftSettings, intentScope.storage);
+    }
+  }, [draftSettingsKey, draftScopeId, intentScope, ephemeral, workspaceId, effectiveWorkspace?.id, cwd, agentProfile, execution, modelOverride, effectiveEffort, selectionRevision, prefillSource, dismissedPersonaSource, permissionMode, planMode, goalObjective, worktreeRequested, selectedPersonaId]);
 
   // A daily draft starts in the persona's own workspace when the persona names
   // one and the user has not already chosen for this draft. A directory the
@@ -890,9 +938,11 @@ export function useNewSessionDraft({
   }, [cwd, dailyPersonaId, persona, workspaceId, workspaces, workspacesReady]);
 
   const updateDraft = useCallback((text: string) => {
-    setDraft(text);
-    writeDraft(draftKey, text);
-  }, [draftKey]);
+    if (intentScope.consumed) return;
+    const writeKey = intentScope.temporary !== undefined || temporaryDrafts.has(temporaryDraftKey) ? temporaryDraftKey : scopedDraftKey;
+    writeDraft(writeKey, text);
+    if (intentScope.active) setDraft(text);
+  }, [intentScope, scopedDraftKey, temporaryDraftKey]);
 
   const fromFile = execution.profile_file !== undefined;
   const nativeExecution = isNativeExecutor(execution.executor);
@@ -942,7 +992,6 @@ export function useNewSessionDraft({
     planMode,
     goalObjective,
     worktree,
-    ephemeral,
     privateSession,
     persona,
   });
@@ -960,14 +1009,11 @@ export function useNewSessionDraft({
     planMode,
     goalObjective,
     worktree,
-    ephemeral,
     privateSession,
     persona,
   };
 
-  const scopeIntentKey = dailySettingsKey ?? draftScopeId;
-  const intentScope = useMemo(() => ({ storage: spaceStorage.capture(), active: true }), [scopeIntentKey, spaceKey, connectionId]);
-  const initialIntent = useMemo(() => readPersistedCreationIntent(scopeIntentKey, intentScope.storage), [scopeIntentKey, intentScope]);
+  const initialIntent = useMemo(() => readPersistedCreationIntent(scopeIntentKey, intentScope.storage, intentScope.temporary?.intents), [scopeIntentKey, intentScope]);
 
   const selectionReady = !selectionBlocked && !personaPending && !unresolvedPersona;
   const createdForRetry = useRef<PersistedCreationIntent | undefined>(initialIntent);
@@ -978,10 +1024,49 @@ export function useNewSessionDraft({
     intent?.status === 'accepted' ? t('new.creationAccepted')
       : intent?.status === 'unknown' ? t('new.creationUnknown') : null, [t]);
   const [creationNotice, setCreationNotice] = useState<string | null>(() => noticeForIntent(initialIntent));
-  const [hasPreviousCreation, setHasPreviousCreation] = useState(() => readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage) !== undefined);
+  const [hasPreviousCreation, setHasPreviousCreation] = useState(() => readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage, intentScope.temporary?.intents) !== undefined);
   const creationIntent = useRef<CreationWait | undefined>(undefined);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
+  const setEphemeral = useCallback((value: boolean) => {
+    if (intentScope.consumed || creationIntent.current !== undefined || createdForRetry.current !== undefined) return;
+    const wasTemporary = intentScope.temporary !== undefined;
+    if (value === wasTemporary) return;
+    const fromKey = wasTemporary ? temporaryDraftKey : scopedDraftKey;
+    const toKey = value ? temporaryDraftKey : scopedDraftKey;
+    const chrome = readComposerState(fromKey);
+    if (value) {
+      intentScope.temporary = { intents: new Map() };
+      temporaryDrafts.set(temporaryDraftKey, intentScope.temporary);
+      setDraftPersistence(temporaryDraftKey, 'temporary');
+      clearScopedNewSessionDraft(draftScopeId, intentScope.storage, draftSettingsKey);
+      privateTouched.current = true;
+      setPrivateSessionState(false);
+    } else {
+      // Another window may have started an ordinary creation for this same slot.
+      if (readPersistedCreationIntent(scopeIntentKey, intentScope.storage) !== undefined) return;
+      intentScope.temporary = undefined;
+      temporaryDrafts.delete(temporaryDraftKey);
+    }
+    writeDraft(toKey, readDraft(fromKey));
+    writeComposerState(toKey, {
+      ...chrome,
+      attachments: chrome.attachments ?? [], annotations: chrome.annotations ?? [],
+      permissionMode: chrome.permissionMode, planMode: chrome.planMode,
+      planGate: chrome.planGate, goalObjective: chrome.goalObjective,
+      modelOverride: chrome.modelOverride, effortOverride: chrome.effortOverride,
+    });
+    discardDraft(fromKey, false);
+    setHasPreviousCreation(readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage, intentScope.temporary?.intents) !== undefined);
+    setEphemeralState(value);
+  }, [draftSettingsKey, draftScopeId, intentScope, scopedDraftKey, scopeIntentKey, temporaryDraftKey]);
+  const setPrivateSession = useCallback((value: boolean) => {
+    if (intentScope.consumed || creationIntent.current !== undefined || createdForRetry.current !== undefined) return;
+    if (value) {
+      setEphemeral(false);
+      if (intentScope.temporary !== undefined) return;
+    }
+    privateTouched.current = true;
+    setPrivateSessionState(value);
+  }, [intentScope, setEphemeral]);
 
   useEffect(() => {
     intentScope.active = true;
@@ -998,12 +1083,12 @@ export function useNewSessionDraft({
   }, [intentScope]);
   useEffect(() => {
     if (creationIntent.current !== undefined) return;
-    const saved = readPersistedCreationIntent(scopeIntentKey, intentScope.storage);
+    const saved = readPersistedCreationIntent(scopeIntentKey, intentScope.storage, intentScope.temporary?.intents);
     createdForRetry.current = saved;
     setCreatedSessionId(saved?.status === 'accepted' || saved?.status === 'unknown' ? saved.sessionId : undefined);
     setCreationNotice(noticeForIntent(saved));
     setError(saved?.error ?? null);
-    setHasPreviousCreation(readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage) !== undefined);
+    setHasPreviousCreation(readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage, intentScope.temporary?.intents) !== undefined);
   }, [scopeIntentKey, intentScope, noticeForIntent]);
   const cancelCreation = useCallback(() => {
     if (creationIntent.current === undefined) return;
@@ -1016,7 +1101,7 @@ export function useNewSessionDraft({
   }, [t]);
   const dismissCreationIntent = useCallback(() => {
     if (creationIntent.current !== undefined) return;
-    clearPersistedCreationIntent(scopeIntentKey, intentScope.storage);
+    clearPersistedCreationIntent(scopeIntentKey, intentScope.storage, intentScope.temporary?.intents);
     createdForRetry.current = undefined;
     setCreatedSessionId(undefined);
     setCreationNotice(null);
@@ -1026,6 +1111,7 @@ export function useNewSessionDraft({
   const checkCreation = useCallback(async () => {
     const pending = createdForRetry.current;
     if (pending === undefined || checkingCreation || creationIntent.current !== undefined) return;
+    const intentMemory = intentScope.temporary?.intents;
     setCheckingCreation(true);
     try {
       const receipt = await client.getSessionCreation(pending.creationId);
@@ -1048,7 +1134,7 @@ export function useNewSessionDraft({
         error: receipt.failure?.message,
       };
       createdForRetry.current = next;
-      writePersistedCreationIntent(scopeIntentKey, next, intentScope.storage);
+      writePersistedCreationIntent(scopeIntentKey, next, intentScope.storage, intentMemory);
       setCreatedSessionId(next.status === 'accepted' ? next.sessionId : undefined);
       setCreationNotice(noticeForIntent(next));
       setError(next.error ?? null);
@@ -1095,7 +1181,7 @@ export function useNewSessionDraft({
     goalObjectiveOverride?: string;
   }, recovery?: { openOnly?: boolean }) => {
     const context = sendContextRef.current;
-    if (creationIntent.current !== undefined) return;
+    if (intentScope.consumed || creationIntent.current !== undefined) return;
     const trimmedCwd = context.cwd.trim();
     // A free-text cwd must be an absolute path — a relative one would be
     // resolved against the server's own cwd and silently land elsewhere.
@@ -1117,7 +1203,7 @@ export function useNewSessionDraft({
       effortTouched: effortTouched.current,
       permissionTouched: permissionTouched.current,
       worktree: context.worktree,
-      ephemeral: context.ephemeral || undefined,
+      ephemeral: intentScope.temporary !== undefined || undefined,
       private: context.privateSession || undefined,
       persona: context.persona?.definition.id,
       personaHome: isDailyDraft,
@@ -1140,7 +1226,7 @@ export function useNewSessionDraft({
       ...bodyWithoutCreation,
       creation_id: creationId,
     };
-    const frozenHandoff: FirstSessionMessage = retry?.handoff ?? {
+    let frozenHandoff: FirstSessionMessage = retry?.handoff ?? {
       ...handoff,
       initialPromptId: `new-session:${creationId}`,
       model: sendsLegacyControl(context.execution, 'model', modelTouched.current) ? context.modelOverride : undefined,
@@ -1149,7 +1235,7 @@ export function useNewSessionDraft({
       planMode: context.planMode,
       goalObjective: handoff.goalObjectiveOverride ?? context.goalObjective,
       appendTiming: readSettings().defaultAppendTiming,
-      ephemeral: context.ephemeral,
+      ephemeral: intentScope.temporary !== undefined,
       personaGreetingReply: handoff.initialPrompt !== undefined && hasGreeting(context.persona) ? true : undefined,
       execution: context.execution,
     };
@@ -1158,7 +1244,10 @@ export function useNewSessionDraft({
     const intent: CreationWait = { cancelled: false };
     const stoppedWaiting = new Promise<void>((resolve) => { intent.stopWaiting = resolve; });
     creationIntent.current = intent;
-    const submittedDraft = draftRef.current;
+    const temporary = intentScope.temporary;
+    const intentMemory = temporary?.intents;
+    const submittedDraftKey = temporary !== undefined ? temporaryDraftKey : scopedDraftKey;
+    const submittedDraft = readDraft(submittedDraftKey);
     if (trimmedCwd === '') {
       const explicitId = (context.workspaceId !== '' && context.workspaceId !== AUTO_WORKSPACE_ID) ? context.workspaceId : undefined;
       setWorkspaceId(explicitId ?? context.effectiveWorkspace?.id ?? AUTO_WORKSPACE_ID);
@@ -1173,29 +1262,44 @@ export function useNewSessionDraft({
     };
     const saveOutcome = () => {
       if (intentScope.active && createdForRetry.current?.creationId !== creationId) {
-        if (outcome !== undefined) writePersistedCreationIntent(`${scopeIntentKey}:previous:${creationId}`, outcome, intentScope.storage);
+        if (outcome !== undefined) writePersistedCreationIntent(`${scopeIntentKey}:previous:${creationId}`, outcome, intentScope.storage, intentMemory);
         return;
       }
-      const saved = readPersistedCreationIntent(scopeIntentKey, intentScope.storage);
+      const saved = readPersistedCreationIntent(scopeIntentKey, intentScope.storage, intentMemory);
       if (saved !== undefined && (saved.creationId !== creationId || (saved.status === 'accepted' && outcome?.status !== 'accepted'))) return;
       if (!intentScope.active && saved?.creationId !== creationId) return;
-      if (outcome === undefined) clearPersistedCreationIntent(scopeIntentKey, intentScope.storage);
-      else writePersistedCreationIntent(scopeIntentKey, outcome, intentScope.storage);
+      if (outcome === undefined) clearPersistedCreationIntent(scopeIntentKey, intentScope.storage, intentMemory);
+      else writePersistedCreationIntent(scopeIntentKey, outcome, intentScope.storage, intentMemory);
       if (intentScope.active) createdForRetry.current = outcome;
     };
-    createdForRetry.current = outcome;
-    flushDrafts();
-    writePersistedCreationIntent(scopeIntentKey, {
-      ...outcome,
-      status: outcome.status === 'accepted' ? 'accepted' : 'pending',
-    }, intentScope.storage);
-
-    const creation = (retry !== undefined && retry.status === 'accepted')
-      ? Promise.resolve({ id: retry.sessionId })
-      : client.createSession(body);
+    let creationStarted = false;
+    const startCreation = () => {
+      creationStarted = true;
+      const pending = { ...outcome!, handoff: frozenHandoff };
+      outcome = pending;
+      createdForRetry.current = pending;
+      flushDrafts();
+      writePersistedCreationIntent(scopeIntentKey, {
+        ...pending,
+        status: pending.status === 'accepted' ? 'accepted' : 'pending',
+      }, intentScope.storage, intentMemory);
+      return retry?.status === 'accepted' ? Promise.resolve({ id: retry.sessionId }) : client.createSession(body);
+    };
+    // A draft switched back to ordinary may still carry an in-memory PDF.
+    // Stage it before journaling the ordinary create so the journal has usable file ids after reload.
+    const creation = frozenHandoff.ephemeral !== true && hasDeferredUploads(frozenHandoff.initialSkill?.attachments ?? frozenHandoff.initialAttachments)
+      ? prepareHandoffUploads(frozenHandoff, JSON.stringify([scopeId, spaceKey]), (file) => client.uploadFile(file))
+        .then((prepared) => {
+          if (intent.cancelled || !intentScope.active || creationIntent.current !== intent) return undefined;
+          frozenHandoff = prepared;
+          return startCreation();
+        })
+      : startCreation();
     const operation = creation
       .then(async (session) => {
+        if (session === undefined) return;
         outcome = { ...outcome!, sessionId: session.id, status: 'accepted' };
+        if (intentScope.active) setSessionDraftPersistence(scopeId, session.id, frozenHandoff.ephemeral === true ? 'temporary' : 'saved');
         saveOutcome();
         void queryClient.invalidateQueries({ queryKey: ['workspaces'] });
         void queryClient.invalidateQueries({ queryKey: ['sessions'] });
@@ -1206,6 +1310,14 @@ export function useNewSessionDraft({
           setCreationNotice(noticeForIntent(outcome));
           return;
         }
+        if (hasDeferredUploads(frozenHandoff.initialSkill?.attachments ?? frozenHandoff.initialAttachments)) {
+          frozenHandoff = await prepareHandoffUploads(frozenHandoff, JSON.stringify([scopeId, spaceKey, session.id]),
+            (file) => client.uploadFile(file, session.id));
+          if (intent.cancelled || !intentScope.active || createdForRetry.current?.creationId !== creationId) return;
+          outcome = { ...outcome, handoff: frozenHandoff };
+          saveOutcome();
+        }
+        handoff = { ...frozenHandoff, sshHosts: outcome.sshHosts };
         // Hosts preselected on /new become session resources before anything
         // is sent: the real PUT lands first, and a failure here aborts the
         // navigation instead of delivering a first message that believes it
@@ -1223,12 +1335,10 @@ export function useNewSessionDraft({
           }
         }
         if (intent.cancelled) return;
-        await applyPendingNewSessionCapabilities(client, session.id, { scopeId, spaceKey, connectionId, draftKey });
+        await applyPendingNewSessionCapabilities(client, session.id, { scopeId, spaceKey, connectionId, draftKey: capabilityDraftKey });
         if (intent.cancelled) return;
 
-        // Persist the first prompt or skill into the new session's own draft before clearing /new,
-        // so that if activation, navigation, or target mounting stalls and the user refreshes,
-        // SessionView can safely recover the initial prompt and attachments from Draft(session.id).
+        // Stage the recovery copy before navigation, using the new session's storage policy.
         const recoveryText = handoff.initialSkill !== undefined
           ? (handoff.initialSkill.userInput ?? `/${handoff.initialSkill.name}${handoff.initialSkill.args === '' ? '' : ` ${handoff.initialSkill.args}`}`)
           : handoff.initialPrompt === undefined
@@ -1252,7 +1362,7 @@ export function useNewSessionDraft({
           execution: frozenHandoff.execution,
         });
         if (readFirstSessionMessage(scopeId, session.id) === undefined) {
-          writeFirstSessionMessage(scopeId, session.id, { message: frozenHandoff, status: 'ready' }, intentScope.storage);
+          writeFirstSessionMessage(scopeId, session.id, { message: frozenHandoff, status: 'ready' }, intentScope.storage, captureSubmissionKey(sessionDraftKey, scopeId));
         }
 
         // Creation already confirmed this target in this connection scope.
@@ -1261,10 +1371,9 @@ export function useNewSessionDraft({
         queryClient.setQueryData(['session', session.id], session);
         const targetPath = placeSessionPath(scopeId, session.id);
         const navigateToSession = (onCancel: () => void) => navigate(targetPath, {
-          state: {
-            createdSession: { id: session.id, scopeId },
-            ...frozenHandoff,
-          },
+          state: frozenHandoff.ephemeral === true
+            ? { createdSession: { id: session.id, scopeId }, ephemeral: true }
+            : { createdSession: { id: session.id, scopeId }, ...frozenHandoff },
           replace: false,
         }, onCancel);
         const navigated = await new Promise<boolean>((resolve, reject) => {
@@ -1309,13 +1418,29 @@ export function useNewSessionDraft({
           }
           return;
         }
-        if (readDraft(draftKey) === submittedDraft) writeDraft(draftKey, '');
-        clearPersistedCreationIntent(scopeIntentKey, intentScope.storage);
-        clearScopedNewSessionDraft(draftScopeId, intentScope.storage);
+        if (creationAttachments.get(temporaryDraftKey) === attachmentDraft) creationAttachments.delete(temporaryDraftKey);
+        if (temporary !== undefined) {
+          intentScope.consumed = true;
+          temporaryDrafts.delete(temporaryDraftKey);
+          if (currentPendingCapabilityScope({ scopeId, spaceKey, connectionId }).draftKey === temporaryDraftKey) {
+            bindPendingNewSessionDraft({ scopeId, spaceKey, connectionId, draftKey: ordinaryDraftKey });
+          }
+          discardDraft(submittedDraftKey, false);
+          temporary.intents.clear();
+          if (intentScope.active) setEphemeralState(false);
+        } else {
+          if (readDraft(submittedDraftKey) === submittedDraft) writeDraft(submittedDraftKey, '');
+          clearPersistedCreationIntent(scopeIntentKey, intentScope.storage);
+          clearScopedNewSessionDraft(draftScopeId, intentScope.storage, draftSettingsKey);
+        }
         if (intentScope.active) createdForRetry.current = undefined;
       })
       .catch((error: unknown) => {
         const message = errorText(locale, error);
+        if (!creationStarted) {
+          if (intentScope.active && creationIntent.current === intent) setError(message);
+          return;
+        }
         if (outcome?.status === 'accepted') {
           // A later SSH, capability or navigation failure cannot undo creation.
           outcome = { ...outcome, error: message };
@@ -1347,7 +1472,7 @@ export function useNewSessionDraft({
         if (intent.cancelled) setCreationNotice(noticeForIntent(createdForRetry.current));
       });
     return Promise.race([operation, stoppedWaiting]);
-  }, [checkCreation, client, connectionId, draftKey, draftScopeId, intentScope, locale, router, scopeId, scopeIntentKey, spaceKey, sshLabel, navigate, noticeForIntent, queryClient, t]);
+  }, [attachmentDraft, capabilityDraftKey, checkCreation, client, connectionId, draftSettingsKey, draftScopeId, intentScope, locale, router, ordinaryDraftKey, scopedDraftKey, scopeId, scopeIntentKey, spaceKey, sshLabel, navigate, noticeForIntent, queryClient, t, temporaryDraftKey]);
   creationActions.current.resume = (openOnly) => {
     const retry = createdForRetry.current;
     if (retry === undefined) return;
@@ -1367,21 +1492,23 @@ export function useNewSessionDraft({
     // already exists as a session; keeping it as "previous" left a permanent
     // restore entry after the conversation had been opened.
     if (previous !== undefined && previous.status !== 'accepted') {
-      writePersistedCreationIntent(`${scopeIntentKey}:previous:${previous.creationId}`, previous, intentScope.storage);
-      writePersistedCreationIntent(`${scopeIntentKey}:previous`, previous, intentScope.storage);
+      const intentMemory = intentScope.temporary?.intents;
+      writePersistedCreationIntent(`${scopeIntentKey}:previous:${previous.creationId}`, previous, intentScope.storage, intentMemory);
+      writePersistedCreationIntent(`${scopeIntentKey}:previous`, previous, intentScope.storage, intentMemory);
       setHasPreviousCreation(true);
     }
     dismissCreationIntent();
   }, [dismissCreationIntent, intentScope, scopeIntentKey]);
   const restorePreviousCreation = useCallback(() => {
     if (creationIntent.current !== undefined) return;
-    const archived = readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage);
+    const intentMemory = intentScope.temporary?.intents;
+    const archived = readPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage, intentMemory);
     if (archived === undefined) return;
-    const previous = readPersistedCreationIntent(`${scopeIntentKey}:previous:${archived.creationId}`, intentScope.storage) ?? archived;
+    const previous = readPersistedCreationIntent(`${scopeIntentKey}:previous:${archived.creationId}`, intentScope.storage, intentMemory) ?? archived;
     const current = createdForRetry.current;
-    if (current !== undefined) writePersistedCreationIntent(`${scopeIntentKey}:previous`, current, intentScope.storage);
-    else clearPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage);
-    writePersistedCreationIntent(scopeIntentKey, previous, intentScope.storage);
+    if (current !== undefined) writePersistedCreationIntent(`${scopeIntentKey}:previous`, current, intentScope.storage, intentMemory);
+    else clearPersistedCreationIntent(`${scopeIntentKey}:previous`, intentScope.storage, intentMemory);
+    writePersistedCreationIntent(scopeIntentKey, previous, intentScope.storage, intentMemory);
     createdForRetry.current = previous;
     setHasPreviousCreation(current !== undefined);
     setCreatedSessionId(previous.status === 'accepted' || previous.status === 'unknown' ? previous.sessionId : undefined);
@@ -1398,7 +1525,7 @@ export function useNewSessionDraft({
       readonly skills?: readonly PromptSkillActivation[];
     },
   ) => {
-    if (buildPromptContent(text, composerAttachments, options?.presentation) === null) return;
+    if (!hasDeferredUploads(composerAttachments) && buildPromptContent(text, composerAttachments, options?.presentation) === null) return;
     if (options?.goalObjective !== undefined) setGoalObjective(options.goalObjective);
     return createThenNavigate({
       initialPrompt: text,
@@ -1620,6 +1747,7 @@ export function useNewSessionDraft({
     dailyPersonaName: dailyPersonaId !== undefined && persona?.definition.id === dailyPersonaId ? persona.definition.name : undefined,
     draft,
     attachments,
+    attachmentScopeKey: temporaryDraftKey,
     busy,
     creationPending,
     creationNotice,

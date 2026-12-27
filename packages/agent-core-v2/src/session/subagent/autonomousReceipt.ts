@@ -235,6 +235,7 @@ async function returnReceipt(child: IAgentScopeHandle, parentId: string, receipt
   const failure = receipt.outcome === 'cancelled' ? receipt.error ?? 'terminated' : receipt.outcome === 'failed' ? result : undefined;
   if (!branch) await retry(() => metadata.updateAgent(child.id, (current) => acknowledgeResumeOutcome({
     ...current, status: receipt.outcome ?? 'completed', taskId, completedAt: receipt.endedAt,
+    taskOutcomeTurn: { taskId, turnId: receipt.turnId },
     resultSummary: failure === undefined ? result : undefined, usage,
     contextTokens: contextTokens ?? current.contextTokens,
     toolCallCount: toolCallCount ?? current.toolCallCount,

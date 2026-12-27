@@ -23,7 +23,7 @@
  * filter and view menus are bottom sheets (ActionSheet) instead.
  */
 
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Popover } from '@base-ui/react/popover';
 import { useInfiniteQuery, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
@@ -89,6 +89,8 @@ import {
   readDesktopPrefs,
   readLastSessionId,
   roomSeenKey,
+  subscribeTemporaryInbox,
+  temporaryInboxSnapshot,
   setRailPluginPinned,
   shownPinnedNavItems,
   writeLayoutPreferences,
@@ -1911,9 +1913,18 @@ export function Sidebar({
       return { needsYou: badgeNeedsYou, unread: badgeUnread, total: badgeTotal, label: activityLabel };
     }
     const localBuilt = buildConversationInbox(personaSessions ?? sessions, rooms, seen);
-    const localNeeds = localBuilt.needsYou.length;
-    const localUnr = localBuilt.unread.length;
-    const localTot = localBuilt.total;
+    let localNeeds = localBuilt.needsYou.length;
+    let localUnr = localBuilt.unread.length;
+    let localTot = localBuilt.total;
+    // Temporary conversations never enter the paged list the local model is
+    // built from, so their share comes from the inbox itself.
+    for (const item of unifiedInbox.active) {
+      if (item.ephemeral !== true || item.spaceKey !== effectiveLocalSpaceKey || item.triageClass !== 'active') continue;
+      if (item.needsYou) localNeeds += 1;
+      else if (item.unread) localUnr += 1;
+      else continue;
+      localTot += 1;
+    }
     const localLbl = localTot === 0
       ? t('sidebar.activityAria')
       : localNeeds === localTot
@@ -1925,6 +1936,7 @@ export function Sidebar({
     badgeNeedsYou,
     badgeTotal,
     badgeUnread,
+    effectiveLocalSpaceKey,
     personaSessions,
     railDocked,
     rooms,
@@ -1935,6 +1947,7 @@ export function Sidebar({
     spaceScope,
     t,
     tp,
+    unifiedInbox.active,
   ]);
 
   const locationPathnameRef = useRef(location.pathname);
@@ -1944,7 +1957,7 @@ export function Sidebar({
     ref: ConversationRef,
     cursor: { readonly epoch?: string; readonly seq: number },
     href: string,
-    options?: { readonly pinItem?: UnifiedInboxItem },
+    options?: { readonly pinItem?: UnifiedInboxItem; readonly temporary?: boolean },
   ) => {
     const sameSpace = ref.spaceKey === currentSpaceKey || ref.spaceKey === effectiveLocalSpaceKey;
     const isRemoteTarget = ref.spaceKey.startsWith('remote:');
@@ -1955,7 +1968,12 @@ export function Sidebar({
       && isOtherLocalSubspace
       && host.openSpace !== undefined
       && launchWindowMode(readDesktopPrefs().windowMode) === 'windows';
-    const handle = beginExplicitConversationOpen(ref, cursor, { syncLegacy: sameSpace && !isRemoteTarget });
+    // A temporary conversation's read mark must never reach local storage.
+    const temporary = options?.temporary === true || options?.pinItem?.ephemeral === true;
+    const handle = beginExplicitConversationOpen(ref, cursor, {
+      persistence: temporary ? 'temporary' : 'saved',
+      syncLegacy: sameSpace && !isRemoteTarget,
+    });
     if (options?.pinItem !== undefined && !opensSeparateWindow) {
       inboxTriage.pinViewingItem(options.pinItem);
     } else {
@@ -2005,6 +2023,7 @@ export function Sidebar({
       { spaceKey: targetSpaceKey, kind: 'session', id: session.id },
       sessionAttentionCursor(session),
       `/s/${encodeURIComponent(session.id)}`,
+      { temporary: session.ephemeral === true },
     );
   }, [currentSpaceKey, openConversation]);
 
@@ -3298,12 +3317,16 @@ export function Sidebar({
         : 15_000,
     enabled: inert !== true && showLocalEphemeralSessions,
   });
-  const ephemeralSessions = useMemo(
-    () => (showLocalEphemeralSessions && Array.isArray(ephemeralQuery.data?.pages)
-      ? ephemeralQuery.data.pages.flatMap((page) => (Array.isArray(page?.items) ? page.items : []))
-      : EMPTY_SESSIONS),
-    [ephemeralQuery.data, showLocalEphemeralSessions],
-  );
+  const ephemeralSessions = useMemo(() => {
+    if (!showLocalEphemeralSessions || !Array.isArray(ephemeralQuery.data?.pages)) return EMPTY_SESSIONS;
+    const items = ephemeralQuery.data.pages.flatMap((page) => (Array.isArray(page?.items) ? page.items : []));
+    // A conversation just saved reaches the normal list before this read
+    // refreshes; it must not show in both places meanwhile.
+    const saved = new Set(sessions.filter((session) => session.ephemeral !== true).map((session) => session.id));
+    return items.filter((session) => !saved.has(session.id));
+  }, [ephemeralQuery.data, sessions, showLocalEphemeralSessions]);
+  // Temporary read marks live only in memory, never in the saved ones.
+  const temporaryInbox = useSyncExternalStore(subscribeTemporaryInbox, temporaryInboxSnapshot, temporaryInboxSnapshot);
   // While a filter narrows the list, a workspace group shows what matched
   // even if it is folded (the fold is kept for later), and its header counts
   // the matches against everything loaded in that workspace.
@@ -4743,6 +4766,8 @@ export function Sidebar({
           activeShortcutsEnabled={inert !== true && !isCollapsed && !search.active}
           onOpenItem={openInboxItem}
           onContextMenuItem={(inboxItem, x, y) => {
+            // No session menu (pin, rename, archive) on a temporary conversation.
+            if (inboxItem.ephemeral === true) return;
             if (inboxItem.ref.kind === 'room') {
               const foundRoom = sessionGroups
                 .flatMap((g) => g.items)
@@ -4991,7 +5016,7 @@ export function Sidebar({
                   onOpen={() => { openSessionRow(session); }}
                   onMenu={() => undefined}
                   onArchive={() => undefined}
-                  seenSeq={seen[session.id] ?? 0}
+                  seenSeq={temporaryInbox.seen[encodeConversationRef({ spaceKey: currentSpaceKey, kind: 'session', id: session.id })]?.seq ?? 0}
                 />
               </div>
             ))}

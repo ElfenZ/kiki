@@ -1,7 +1,9 @@
-import { lazy, Suspense, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useInRouterContext } from 'react-router-dom';
 
 import { personaGreeting, type UserBlock } from '@kiki/session-core/session';
+import { sessionAttentionCursor } from '@kiki/session-core/sessions';
 import { API_CODES, isSessionLockedMessage } from '@kiki/session-core/transport';
 import { pushToast } from '../../lib/toasts';
 
@@ -27,7 +29,10 @@ if (import.meta.env.MODE === 'test') {
 }
 import { ToastAnchor } from '../../components/Toasts';
 import { useI18n } from '../../i18n';
+import { useHost } from '../../host';
+import { useOptionalConnection } from '../../state/connection';
 import { isSessionNotFoundMessage, type KikiClient } from '../../lib/client';
+import { useViewedSession } from '../../lib/useAwayNotifications';
 import { useMobileSessionStream } from './useMobileSessionStream';
 
 const LazyMobileChatWorkspace = lazy(() => import('./MobileChatWorkspace'));
@@ -54,6 +59,18 @@ interface MobileChatScreenProps {
   readonly personaNameHint?: string;
 }
 
+/** The one read-mark path for phone chats: only a pushed, visible chat on its own route confirms. */
+function ViewedChatMark({ sessionId, cursor, persistence, spaceKey, pushed }: {
+  readonly sessionId: string;
+  readonly cursor: ReturnType<typeof sessionAttentionCursor> | undefined;
+  readonly persistence: 'temporary' | 'saved' | 'unknown';
+  readonly spaceKey: string;
+  readonly pushed: boolean;
+}) {
+  useViewedSession(useHost(), sessionId, cursor, persistence, { spaceKey, mobile: pushed });
+  return null;
+}
+
 export function MobileChatScreen({
   spaceKey,
   spaceName,
@@ -70,7 +87,11 @@ export function MobileChatScreen({
 }: MobileChatScreenProps) {
   const { t, locale } = useI18n();
   const stream = useMobileSessionStream(client, spaceKey, sessionId, onOpenProviderSettings);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspector, setInspector] = useState<{ open: boolean; openIntent?: object }>({ open: false });
+  const inspectorOpen = inspector.open;
+  const setInspectorOpen = useCallback((open: boolean) => {
+    setInspector((current) => current.open === open ? current : { open, openIntent: open ? {} : current.openIntent });
+  }, []);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [selectedModel, setSelectedModel] = useState<string | undefined>(undefined);
   const [planMode, setPlanMode] = useState(false);
@@ -83,6 +104,19 @@ export function MobileChatScreen({
   const edgeSwipeRef = useRef<{ readonly startX: number; readonly startY: number; active: boolean } | null>(null);
 
   const session = stream.state.session;
+  // Read marks wait for this conversation's own record, so a deep link or a
+  // switch never writes a saved-session mark early.
+  const ownSession = session?.id === sessionId ? session : undefined;
+  const persistence = ownSession === undefined ? 'unknown'
+    : ownSession.ephemeral === true || ownSession.ephemeral_save_pending === true ? 'temporary' : 'saved';
+  // Both come with the phone shell; an embed without them has nothing to mark.
+  const routed = useInRouterContext();
+  const connected = useOptionalConnection() !== null;
+  const inShell = routed && connected;
+  const { controller } = stream;
+  useEffect(() => {
+    if (persistence !== 'unknown') controller?.setPersistenceHint?.(persistence);
+  }, [controller, persistence]);
   const persona = session?.agent_config?.persona;
   const messageMode = session?.delivery === 'message';
   const hasUserTurn = useMemo(() => stream.state.blocks.some((block) => block.kind === 'user'), [stream.state.blocks]);
@@ -241,6 +275,15 @@ export function MobileChatScreen({
       }}
       className={`flex min-h-0 flex-1 flex-col bg-paper ${isRoot ? '' : 'kiki-mobile-push-screen'}`}
     >
+      {inShell ? (
+        <ViewedChatMark
+          sessionId={sessionId}
+          cursor={ownSession !== undefined && stream.state.loaded ? sessionAttentionCursor(ownSession) : undefined}
+          persistence={persistence}
+          spaceKey={spaceKey}
+          pushed={variant === 'push'}
+        />
+      ) : null}
       <header
         data-main-header=""
         className="flex h-12 shrink-0 items-center gap-1 border-b border-hairline/70 px-2"
@@ -305,7 +348,7 @@ export function MobileChatScreen({
           data-rail-toggle=""
           aria-label={t('sv.togglePanelAria')}
           aria-expanded={inspectorOpen}
-          onClick={() => { setInspectorOpen((prev) => !prev); }}
+          onClick={() => { setInspectorOpen(!inspectorOpen); }}
           className={`relative flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-2 transition-colors ${
             inspectorOpen ? 'bg-canvas text-ink' : 'text-ink-soft hover:bg-ink/[0.05] hover:text-ink'
           }`}
@@ -408,6 +451,7 @@ export function MobileChatScreen({
                 restoreDraft={restoreDraft}
                 recoveringInterruption={recoveringInterruption}
                 inspectorOpen={inspectorOpen}
+                inspectorOpenIntent={inspector.openIntent}
                 onInspectorOpenChange={setInspectorOpen}
                 onRetryLoad={canRetryLoad ? () => { void stream.retryLoad(); } : undefined}
                 onContinueFailedTurn={handleContinueFailedTurn}

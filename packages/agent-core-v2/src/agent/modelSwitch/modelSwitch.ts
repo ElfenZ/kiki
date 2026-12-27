@@ -1,4 +1,4 @@
-import type { ModelSwitchThinkingPreview } from '@kiki/protocol';
+import type { FailedRunModelSwitch, ModelSwitchThinkingPreview } from '@kiki/protocol';
 import { createDecorator } from '#/_base/di/instantiation';
 import type { Event } from '#/_base/event';
 import type { PreparedModelSwitchBinding } from '#/agent/profile/profile';
@@ -33,6 +33,11 @@ export interface ModelSwitchInput {
   readonly selectedFromModel?: string;
   readonly intent?: 'setting';
   readonly expectedThinking?: ModelSwitchThinkingPreview;
+  readonly failedRun?: FailedRunModelSwitch;
+}
+
+export function sameFailedRunSwitch(a: FailedRunModelSwitch | undefined, b: FailedRunModelSwitch | undefined): boolean {
+  return a?.turnId === b?.turnId && a?.taskId === b?.taskId && a?.originalMessageId === b?.originalMessageId;
 }
 
 export function sameSwitchThinking(a: ModelSwitchThinkingPreview | undefined, b: ModelSwitchThinkingPreview | undefined): boolean {

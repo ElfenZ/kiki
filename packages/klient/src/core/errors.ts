@@ -14,6 +14,7 @@ export class RPCError extends Error {
     readonly requestId?: string,
     readonly data?: unknown,
     readonly source?: RPCErrorSource,
+    readonly httpStatus?: number,
   ) {
     super(message);
     this.name = 'RPCError';

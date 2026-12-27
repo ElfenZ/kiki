@@ -103,6 +103,15 @@ describe('space view route validation', () => {
     expect(readSpaceViewRoute()).toBe('/new');
   });
 
+  it('opens a verified temporary session without replacing the saved space route', async () => {
+    writeSpaceViewRoute('/s/existing');
+    getSession.mockResolvedValue({ id: 'temporary-item', ephemeral: true });
+    await render('/s/temporary-item');
+    expect(container.querySelector('[data-target]')).not.toBeNull();
+    expect(readSpaceViewRoute()).toBe('/s/existing');
+    expect(sessionStorage.getItem('kiki.viewRouteOwner') ?? '').not.toContain('temporary-item');
+  });
+
   it('waits for the target server rather than interpreting sidebar pagination as missing', async () => {
     let settle!: (session: unknown) => void;
     getSession.mockImplementation(() => new Promise((resolve) => { settle = resolve; }));
@@ -377,11 +386,11 @@ describe('space view route validation', () => {
     expect(getSession).not.toHaveBeenCalled();
 
     // Leaving consumes that one-shot visit verification so revisiting re-validates on the server.
-    await act(async () => { navigateRoute('/usage'); });
+    await act(async () => { await navigateRoute('/usage'); });
     await flush();
     queryClient.removeQueries({ queryKey: ['space-view-target', 'local', 'session', 'verified-sess'] });
     await act(async () => {
-      navigateRoute('/s/verified-sess', {
+      await navigateRoute('/s/verified-sess', {
         state: {
           kikiNav: {
             visitId: 'visit-verified-1',

@@ -3002,6 +3002,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "PUT",
+      "/api/sessions/{session_id}/ephemeral/inbox",
+    ],
+    [
+      "PUT",
       "/api/sessions/{session_id}/ssh/hosts/{host_id}",
     ],
     [

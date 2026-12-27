@@ -56,6 +56,18 @@ export const cancelTaskResultSchema = /* @__PURE__ */ z.object({
 });
 export type CancelTaskResult = z.infer<typeof cancelTaskResultSchema>;
 
+export const recoverSubagentTaskRequestSchema = /* @__PURE__ */ z.object({
+  agent_id: z.string().min(1),
+  locale: z.enum(['en', 'zh']).optional(),
+  model_switch_id: z.string().min(1).optional(),
+}).strict();
+export type RecoverSubagentTaskRequest = z.infer<typeof recoverSubagentTaskRequestSchema>;
+
+export const recoverSubagentTaskResultSchema = /* @__PURE__ */ z.object({
+  status: z.enum(['submitted', 'stale']),
+});
+export type RecoverSubagentTaskResult = z.infer<typeof recoverSubagentTaskResultSchema>;
+
 export const taskAlreadyFinishedDataSchema = /* @__PURE__ */ z.object({
   cancelled: z.literal(false),
 });

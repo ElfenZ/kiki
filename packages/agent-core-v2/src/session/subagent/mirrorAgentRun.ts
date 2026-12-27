@@ -282,7 +282,8 @@ export async function mirrorAgentRun(
     const toolCallCount = childToolCallCount(agentLifecycle, run.agentId);
     const parentSteering = agentLifecycle?.get(run.agentId)?.accessor.get(IAgentProfileService)?.getParentSteering?.();
     const taskId = await options.resolveTaskId?.();
-    await recordAgentOutcome(requester, run.agentId, taskId, {
+    const turn = await turnReady;
+    await recordAgentOutcome(requester, run.agentId, taskId, turn?.id, {
       status: 'completed',
       completedAt: Date.now(),
       resultSummary: result.summary,
@@ -307,7 +308,6 @@ export async function mirrorAgentRun(
       agentName: options.profileName,
       response: result.summary,
     });
-    const turn = await turnReady;
     const continued = turn !== undefined && requester.accessor.get(IAgentCollaborationMessagingService)?.hasOwnedContinuation?.(run.agentId, turn.id);
     return continued === true ? { ...result, continued } : result;
   } catch (error) {
@@ -320,7 +320,8 @@ export async function mirrorAgentRun(
     const taskId = await options.resolveTaskId?.();
     if ((options.deferStarted !== true || taskId !== undefined) && (cancelled || !shouldSuppressFailure(options, error))) {
       const reason = sessionClosed ? SESSION_CLOSED_REASON : cancelled ? 'terminated' : errorMessage(error);
-      await recordAgentOutcome(requester, run.agentId, taskId, {
+      const turn = await turnReady;
+      await recordAgentOutcome(requester, run.agentId, taskId, turn?.id, {
         status: cancelled ? 'cancelled' : 'failed',
         completedAt: Date.now(),
         resultSummary: undefined,
@@ -350,6 +351,7 @@ async function recordAgentOutcome(
   requester: IAgentScopeHandle,
   agentId: string,
   taskId: string | undefined,
+  turnId: number | undefined,
   outcome: Pick<AgentMeta, 'status' | 'completedAt' | 'resultSummary' | 'usage' | 'contextTokens' | 'toolCallCount' | 'error' | 'cancelSource' | 'parentSteering'>,
 ): Promise<void> {
   try {
@@ -360,6 +362,7 @@ async function recordAgentOutcome(
       contextTokens: outcome.contextTokens ?? current.contextTokens,
       toolCallCount: outcome.toolCallCount ?? current.toolCallCount,
       taskId,
+      taskOutcomeTurn: taskId !== undefined && turnId !== undefined ? { taskId, turnId } : undefined,
     }, taskId, outcome.completedAt ?? Date.now()));
   } catch (error) {
     requester.accessor.get(ILogService)?.warn('subagent outcome metadata write failed', {

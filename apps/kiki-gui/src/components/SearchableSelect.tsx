@@ -214,6 +214,12 @@ export interface SearchableSelectBaseProps {
   readonly openSignal?: number;
   /** Bump to close the panel from inside a header/footer slot. */
   readonly closeSignal?: number;
+  /** Open as soon as it mounts, for a list another control already asked for. */
+  readonly defaultOpen?: boolean;
+  /** Hangs the desktop popover from another element than the trigger. */
+  readonly anchor?: Element;
+  /** Reports every change of the panel's open state after mount. */
+  readonly onOpenChange?: (open: boolean) => void;
   /**
    * `compact`: a dense two-line row (label, then badges as faint inline facts
    * followed by the mono hint) for long pickers opened from a tight spot.
@@ -275,6 +281,9 @@ export function SearchableSelect(props: SearchableSelectProps) {
     customValueLabel,
     openSignal,
     closeSignal,
+    defaultOpen = false,
+    anchor,
+    onOpenChange,
     density = 'comfortable',
   } = props;
   const isMultiple = props.multiple === true;
@@ -348,6 +357,15 @@ export function SearchableSelect(props: SearchableSelectProps) {
     if (disabled) return;
     openSelect();
   }, [openSignal, disabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (defaultOpen && !disabled) openSelect();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const reportedOpenRef = useRef(false);
+  useEffect(() => {
+    if (reportedOpenRef.current === open) return;
+    reportedOpenRef.current = open;
+    onOpenChange?.(open);
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const closeSignalRef = useRef(closeSignal);
   useEffect(() => {
     if (closeSignal === undefined || closeSignal === closeSignalRef.current) return;
@@ -1154,7 +1172,7 @@ export function SearchableSelect(props: SearchableSelectProps) {
               >
                 <Popover.Portal>
                   <Popover.Positioner
-                    anchor={triggerRef}
+                    anchor={anchor ?? triggerRef}
                     side={placement === 'above' ? 'top' : 'bottom'}
                     align={align}
                     sideOffset={PANEL_GAP}

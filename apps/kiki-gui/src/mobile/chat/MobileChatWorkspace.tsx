@@ -10,6 +10,7 @@ import {
   buildPromptContent,
   readComposerState,
   readDraft,
+  setSessionDraftPersistence,
   subscribeDraftAppends,
   writeComposerState,
   writeDraft,
@@ -26,6 +27,7 @@ import type { ContentRef } from '@kiki/transcript';
 
 import type { AgentWorkspaceNavigation } from '../../components/agent-workspace/AgentWorkspace';
 import { useMessageRewritesWithClient } from '../../components/agent-workspace/useMessageRewrites';
+import { StoppedPromptSeat } from '../../components/message/StoppedPromptSeat';
 import { Composer, resolveSelectedEffort } from '../../components/Composer';
 import { useComposerWorking } from '../../components/composerWorking';
 import { Markdown } from '../../components/Markdown';
@@ -71,6 +73,7 @@ export interface MobileChatWorkspaceProps {
   readonly restoreDraft?: { readonly text: string; readonly nonce: number };
   readonly recoveringInterruption: boolean;
   readonly inspectorOpen: boolean;
+  readonly inspectorOpenIntent?: object;
   readonly onInspectorOpenChange: (open: boolean) => void;
   readonly onRetryLoad?: () => void;
   readonly onContinueFailedTurn: () => void;
@@ -153,6 +156,7 @@ function MobileChatWorkspaceBody({
   restoreDraft,
   recoveringInterruption,
   inspectorOpen,
+  inspectorOpenIntent,
   onInspectorOpenChange,
   onRetryLoad,
   onContinueFailedTurn,
@@ -168,6 +172,14 @@ function MobileChatWorkspaceBody({
     [client, parentConn, spaceKey],
   );
 
+  // Where this conversation may be stored has to be known before the first
+  // draft read, and before the old key is migrated.
+  const ownSession = stream.state.session?.id === sessionId ? stream.state.session : undefined;
+  const persistence = ownSession === undefined ? 'unknown'
+    : ownSession.ephemeral === true || ownSession.ephemeral_save_pending === true ? 'temporary' : 'saved';
+  useMemo(() => {
+    setSessionDraftPersistence(scopedConnection.scopeId, sessionId, persistence);
+  }, [scopedConnection.scopeId, sessionId, persistence]);
   const draftKey = agentDraftKey(scopedConnection.scopeId, sessionId, MAIN_AGENT_ID);
   const activeDraftKey = useRef(draftKey);
   activeDraftKey.current = draftKey;
@@ -220,7 +232,7 @@ function MobileChatWorkspaceBody({
 
   useEffect(() => {
     const legacyKey = `${spaceKey}::${sessionId}`;
-    const legacy = readDraft(legacyKey);
+    const legacy = persistence === 'saved' ? readDraft(legacyKey) : '';
     if (legacy !== '') {
       appendToDraft(draftKey, legacy);
       writeDraft(legacyKey, '');
@@ -231,7 +243,7 @@ function MobileChatWorkspaceBody({
     };
     sync();
     return subscribeDraftAppends((key) => { if (key === draftKey) sync(); });
-  }, [draftKey, spaceKey, sessionId, refreshDraft]);
+  }, [draftKey, spaceKey, sessionId, persistence, refreshDraft]);
 
   useEffect(() => {
     if (restoreDraft === undefined || restoreDraft.nonce === lastRestoredNonceRef.current) return;
@@ -417,7 +429,7 @@ function MobileChatWorkspaceBody({
     [sendComposition],
   );
 
-  const { rowActions: baseRowActions, rewriteConfirmDialog } = useMessageRewritesWithClient(
+  const { rowActions: baseRowActions, rewriteConfirmDialog, loadMessageEditAttachments } = useMessageRewritesWithClient(
     stream.controller,
     sessionId,
     MAIN_AGENT_ID,
@@ -560,6 +572,15 @@ function MobileChatWorkspaceBody({
                 className="relative shrink-0 px-3 pt-1 pb-[calc(10px+var(--kiki-safe-bottom-inset))]"
               >
                 <div className="mx-auto w-full max-w-[var(--kiki-chat-content-width,760px)]">
+                  <StoppedPromptSeat
+                    controller={stream.controller}
+                    sessionId={sessionId}
+                    agentId={MAIN_AGENT_ID}
+                    loadAttachments={loadMessageEditAttachments}
+                    busy={state.busy}
+                    held={state.pendingInteraction !== 'none'}
+                    disabled={!state.loaded}
+                  >
                   <Composer
                     busy={state.busy}
                     disabled={!state.loaded && state.loadError !== undefined}
@@ -607,6 +628,7 @@ function MobileChatWorkspaceBody({
                       previewRef.current?.openImage(src, name);
                     }}
                   />
+                  </StoppedPromptSeat>
                 </div>
               </div>
             </div>
@@ -646,6 +668,8 @@ function MobileChatWorkspaceBody({
                           state={state}
                           forest={forest}
                           selectedAgentId={MAIN_AGENT_ID}
+                          openIntent={inspectorOpenIntent}
+                          visible={inspectorOpen}
                           onOpenSubagent={(agentId) => {
                             workspaceNavigation.openAgent(agentId);
                             onInspectorOpenChange(false);

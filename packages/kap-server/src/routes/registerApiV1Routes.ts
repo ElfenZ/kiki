@@ -203,8 +203,10 @@ export async function registerApiV1Routes(
             for (const session of new Set([...sessions.list(), ...sessions.listEphemeral()])) {
               const state = session.accessor.get(ISessionActivityView).state();
               if (state.pendingInteraction !== 'none') {
-                needsYou += 1;
-                needsYouSessionIds.push(session.id);
+                if (!sessions.isEphemeral(session.id)) {
+                  needsYou += 1;
+                  needsYouSessionIds.push(session.id);
+                }
               } else if (state.busy) {
                 busy += 1;
               }

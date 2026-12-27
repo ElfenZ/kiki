@@ -116,6 +116,20 @@ export interface SpaceConversationSource {
   readonly workspaces?: readonly NamedConversationWorkspace[];
 }
 
+/** Add only public temporary rows to the inbox, preferring a saved row during promotion. */
+export function combineInboxSources(
+  sources: readonly SpaceConversationSource[],
+  temporaryBySpace: ReadonlyMap<string, readonly Session[]>,
+): readonly SpaceConversationSource[] {
+  return sources.map((source) => {
+    const temporary = temporaryBySpace.get(source.spaceKey);
+    if (temporary === undefined || temporary.length === 0) return source;
+    const ids = new Set(source.sessions.map((row) => row.id));
+    const extra = temporary.filter((row) => row.ephemeral === true && row.private !== true && !ids.has(row.id));
+    return extra.length === 0 ? source : { ...source, sessions: [...source.sessions, ...extra] };
+  });
+}
+
 /** Flatten per-space sessions and rooms into `UnifiedInboxEntry[]` with resolved workspace ids and names. */
 export function buildUnifiedConversationEntries(
   spaces: readonly SpaceConversationSource[],

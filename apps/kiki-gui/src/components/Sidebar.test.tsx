@@ -22,8 +22,10 @@ import {
 import { subscribeComposerInserts } from '@kiki/session-core/composer';
 import { ApiError } from '@kiki/session-core/transport';
 import {
+  applyTemporaryInboxSnapshot,
   DEFAULT_PINNED_NAV_ITEMS,
   DEFAULT_SESSION_LIST_FILTERS,
+  encodeConversationRef,
   markConversationSeen,
   markSessionSeen,
   readLayoutPreferences,
@@ -1453,6 +1455,97 @@ describe('Sidebar background tasks', () => {
 });
 
 describe('Sidebar temporary conversations', () => {
+  const temporary = (id: string, overrides: Partial<Session> = {}): Session => ({
+    ...session(id),
+    ephemeral: true,
+    last_seq: 4,
+    last_turn_reason: 'completed',
+    ...overrides,
+  });
+  const trackInbox = (spaceKey: string, id: string) => {
+    applyTemporaryInboxSnapshot(new Set(), new Map([[encodeConversationRef({ spaceKey, kind: 'session', id }), {}]]));
+  };
+  const storedText = () => Object.entries(localStorage).map(([key, value]) => `${key}=${String(value)}`).join('\n');
+
+  it('marks them in the inbox, opens the original conversation and leaves nothing in local storage', async () => {
+    trackInbox('main', 's-temp-inbox');
+    const props = { sidebarMode: 'inbox' as const, nowMs: FIXTURE_NOW_MS };
+    const { container, render } = await mount({ ...props, sessions: [temporary('s-temp-inbox')] });
+    const row = () => container.querySelector<HTMLElement>('[data-inbox-row="s-temp-inbox"]');
+    expect(row()?.querySelector('[data-ephemeral-mark]')?.textContent).toBe('Temporary');
+    expect(row()?.dataset['inboxUnread']).toBe('true');
+
+    await act(async () => { row()!.querySelector('button')!.click(); });
+    // The conversation view confirms the read; the click recorded it as temporary.
+    await act(async () => { commitPendingConversationOpen({ spaceKey: 'main', kind: 'session', id: 's-temp-inbox' }, { seq: 4 }, true); });
+    expect(row()?.dataset['inboxUnread']).toBe('false');
+    await act(async () => { row()!.querySelector<HTMLButtonElement>('[data-inbox-action="settle"]')!.click(); });
+    expect(row()).toBeNull();
+    expect(storedText()).not.toContain('s-temp-inbox');
+
+    // Saved: the same conversation is an ordinary row, listed once.
+    await render({ ...props, sessions: [{ ...temporary('s-temp-inbox'), ephemeral: undefined, last_seq: 5 }] });
+    expect(container.querySelectorAll('[data-inbox-row="s-temp-inbox"]')).toHaveLength(1);
+    expect(row()?.querySelector('[data-ephemeral-mark]')).toBeNull();
+
+    // Ended: it leaves the inbox.
+    await render({ ...props, sessions: [] });
+    expect(row()).toBeNull();
+  });
+
+  it('shows the mark and the space on a temporary conversation from another space', async () => {
+    trackInbox('remote:mac', 's-temp-remote');
+    const { container } = await mount({
+      sidebarMode: 'inbox',
+      nowMs: FIXTURE_NOW_MS,
+      hasMultipleSpaces: true,
+      multiSpaceSources: [
+        { spaceKey: 'main', spaceName: 'Main', isRemote: false, sessions: [], rooms: [], workspaces: [] },
+        {
+          spaceKey: 'remote:mac',
+          spaceName: 'Mac',
+          isRemote: true,
+          sessions: [temporary('s-temp-remote', { busy: true, pending_interaction: 'approval' })],
+          rooms: [],
+          workspaces: [],
+        },
+      ],
+    });
+    const row = container.querySelector<HTMLElement>('[data-inbox-row="s-temp-remote"]');
+    expect(row?.querySelector('[data-ephemeral-mark]')).not.toBeNull();
+    expect(row?.querySelector('[data-inbox-space-label]')?.textContent).toContain('Mac');
+    // Waiting on the user: it cannot be settled or removed, only snoozed.
+    expect(row?.querySelector('[data-inbox-action="settle"]')).toBeNull();
+    expect(row?.querySelector('[data-inbox-action="archive"]')).toBeNull();
+  });
+
+  it('clears the dot in the temporary block from the in-memory read mark', async () => {
+    trackInbox('main', 's-temp-block');
+    listEphemeralSessions.mockResolvedValue({ items: [temporary('s-temp-block')] });
+    const { container } = await mount();
+    await settle();
+    const state = () => container.querySelector<HTMLElement>('[data-session-row="s-temp-block"]')?.dataset['sessionRowState'];
+    expect(state()).toBe('unread');
+    await act(async () => {
+      markConversationSeen({ spaceKey: 'main', kind: 'session', id: 's-temp-block' }, { seq: 4 }, 'temporary');
+    });
+    expect(state()).not.toBe('unread');
+    expect(storedText()).not.toContain('s-temp-block');
+  });
+
+  it('drops a just-saved conversation from the temporary block before that read refreshes', async () => {
+    listEphemeralSessions.mockResolvedValue({ items: [temporary('s-saving')] });
+    const saved = { ...temporary('s-saving'), ephemeral: undefined, updated_at: fixtureStamp(6) };
+    const { container } = await mount({
+      sessions: [saved],
+      nowMs: FIXTURE_NOW_MS,
+      sessionGroups: [{ key: 'today', label: 'Today', items: [saved] }],
+    });
+    await settle();
+    expect(container.querySelector('[data-session-group-block="ephemeral"]')).toBeNull();
+    expect(container.querySelectorAll('[data-session-row="s-saving"]')).toHaveLength(1);
+  });
+
   it('lists them in their own block above the history, without row actions', async () => {
     const saved = { ...session('s-saved'), updated_at: fixtureStamp(6) };
     listEphemeralSessions.mockResolvedValue({ items: [{ ...session('s-temp'), ephemeral: true }] });

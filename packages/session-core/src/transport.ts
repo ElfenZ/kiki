@@ -262,12 +262,14 @@ export interface EditMessageRequest extends MessageRunOverrides {
   readonly content: MessageContent[];
   readonly expected_cursor: SessionCursor;
   readonly stop_active_work?: boolean;
+  readonly stopped_prompt?: import('@kiki/protocol').StoppedPromptTarget;
 }
 
 export interface RegenerateMessageRequest extends MessageRunOverrides {
   readonly operation_id?: string;
   readonly expected_cursor: SessionCursor;
   readonly stop_active_work?: boolean;
+  readonly expected_failed_turn_id?: number;
 }
 
 export interface KikiForkSessionRequest {
@@ -706,6 +708,7 @@ export interface SessionTransport {
   promoteAgent?(sessionId: string, agentId: string, body?: PromoteAgentRequest): Promise<Session>;
   abortPrompt(sessionId: string, promptId: string, agentId?: string, queuedOnly?: boolean): Promise<PromptAbortResponse>;
   abortTurn(sessionId: string, turnId: number): Promise<TurnAbortResponse>;
+  readStoppedPrompt?(sessionId: string, promptId: string, agentId?: string, signal?: AbortSignal): Promise<import('@kiki/protocol').StoppedPromptResponse>;
   movePrompt(sessionId: string, promptId: string, body: PromptMoveRequest, agentId?: string): Promise<PromptMoveResult>;
   replacePrompt(sessionId: string, promptId: string, body: PromptReplaceRequest, agentId?: string): Promise<PromptReplaceResult>;
   timingPrompt(sessionId: string, promptId: string, body: PromptTimingRequest, agentId?: string): Promise<PromptTimingResult>;

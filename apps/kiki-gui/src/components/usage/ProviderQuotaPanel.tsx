@@ -95,7 +95,8 @@ export function ProviderQuotaPanel() {
     }
   }, [focusWithinDials, overviewPlan.dials]);
 
-  const asOfTime = state.snapshot?.generated_at;
+  const asOfTime = state.snapshot?.sources.reduce((latest, source) =>
+    source.checked_at !== undefined && source.checked_at > latest ? source.checked_at : latest, state.snapshot.generated_at);
   const refreshAllTitle = asOfTime
     ? `${t('usage.quota.refreshAll')} · ${t('usage.quota.asOf', { time: time.relativeTime(asOfTime) })}`
     : t('usage.quota.refreshAll');

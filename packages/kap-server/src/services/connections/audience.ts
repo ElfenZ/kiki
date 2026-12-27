@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { matchConnectionOperation, type MeshCapability, type PeerTrustTier } from '@kiki/protocol';
 import type { KlientFrame, KlientProcedure } from '@kiki/klient/host';
-import { catalogChangedSchema, searchIndexStateSchema } from '@kiki/klient/contract/global/events';
+import { catalogChangedSchema, searchIndexStateSchema, temporaryInboxChangedSchema } from '@kiki/klient/contract/global/events';
 import { modelSwitchQueuedEventSchema, modelSwitchStatusEventSchema } from '@kiki/klient/contract/agent/modelSwitch';
 import { errEnvelope } from '../../envelope';
 import { matchesLocalOwner } from '../auth/localOwner';
@@ -117,6 +117,7 @@ const PEER_EXECUTE_OPERATIONS = new Set([
   'agentMessageRegenerate',
   'agentPromote',
   'taskCancel',
+  'taskRecover',
 ]);
 const PEER_SYNC_OPERATIONS = new Set([
   'syncBundleExport',
@@ -235,7 +236,7 @@ export function isPeerFrameAllowed(frame: KlientFrame, meshCapabilities?: readon
 }
 /**
  * Projects a peer's existing `events` subscription before WebSocket serialization.
- * Core subscriptions carry only search-index state and model-catalog changes;
+ * Core subscriptions carry search-index state, model-catalog changes and ID-free temporary inbox invalidations;
  * agent subscriptions carry only model-switch queued/status facts. Existing
  * payload schemas preserve public receipt errors and discard unregistered fields.
  * Unknown types, wrong scopes and invalid payloads never enter the peer socket.
@@ -245,7 +246,8 @@ export function projectPeerBusEvent(scope: KlientFrame['scope'], event: unknown)
   const { type, payload } = event as { type?: unknown; payload?: unknown };
   if (scope === 'core') {
     const schema = type === 'event.search.index_state_changed' ? searchIndexStateSchema
-      : type === 'event.model_catalog.changed' ? catalogChangedSchema : undefined;
+      : type === 'event.model_catalog.changed' ? catalogChangedSchema
+      : type === 'event.session.temporary_inbox_changed' ? temporaryInboxChangedSchema : undefined;
     const parsed = schema?.safeParse(payload);
     return parsed?.success === true ? { type, payload: parsed.data } : undefined;
   }

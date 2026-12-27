@@ -10,7 +10,8 @@
  */
 
 import { readSettings, settingsSnapshot } from '../settings/settings';
-import { onDidChangeSpaceStorage, spaceStorage, spaceStorageKey, type SpaceStorage } from '../storage/spaceStorage';
+import { onDidChangeSpaceStorage, spaceStorage, type SpaceStorage } from '../storage/spaceStorage';
+import { draftPersistenceForKey, onDraftPersistencePromoted, resolveDraftStorage } from './drafts';
 import { projectPresentedText } from '@kiki/transcript';
 import { parseSourceAnchor, sourceTextVersion, type SelectionSourceAnchor } from './selectionQuote';
 
@@ -431,6 +432,7 @@ const STORAGE_KEY = 'kiki.annotationOverrides';
 const EMPTY_SNAPSHOT: Readonly<Record<string, AnnotationOverride>> = Object.freeze({});
 
 const memoryByScope = new Map<string, Map<string, AnnotationOverride>>();
+const volatileByDraft = new Map<string, Map<string, AnnotationOverride>>();
 const hydratedScopes = new Set<string>();
 /** Per-scope frozen snapshots for useSyncExternalStore; identity changes only on writes. */
 const snapshotByScope = new Map<string, Readonly<Record<string, AnnotationOverride>>>();
@@ -453,11 +455,7 @@ function ensureSpaceListener(): void {
   });
 }
 
-function activeOverrideScope(): string {
-  return spaceStorageKey(STORAGE_KEY);
-}
-
-function overrideMemoryForScope(scope: string = activeOverrideScope()): Map<string, AnnotationOverride> {
+function overrideMemoryForScope(scope: string): Map<string, AnnotationOverride> {
   let scoped = memoryByScope.get(scope);
   if (scoped === undefined) {
     scoped = new Map<string, AnnotationOverride>();
@@ -474,9 +472,9 @@ function overridesEnabledFast(): boolean {
   return typeof localStorage !== 'undefined' && settingsSnapshot().draftPersistence;
 }
 
-function readAllStored(): Record<string, AnnotationOverride> {
+function readAllStored(storage: SpaceStorage): Record<string, AnnotationOverride> {
   try {
-    const raw = spaceStorage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(STORAGE_KEY);
     if (raw === null) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
@@ -528,7 +526,7 @@ interface LifecycleHost {
   };
 }
 
-function scheduleOverrideFlush(scope: string, scoped: Map<string, AnnotationOverride>): void {
+function scheduleOverrideFlush(scope: string, storage: SpaceStorage, scoped: Map<string, AnnotationOverride>): void {
   if (!overridesEnabledFast()) {
     pendingOverrideFlushes.delete(scope);
     return;
@@ -542,11 +540,7 @@ function scheduleOverrideFlush(scope: string, scoped: Map<string, AnnotationOver
     });
     overrideUnloadBound = true;
   }
-  const existing = pendingOverrideFlushes.get(scope);
-  pendingOverrideFlushes.set(scope, {
-    storage: existing?.storage ?? spaceStorage.capture(),
-    scoped,
-  });
+  pendingOverrideFlushes.set(scope, { storage, scoped });
   if (!overrideFlushQueued) {
     overrideFlushQueued = true;
     queueMicrotask(flushAnnotationOverrides);
@@ -557,7 +551,22 @@ function rebuildSnapshot(scope: string, scoped: Map<string, AnnotationOverride>)
   snapshotByScope.set(scope, scoped.size === 0 ? EMPTY_SNAPSHOT : Object.freeze(Object.fromEntries(scoped)));
 }
 
-function hydrateFromDiskIfNeeded(scope: string = activeOverrideScope()): Map<string, AnnotationOverride> {
+onDraftPersistencePromoted((scope, storage, matches) => {
+  let destination: Map<string, AnnotationOverride> | undefined;
+  for (const [key, drafts] of volatileByDraft) {
+    const [draftScope, draftKey] = JSON.parse(key) as [string, string];
+    if (draftScope !== scope || !matches(draftKey)) continue;
+    destination ??= hydrateFromDiskIfNeeded(scope, storage);
+    for (const [id, override] of drafts) destination.set(id, override);
+    volatileByDraft.delete(key);
+  }
+  if (destination !== undefined) {
+    rebuildSnapshot(scope, destination);
+    scheduleOverrideFlush(scope, storage, destination);
+  }
+});
+
+function hydrateFromDiskIfNeeded(scope: string, storage: SpaceStorage): Map<string, AnnotationOverride> {
   const scoped = overrideMemoryForScope(scope);
   if (hydratedScopes.has(scope)) return scoped;
   hydratedScopes.add(scope);
@@ -565,22 +574,26 @@ function hydrateFromDiskIfNeeded(scope: string = activeOverrideScope()): Map<str
     rebuildSnapshot(scope, scoped);
     return scoped;
   }
-  for (const [id, override] of Object.entries(readAllStored())) scoped.set(id, override);
+  for (const [id, override] of Object.entries(readAllStored(storage))) scoped.set(id, override);
   rebuildSnapshot(scope, scoped);
   return scoped;
 }
 
 /** Current overrides as one frozen object (stable identity between writes). */
 export function getAnnotationOverridesSnapshot(): Readonly<Record<string, AnnotationOverride>> {
-  const scope = activeOverrideScope();
-  hydrateFromDiskIfNeeded(scope);
+  const { scope, storage } = resolveDraftStorage('');
+  hydrateFromDiskIfNeeded(scope, storage);
   return snapshotByScope.get(scope) ?? EMPTY_SNAPSHOT;
 }
 
 /** Read a single annotation override in O(1) without materializing unrelated ids. */
-export function getAnnotationOverride(id: string): AnnotationOverride | undefined {
-  const scope = activeOverrideScope();
-  return hydrateFromDiskIfNeeded(scope).get(id);
+export function getAnnotationOverride(id: string, draftKey?: string): AnnotationOverride | undefined {
+  const { scope, sessionKey, storage } = resolveDraftStorage(draftKey ?? '');
+  if (draftKey !== undefined) {
+    const volatile = volatileByDraft.get(JSON.stringify([scope, sessionKey]))?.get(id);
+    if (volatile !== undefined || draftPersistenceForKey(draftKey) !== 'saved') return volatile;
+  }
+  return hydrateFromDiskIfNeeded(scope, storage).get(id);
 }
 
 /**
@@ -588,16 +601,21 @@ export function getAnnotationOverride(id: string): AnnotationOverride | undefine
  * editing a comment keeps a prior deletion flag from silently resurrecting —
  * though the UI never produces that combination, the store stays total.
  */
-export function writeAnnotationOverride(id: string, override: AnnotationOverride | null): void {
-  const scope = activeOverrideScope();
-  const scoped = hydrateFromDiskIfNeeded(scope);
+export function writeAnnotationOverride(id: string, override: AnnotationOverride | null, draftKey?: string): void {
+  const { scope, sessionKey, storage } = resolveDraftStorage(draftKey ?? '');
+  const persist = draftKey === undefined || draftPersistenceForKey(draftKey) === 'saved';
+  const memoryKey = JSON.stringify([scope, sessionKey]);
+  const volatile = volatileByDraft.get(memoryKey);
+  const scoped = persist ? hydrateFromDiskIfNeeded(scope, storage) : (volatile ?? new Map<string, AnnotationOverride>());
   const previous = scoped.get(id);
   const normalized =
     override === null || (override.comment === undefined && override.deleted === undefined)
       ? undefined
       : override;
+  const wasVolatile = persist && volatile?.delete(id) === true;
+  if (wasVolatile && volatile?.size === 0) volatileByDraft.delete(memoryKey);
   if (
-    previous?.comment === normalized?.comment &&
+    !wasVolatile && previous?.comment === normalized?.comment &&
     previous?.deleted === normalized?.deleted
   ) {
     return;
@@ -607,8 +625,14 @@ export function writeAnnotationOverride(id: string, override: AnnotationOverride
   } else {
     scoped.set(id, normalized);
   }
-  rebuildSnapshot(scope, scoped);
-  scheduleOverrideFlush(scope, scoped);
+  if (persist) {
+    rebuildSnapshot(scope, scoped);
+    scheduleOverrideFlush(scope, storage, scoped);
+  } else if (scoped.size === 0) {
+    volatileByDraft.delete(memoryKey);
+  } else {
+    volatileByDraft.set(memoryKey, scoped);
+  }
   for (const listener of listeners) listener();
   const targeted = idListeners.get(id);
   if (targeted !== undefined) {
@@ -668,6 +692,7 @@ export function resetAnnotationOverridesForTests(): void {
   pendingOverrideFlushes.clear();
   overrideFlushQueued = false;
   memoryByScope.clear();
+  volatileByDraft.clear();
   hydratedScopes.clear();
   snapshotByScope.clear();
   try {

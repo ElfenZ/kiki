@@ -181,6 +181,7 @@ interface AgentModelSwitchPayload {
     selectedFromModel?: string;
     intent?: 'setting';
     expectedThinking?: import('@kiki/protocol').ModelSwitchThinkingPreview;
+    failedRun?: import('@kiki/protocol').FailedRunModelSwitch;
   };
   agentId: string;
   fromModel: string;
@@ -1268,6 +1269,7 @@ interface PromptModelSwitchQueuedPayload {
       selectedFromModel?: string;
       intent?: 'setting';
       expectedThinking?: import('@kiki/protocol').ModelSwitchThinkingPreview;
+      failedRun?: import('@kiki/protocol').FailedRunModelSwitch;
     };
     receipt: {
       operationId: string;

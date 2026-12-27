@@ -193,10 +193,8 @@ export function parseSshHostContext(text: string): { body: string; hosts: readon
 }
 
 /**
- * A dropped/pasted non-image file, uploaded to the server's file store at
- * attach time and sent as a `{type:'file'}` content part. `fileId` is absent
- * only while the upload is in flight (the chip shows a busy placeholder and
- * the composer blocks sending, exactly like reading image stubs).
+ * A dropped/pasted non-image file. A private draft keeps its source bytes in
+ * memory until send; the wire still carries only the resulting file id.
  */
 export interface UploadAttachment {
   kind: 'upload';
@@ -206,6 +204,41 @@ export interface UploadAttachment {
   size: number;
   /** Server file id from `POST /files`. */
   fileId?: string;
+  /** In-memory source for an attachment whose upload must wait for Send. */
+  localFile?: File;
+}
+
+export function isPendingUploadAttachment(attachment: UploadAttachment): boolean {
+  return attachment.fileId === undefined && attachment.localFile === undefined;
+}
+
+const deferredUploadFlights = new WeakMap<File, Map<string, Promise<string>>>();
+
+/** Resolve files on explicit submission, keeping successful uploads available for a same-target retry. */
+export async function materializeDeferredUploads(
+  attachments: readonly ComposerAttachment[],
+  targetKey: string,
+  upload: (file: File) => Promise<{ readonly id: string }>,
+): Promise<readonly ComposerAttachment[]> {
+  return Promise.all(attachments.map(async (attachment): Promise<ComposerAttachment> => {
+    if (attachment.kind !== 'upload' || attachment.fileId !== undefined || attachment.localFile === undefined) return attachment;
+    const { localFile, ...ready } = attachment;
+    let flights = deferredUploadFlights.get(localFile);
+    if (flights === undefined) {
+      flights = new Map();
+      deferredUploadFlights.set(localFile, flights);
+    }
+    let flight = flights.get(targetKey);
+    if (flight === undefined) {
+      const fileFlights = flights;
+      flight = Promise.resolve().then(() => upload(localFile)).then(({ id }) => id, (error: unknown) => {
+        fileFlights.delete(targetKey);
+        throw error;
+      });
+      flights.set(targetKey, flight);
+    }
+    return { ...ready, fileId: await flight };
+  }));
 }
 
 /** Mirror of the server's MODEL_ACCEPTED_IMAGE_MIMES (image-format-policy.ts). */

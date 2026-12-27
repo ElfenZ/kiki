@@ -13,11 +13,12 @@ import { AgentPromptService } from '#/agent/prompt/promptService';
 import { IAgentContextMemoryService } from '#/agent/contextMemory/contextMemory';
 import { IAgentFullCompactionService } from '#/agent/fullCompaction/fullCompaction';
 import { IAgentLLMRequesterService } from '#/agent/llmRequester/llmRequester';
-import { APIContextOverflowError } from '#/kosong/contract/errors';
+import { APIConnectionError, APIContextOverflowError } from '#/kosong/contract/errors';
 import { IAgentTokenCountingService } from '#/agent/tokenCounting/tokenCounting';
 import { contextWindowEpochKey } from '#/agent/fullCompaction/windowEpoch';
 import { IAgentStateService } from '#/agent/state/agentState';
 import { IAgentLoopService, TurnPersistenceError } from '#/agent/loop/loop';
+import { turnKey } from '#/agent/loop/turnOps';
 import { IEventDispatcher } from '#/state/eventDispatcher';
 import { ISessionMetadata } from '#/session/sessionMetadata/sessionMetadata';
 import { ISessionTodoService } from '#/session/todo/sessionTodo';
@@ -501,6 +502,83 @@ describe('model switch integration with current prompt projections', () => {
 });
 
 describe('failed switch mode recovery', () => {
+  it('does not continue a failed turn after another client replaces its context and switches back to the same model', async () => {
+    const { ctx, profile } = await createHost();
+    ctx.kimiConfig = { ...ctx.kimiConfig, retry: { maxAttempts: 1 } };
+    const prompts = ctx.get(IAgentPromptService);
+    ctx.mockNextProviderResponse({ parts: [{ type: 'text', text: 'Original partial output.' }], error: new APIConnectionError('ECONNRESET') });
+    const original = await prompts.enqueue({ id: 'original-failed-request', message: { role: 'user', origin: { kind: 'user' },
+      content: [{ type: 'text', text: 'Work in the original context.' }], toolCalls: [] } });
+    expect((await original.completion).state).toBe('failed');
+    await ctx.get(IAgentLoopService).settled();
+    const turnId = ctx.get(IAgentStateService).get(turnKey).lastEnded!.turnId;
+    const receipt = await prompts.switchModel({ operationId: 'retry-before-replacement', mode: 'direct', model: NEW,
+      selectedFromModel: OLD, failedRun: { turnId } });
+    expect(receipt).toMatchObject({ state: 'completed', binding: { model: NEW } });
+
+    expect(await prompts.switchModel({ operationId: 'other-client-fresh', mode: 'fresh', model: OLD })).toMatchObject({ state: 'completed' });
+    expect(await prompts.switchModel({ operationId: 'other-client-back', mode: 'direct', model: NEW })).toMatchObject({ state: 'completed' });
+    expect(profile.getModel()).toBe(NEW);
+    expect(ctx.get(IAgentStateService).get(turnKey).lastEnded?.turnId).toBe(turnId);
+    await expect(prompts.enqueue({ id: `recover-turn:${turnId}:old-window`, message: { role: 'user',
+      content: [{ type: 'text', text: 'Continue.' }], toolCalls: [] }, execution: { afterModelSwitch: receipt.operationId } }))
+      .rejects.toMatchObject({ code: ErrorCodes.AGENT_ALREADY_RUNNING });
+    expect(ctx.llmCalls).toHaveLength(1);
+  });
+
+  it('leaves the failed request and its model intact when recovery compression fails', async () => {
+    const { ctx, profile } = await createHost();
+    ctx.kimiConfig = { ...ctx.kimiConfig, retry: { maxAttempts: 1 } };
+    const prompts = ctx.get(IAgentPromptService);
+    ctx.mockNextProviderResponse({ parts: [{ type: 'text', text: 'Work already in progress.' }], error: new APIConnectionError('ECONNRESET') });
+    const originalMessageId = 'failed-original';
+    const prompt = await prompts.enqueue({ id: originalMessageId, message: { role: 'user', origin: { kind: 'user' },
+      content: [{ type: 'text', text: 'Keep the original request.' }], toolCalls: [] } });
+    expect((await prompt.completion).state).toBe('failed');
+    await ctx.get(IAgentLoopService).settled();
+    const states = ctx.get(IAgentStateService);
+    const original = ctx.get(IAgentContextMemoryService).get();
+    const summary = vi.spyOn(ctx.get(IAgentFullCompactionService), 'prepareSummary').mockRejectedValue(new Error('Summary provider unavailable'));
+    const operationId = 'recovery-compact-refused';
+    const turnId = states.get(turnKey).lastEnded!.turnId;
+    const input = { model: NEW, mode: 'compact', selectedFromModel: OLD, failedRun: { turnId, originalMessageId } } as const;
+    const switched = await prompts.switchModel({ operationId, ...input });
+    expect(switched).toMatchObject({ state: 'failed', mode: 'compact', error: { message: 'Summary provider unavailable' } });
+    expect(summary).toHaveBeenCalledOnce();
+    expect(profile.getModel()).toBe(OLD);
+    expect(ctx.get(IAgentContextMemoryService).get()).toEqual(original);
+    expect(states.get(contextWindowEpochKey)).toBe(0);
+    await expect(prompts.recoverModelSwitch(operationId, 'retry', 'fresh')).rejects.toMatchObject({ code: ErrorCodes.REQUEST_INVALID });
+    expect((await journal(ctx)).filter(record => record.type === 'agent.model_switch')).toEqual([]);
+
+    summary.mockResolvedValueOnce('Work already in progress.');
+    const committed = await prompts.switchModel({ operationId: 'recovery-compact-accepted', ...input });
+    expect(committed).toMatchObject({ state: 'completed', mode: 'compact', binding: { model: NEW } });
+    expect(ctx.get(IAgentContextMemoryService).get().find(message => message.id === originalMessageId)?.content)
+      .toEqual(original.find(message => message.id === originalMessageId)?.content);
+    ctx.mockNextResponse({ type: 'text', text: 'Continued on the selected model.' });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const hook = ctx.get(IAgentLoopService).hooks.onWillBeginStep.register('switch-while-starting-recovery', async () => {
+      entered.resolve();
+      await release.promise;
+      expect(profile.getModel()).toBe(NEW);
+    });
+    try {
+      const continued = await prompts.enqueue({ id: `recover-turn:${turnId}:compact`, message: { role: 'user',
+        content: [{ type: 'text', text: 'Continue the interrupted work.' }], toolCalls: [] },
+        execution: { afterModelSwitch: committed.operationId }, waitForLaunch: false });
+      await entered.promise;
+      expect(await prompts.switchModel({ operationId: 'after-recovery', model: OLD, mode: 'direct' })).toMatchObject({ state: 'pending' });
+      release.resolve();
+      expect((await continued.completion).state).toBe('completed');
+      await vi.waitFor(() => expect(prompts.getModelSwitch('after-recovery')).toMatchObject({ state: 'completed' }));
+    } finally {
+      release.resolve();
+      await hook.dispose();
+    }
+  });
+
   it.each(['direct', 'fresh'] as const)('serializes competing %s recovery before the first queue update settles', async (mode) => {
     const { ctx } = await createHost();
     const service = ctx.get(IAgentPromptService);

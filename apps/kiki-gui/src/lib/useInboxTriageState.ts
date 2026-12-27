@@ -24,10 +24,7 @@ import {
   conversationTriageSnapshot,
   encodeConversationRef,
   isAttentionCursorSame,
-  markConversationSeen,
   markConversationUnread,
-  markRoomSeen,
-  markSessionSeen,
   markSessionUnread,
   nextSnoozeExpiryMs,
   restoreConversationTriage,
@@ -37,6 +34,11 @@ import {
   snoozeConversation,
   subscribeConversationTriage,
   subscribeSessionSeen,
+  subscribeTemporaryInbox,
+  temporaryInboxSnapshot,
+  hasTemporaryInboxEntry,
+  type ConversationPersistence,
+  type SeenRecord,
   type AttentionCursor,
   type ConversationRef,
   type SnoozePreset,
@@ -47,7 +49,7 @@ import {
 import { useI18n } from '../i18n';
 import {
   cancelPendingConversationOpen,
-  commitPendingConversationOpen,
+  recordViewedSession,
   useConversationSeen,
   withLegacySeenFallback,
 } from './conversationOpen';
@@ -60,6 +62,7 @@ interface UndoEntry {
   readonly prevRecord: TriageRecord | undefined;
   readonly restoreUnread: boolean;
   readonly currentSpaceKey: string;
+  readonly persistence: ConversationPersistence;
 }
 
 export interface UseInboxTriageOptions {
@@ -90,6 +93,8 @@ export interface InboxTriageController {
   readonly clearViewingPin: () => void;
   /** Mark an idle/woken item done (`e` / `✓`). No-op on unresolved `needsYou`. */
   readonly settleItem: (item: UnifiedInboxItem) => void;
+  /** Mark one inbox item as read using its storage class. */
+  readonly markItemRead: (item: UnifiedInboxItem) => void;
   /** Mark all unread finished items in `items` as read in one step. */
   readonly markAllRead: (items: readonly UnifiedInboxItem[]) => void;
   /** Snooze an item until a preset (`30m` | `1h` | `3h` | `tomorrow`). */
@@ -127,12 +132,13 @@ export function useInboxTriageState({
   const { t, locale } = useI18n();
   const seenV2 = useConversationSeen();
   const seenV1 = useSyncExternalStore(subscribeSessionSeen, sessionSeenSnapshot, sessionSeenSnapshot);
-  const triageMap = useSyncExternalStore(
+  const savedTriage = useSyncExternalStore(
     subscribeConversationTriage,
     conversationTriageSnapshot,
     conversationTriageSnapshot,
   );
 
+  const temporary = useSyncExternalStore(subscribeTemporaryInbox, temporaryInboxSnapshot, temporaryInboxSnapshot);
   const [clockTick, setClockTick] = useState(() => Date.now());
   const nowMs = fixedNowMs ?? clockTick;
   const [pinnedViewingKey, setPinnedViewingKey] = useState<string | undefined>(undefined);
@@ -141,8 +147,27 @@ export function useInboxTriageState({
   const undoStackRef = useRef<UndoEntry[]>([]);
   const [undoDepth, setUndoDepth] = useState(0);
 
-  // Schedule a single timer aligned to the earliest future snooze wake-up.
-  const nextExpiry = useMemo(() => nextSnoozeExpiryMs(triageMap, nowMs), [triageMap, nowMs]);
+  const allEntries = useMemo(() => buildUnifiedConversationEntries(sources), [sources]);
+  const { effectiveSeen, triageMap } = useMemo(() => {
+    const savedSeen = withLegacySeenFallback(seenV2, currentSpaceKey, seenV1);
+    let seen: Record<string, SeenRecord> | undefined;
+    let triage: Record<string, TriageRecord> | undefined;
+    for (const entry of allEntries) {
+      if (entry.kind !== 'session' || entry.session.ephemeral !== true) continue;
+      const key = encodeConversationRef({ spaceKey: entry.spaceKey, kind: 'session', id: entry.session.id });
+      seen ??= { ...savedSeen };
+      triage ??= { ...savedTriage };
+      const seenRecord = temporary.seen[key];
+      const triageRecord = temporary.triage[key];
+      if (seenRecord === undefined) delete seen[key];
+      else seen[key] = seenRecord;
+      if (triageRecord === undefined) delete triage[key];
+      else triage[key] = triageRecord;
+    }
+    return { effectiveSeen: seen ?? savedSeen, triageMap: triage ?? savedTriage };
+  }, [allEntries, currentSpaceKey, savedTriage, seenV1, seenV2, temporary]);
+
+  const nextExpiry = nextSnoozeExpiryMs(triageMap, nowMs);
   useEffect(() => {
     if (fixedNowMs !== undefined || nextExpiry === undefined) return undefined;
     const delay = Math.max(100, nextExpiry - Date.now() + 50);
@@ -151,16 +176,6 @@ export function useInboxTriageState({
     }, Math.min(delay, 2_147_483_647));
     return () => { window.clearTimeout(timer); };
   }, [nextExpiry, fixedNowMs]);
-
-  const effectiveSeen = useMemo(
-    () => withLegacySeenFallback(seenV2, currentSpaceKey, seenV1),
-    [seenV2, currentSpaceKey, seenV1],
-  );
-
-  const allEntries = useMemo(
-    () => buildUnifiedConversationEntries(sources),
-    [sources],
-  );
 
   const scopedEntries = useMemo(
     () => allEntries.filter((entry) => matchesSpaceScope(spaceScope, entry.spaceKey)),
@@ -279,19 +294,20 @@ export function useInboxTriageState({
       }
     }
 
-    const changedCursors = new Map<string, AttentionCursor>();
+    const changedCursors: TriageCursorEntry[] = [];
     const pending: (TriageCursorEntry & { reason?: InboxReason })[] = [];
     for (const entry of allEntries) {
       const conversation = entry.kind === 'session' ? entry.session : entry.room;
       const ref: ConversationRef = { spaceKey: entry.spaceKey, kind: entry.kind, id: conversation.id };
+      if (conversation.archived || (entry.kind === 'session' && entry.session.private)) continue;
       const key = encodeConversationRef(ref);
+      const persistence = entry.kind === 'session' && entry.session.ephemeral === true ? 'temporary' : 'saved';
       const cursor = entry.kind === 'session'
         ? sessionAttentionCursor(entry.session)
         : { seq: Math.max(0, Math.trunc(entry.room.lastSeq)) };
       const record = triageMap[key];
       const sameCursor = record !== undefined && isAttentionCursorSame(cursor, record);
-      if (record !== undefined && !sameCursor) changedCursors.set(key, cursor);
-      if (conversation.archived || (entry.kind === 'session' && entry.session.private)) continue;
+      if (record !== undefined && !sameCursor) changedCursors.push({ ref, cursor, persistence });
       if (conversation.busy) {
         // A cleanup-only snapshot can be busy without appearing in Working.
         if (previous.has(key)) observed.add(key);
@@ -306,15 +322,30 @@ export function useInboxTriageState({
       if (currentClass !== 'active' && !(currentClass === 'hidden' && previous.has(key))) continue;
 
       if (sameCursor && record.s === 'pending') continue;
-      pending.push({ ref, cursor, reason: item?.reason });
+      pending.push({ ref, cursor, reason: item?.reason, persistence });
     }
 
     clearChangedTriageMarks(changedCursors);
     retainPendingConversations(pending, fixedNowMs ?? Date.now());
   }, [allEntries, allSpacesInbox, triageMap, fixedNowMs]);
 
+  useEffect(() => {
+    const remaining = undoStackRef.current.filter((entry) => (
+      entry.persistence !== 'temporary' || hasTemporaryInboxEntry(encodeConversationRef(entry.ref))
+    ));
+    if (remaining.length !== undoStackRef.current.length) {
+      undoStackRef.current = remaining;
+      setUndoDepth(remaining.length);
+    }
+    if (pinnedViewingKey !== undefined && !allEntries.some((entry) => encodeConversationRef({
+      spaceKey: entry.spaceKey,
+      kind: entry.kind,
+      id: entry.kind === 'session' ? entry.session.id : entry.room.id,
+    }) === pinnedViewingKey)) setPinnedViewingKey(undefined);
+  }, [temporary, allEntries, pinnedViewingKey]);
+
   const pushUndo = useCallback((entry: UndoEntry) => {
-    const next = [...undoStackRef.current, entry];
+    const next = [...undoStackRef.current.slice(-9), entry];
     undoStackRef.current = next;
     setUndoDepth(next.length);
   }, []);
@@ -327,17 +358,17 @@ export function useInboxTriageState({
     setUndoDepth(undoStackRef.current.length);
 
     if (top.prevRecord === undefined) {
-      clearConversationTriage(top.ref);
+      clearConversationTriage(top.ref, top.persistence);
     } else {
-      restoreConversationTriage(top.ref, top.prevRecord);
+      restoreConversationTriage(top.ref, top.prevRecord, top.persistence);
     }
 
     const topKey = encodeConversationRef(top.ref);
     setDismissedActiveKey((current) => (current === topKey ? undefined : current));
     if (top.restoreUnread) {
       cancelPendingConversationOpen(top.ref);
-      markConversationUnread(top.ref, top.cursor);
-      if (top.ref.spaceKey === top.currentSpaceKey && top.ref.kind === 'session') {
+      markConversationUnread(top.ref, top.cursor, top.persistence);
+      if (top.persistence === 'saved' && top.ref.spaceKey === top.currentSpaceKey && top.ref.kind === 'session') {
         markSessionUnread(top.ref.id, top.cursor.seq);
       }
     }
@@ -358,9 +389,14 @@ export function useInboxTriageState({
     setPinnedViewingKey(undefined);
   }, []);
 
+  const markItemRead = useCallback((item: UnifiedInboxItem) => {
+    recordViewedSession(item.ref, item.attentionCursor, item.ephemeral === true ? 'temporary' : 'saved', item.spaceKey === currentSpaceKey);
+  }, [currentSpaceKey]);
+
   const settleItem = useCallback((item: UnifiedInboxItem) => {
     if (item.needsYou) return;
-    const prevRecord = conversationTriageSnapshot()[item.encodedKey];
+    const persistence = item.ephemeral === true ? 'temporary' : 'saved';
+    const prevRecord = persistence === 'temporary' ? temporaryInboxSnapshot().triage[item.encodedKey] : conversationTriageSnapshot()[item.encodedKey];
     if (pinnedViewingKey === item.encodedKey) {
       pinnedObservedActiveRef.current = false;
       setPinnedViewingKey(undefined);
@@ -368,19 +404,15 @@ export function useInboxTriageState({
     if (activeConversationKey === item.encodedKey) {
       setDismissedActiveKey(item.encodedKey);
     }
-    settleConversation(item.ref, item.attentionCursor, item.reason, fixedNowMs ?? Date.now());
-    commitPendingConversationOpen(item.ref, item.attentionCursor, item.spaceKey === currentSpaceKey);
-    markConversationSeen(item.ref, item.attentionCursor);
-    if (item.spaceKey === currentSpaceKey) {
-      if (item.ref.kind === 'room') markRoomSeen(item.ref.id, item.attentionCursor.seq);
-      else markSessionSeen(item.ref.id, item.attentionCursor.seq);
-    }
+    settleConversation(item.ref, item.attentionCursor, item.reason, fixedNowMs ?? Date.now(), persistence);
+    markItemRead(item);
     pushUndo({
       ref: item.ref,
       cursor: item.attentionCursor,
       prevRecord,
       restoreUnread: item.unread,
       currentSpaceKey,
+      persistence,
     });
     pushToast({
       tone: 'info',
@@ -388,38 +420,33 @@ export function useInboxTriageState({
       durationMs: UNDO_TOAST_MS,
       action: { label: t('sidebar.inbox.undo'), run: () => { undoLast(); } },
     });
-  }, [activeConversationKey, currentSpaceKey, fixedNowMs, pinnedViewingKey, pushUndo, t, undoLast]);
+  }, [activeConversationKey, currentSpaceKey, fixedNowMs, pinnedViewingKey, markItemRead, pushUndo, t, undoLast]);
 
   const markAllRead = useCallback((items: readonly UnifiedInboxItem[]) => {
     const targets = items.filter((item) => !item.needsYou && !item.busy && item.unread);
     if (targets.length === 0) return;
-    for (const item of targets) {
-      commitPendingConversationOpen(item.ref, item.attentionCursor, item.spaceKey === currentSpaceKey);
-      markConversationSeen(item.ref, item.attentionCursor);
-      if (item.spaceKey === currentSpaceKey) {
-        if (item.ref.kind === 'room') markRoomSeen(item.ref.id, item.attentionCursor.seq);
-        else markSessionSeen(item.ref.id, item.attentionCursor.seq);
-      }
-    }
+    for (const item of targets) markItemRead(item);
     pushToast({
       tone: 'info',
       text: t('activity.markAllReadDone'),
     });
-  }, [currentSpaceKey, t]);
+  }, [markItemRead, t]);
 
   const snoozeItem = useCallback((item: UnifiedInboxItem, preset: SnoozePreset) => {
-    const prevRecord = conversationTriageSnapshot()[item.encodedKey];
+    const persistence = item.ephemeral === true ? 'temporary' : 'saved';
+    const prevRecord = persistence === 'temporary' ? temporaryInboxSnapshot().triage[item.encodedKey] : conversationTriageSnapshot()[item.encodedKey];
     const stamp = fixedNowMs ?? Date.now();
     const untilMs = computeSnoozeUntilMs(preset, new Date(stamp));
     if (pinnedViewingKey === item.encodedKey) setPinnedViewingKey(undefined);
     if (activeConversationKey === item.encodedKey) setDismissedActiveKey(item.encodedKey);
-    snoozeConversation(item.ref, item.attentionCursor, untilMs, item.reason, stamp);
+    snoozeConversation(item.ref, item.attentionCursor, untilMs, item.reason, stamp, persistence);
     pushUndo({
       ref: item.ref,
       cursor: item.attentionCursor,
       prevRecord,
       restoreUnread: false,
       currentSpaceKey,
+      persistence,
     });
     pushToast({
       tone: 'info',
@@ -431,15 +458,17 @@ export function useInboxTriageState({
 
   const archiveItem = useCallback((item: UnifiedInboxItem) => {
     if (item.needsYou) return;
-    const prevRecord = conversationTriageSnapshot()[item.encodedKey];
+    const persistence = item.ephemeral === true ? 'temporary' : 'saved';
+    const prevRecord = persistence === 'temporary' ? temporaryInboxSnapshot().triage[item.encodedKey] : conversationTriageSnapshot()[item.encodedKey];
     if (pinnedViewingKey === item.encodedKey) setPinnedViewingKey(undefined);
-    archiveConversationTriage(item.ref, item.attentionCursor, item.reason, fixedNowMs ?? Date.now());
+    archiveConversationTriage(item.ref, item.attentionCursor, item.reason, fixedNowMs ?? Date.now(), persistence);
     pushUndo({
       ref: item.ref,
       cursor: item.attentionCursor,
       prevRecord,
       restoreUnread: false,
       currentSpaceKey,
+      persistence,
     });
     pushToast({
       tone: 'info',
@@ -450,10 +479,11 @@ export function useInboxTriageState({
   }, [currentSpaceKey, fixedNowMs, pinnedViewingKey, pushUndo, t, undoLast]);
 
   const restoreItem = useCallback((item: UnifiedInboxItem) => {
-    clearConversationTriage(item.ref);
+    const persistence = item.ephemeral === true ? 'temporary' : 'saved';
+    clearConversationTriage(item.ref, persistence);
     if (!item.needsYou && !item.busy && !item.unread && item.attentionCursor.seq > 0) {
-      markConversationUnread(item.ref, item.attentionCursor);
-      if (item.spaceKey === currentSpaceKey && item.ref.kind === 'session') {
+      markConversationUnread(item.ref, item.attentionCursor, persistence);
+      if (persistence === 'saved' && item.spaceKey === currentSpaceKey && item.ref.kind === 'session') {
         markSessionUnread(item.ref.id, item.attentionCursor.seq);
       }
     }
@@ -470,6 +500,7 @@ export function useInboxTriageState({
     pinViewingItem,
     clearViewingPin,
     settleItem,
+    markItemRead,
     markAllRead,
     snoozeItem,
     archiveItem,

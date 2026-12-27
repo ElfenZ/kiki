@@ -1,6 +1,6 @@
 /* oxlint-disable typescript-eslint/no-unsafe-declaration-merging, eslint-plugin-import/namespace -- Event2 class+payload-interface declaration merging is the sanctioned event-declaration idiom. */
 import { z } from 'zod';
-import { modelSwitchThinkingPreviewSchema } from '@kiki/protocol';
+import { failedRunModelSwitchSchema, modelSwitchThinkingPreviewSchema } from '@kiki/protocol';
 import { Event2 } from '#/app/event/event2';
 import type { ContextMessage } from '#/agent/contextMemory/types';
 import type { ConfigUpdatePayload } from '#/agent/profile/profileOps';
@@ -9,7 +9,9 @@ import type { ModelSwitchInput } from './modelSwitch';
 const modelSwitchSchema = z.object({
   operationId: z.string().min(1),
   input: z.object({ operationId: z.string().min(1), model: z.string().min(1), mode: z.enum(['direct', 'compact', 'fresh']),
-    thinking: z.string().nullable().optional(), selectedFromModel: z.string().optional(), intent: z.literal('setting').optional(), expectedThinking: z.custom<import('@kiki/protocol').ModelSwitchThinkingPreview>().optional() }).readonly() satisfies z.ZodType<ModelSwitchInput>,
+    thinking: z.string().nullable().optional(), selectedFromModel: z.string().optional(), intent: z.literal('setting').optional(),
+    expectedThinking: z.custom<import('@kiki/protocol').ModelSwitchThinkingPreview>().optional(),
+    failedRun: z.custom<import('@kiki/protocol').FailedRunModelSwitch>().optional() }).readonly() satisfies z.ZodType<ModelSwitchInput>,
   agentId: z.string(),
   fromModel: z.string(),
   toModel: z.string(),
@@ -30,6 +32,7 @@ const modelSwitchSchema = z.object({
     event.input.mode === event.mode ||
     (event.input.mode === 'direct' && (event.mode === 'compact' || event.mode === 'fresh'));
   if (!modelSwitchThinkingPreviewSchema.optional().safeParse(event.input.expectedThinking).success
+    || !failedRunModelSwitchSchema.optional().safeParse(event.input.failedRun).success
     || event.input.operationId !== event.operationId || !modeMatches
     || event.config?.modelAlias !== event.toModel
     || (event.config?.thinkingEffort ?? event.config?.thinkingLevel) !== event.thinking

@@ -11,6 +11,7 @@ import { ProviderQuotaPanel } from './ProviderQuotaPanel';
 
 const mockUseProviderQuotas = vi.fn();
 let realQuotas = false;
+let connectionSource: string | null = null;
 vi.mock('../../lib/providerQuota', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/providerQuota')>();
   return { ...actual, useProviderQuotas: () => realQuotas ? actual.useProviderQuotas() : mockUseProviderQuotas() };
@@ -33,7 +34,7 @@ const client = {
     };
   },
 };
-vi.mock('../../state/connection', () => ({ useConnection: () => ({ client, scopeId: 'local', wsStatus: 'open' }) }));
+vi.mock('../../state/connection', () => ({ useConnection: () => ({ client, scopeId: 'local', wsStatus: 'open', connectionSource }) }));
 vi.mock('../../host', () => ({ useHost: () => ({ kind: 'browser' }) }));
 const refreshSource = vi.fn();
 const setSourceEnabled = vi.fn();
@@ -83,6 +84,7 @@ async function selectOption(container: Element, selector: string, value: string)
 beforeEach(() => {
   vi.resetAllMocks(); localStorage.setItem('kiki.locale', 'en');
   realQuotas = false;
+  connectionSource = null;
   refreshSource.mockResolvedValue(undefined); setSourceEnabled.mockResolvedValue(undefined);
   client.listProviders.mockResolvedValue({ items: [] });
   client.getConfig.mockResolvedValue({ raw: {} });
@@ -100,6 +102,23 @@ beforeEach(() => {
 afterEach(() => { for (const dispose of disposals.splice(0)) act(dispose); });
 
 describe('ProviderQuotaPanel', () => {
+  it('uses only the cached quota endpoint for automatic and manual reads in a paired space', async () => {
+    realQuotas = true;
+    connectionSource = 'remote';
+    client.getProviderQuotas.mockResolvedValue({ schema_version: '1', generated_at: new Date().toISOString(), sources: [source({ status: 'unknown' })] });
+    const container = await mount();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expect(container.querySelector('[data-quota-items]')?.textContent).toContain('Example account');
+    expect(client.getProviderQuotas).toHaveBeenCalledTimes(1);
+    expect(client.refreshProviderQuota).not.toHaveBeenCalled();
+    await click(container, '[data-quota-refresh-button]');
+    await click(container, '[data-quota-source-refresh="account-1"]');
+    expect(client.getProviderQuotas).toHaveBeenCalledTimes(3);
+    expect(client.refreshProviderQuota).not.toHaveBeenCalled();
+    expect(harnessQuotaCached).not.toHaveBeenCalled();
+    expect(harnessQuotaRead).not.toHaveBeenCalled();
+  });
+
   it('renders truthful empty and stale states without requesting credentials', async () => {
     show([], true); const container = await mount();
     expect(container.querySelector('[data-quota-empty]')?.textContent).toContain('No quota information available');

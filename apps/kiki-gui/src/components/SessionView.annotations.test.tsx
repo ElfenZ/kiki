@@ -298,8 +298,9 @@ type ComposerProps = {
 
 function composerProps(): ComposerProps {
   expect(isValidElement(seat.composer)).toBe(true);
-  const context = seat.composer as ReactElement<{ children: ReactElement<ComposerProps> }>;
-  return context.props.children.props;
+  // The composer sits inside the stopped-message seat, inside the breakdown provider.
+  const context = seat.composer as ReactElement<{ children: ReactElement<{ children: ReactElement<ComposerProps> }> }>;
+  return context.props.children.props.children.props;
 }
 
 function currentAnnotations(): readonly SelectionAnnotation[] {

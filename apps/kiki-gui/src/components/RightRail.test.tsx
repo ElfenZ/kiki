@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import type { Task } from '@kiki/protocol';
+import type { ProviderQuotaSnapshot, Task } from '@kiki/protocol';
 import { buildAgentForest, createViewState, SessionController, type ApprovalBlock, type SessionViewState } from '@kiki/session-core/session';
 import type { SessionTransport } from '@kiki/session-core/transport';
 import type { SessionViewFacade } from '@kiki/klient/session-view';
@@ -18,6 +18,7 @@ import { PreviewFocusBridge } from './SessionView';
 import { useInspectorFocusTracking } from './inspectorFocus';
 import { LiveControllerRegistry } from '../state/connection';
 import { resetWindowViewMemory } from '../lib/windowViewMemory';
+import { visitRailQuotaSpace } from '../lib/railQuotaEntry';
 
 // The profile head and capability block read the agent panel over the
 // connection; these fixtures have none, so they render as plain stand-ins.
@@ -323,6 +324,60 @@ describe('RightRail Run | Config tabs and decluttered layout', () => {
     // A subagent jump shows Run without replacing the remembered tab.
     expect(selected(await renderRail({ subagent: context }))).toBe('run');
     expect(selected(await renderRail())).toBe(tabKey);
+  });
+
+  it('refreshes quota on active Run tab entry and a user reopen, not on same-space session or agent changes', async () => {
+    visitRailQuotaSpace('reset');
+    const generatedAt = new Date().toISOString();
+    const quota: ProviderQuotaSnapshot = { schema_version: '1', generated_at: generatedAt, sources: [{
+      id: 'service:example', label: 'Example', kind: 'external_service', provider_id: 'example', account_label: 'Key',
+      enabled: true, supported: true, status: 'unknown', refreshing: false, refresh_mode: 'explicit',
+      auth: { action: 'external_service_settings', provider: 'example' }, source: { label: 'Example' }, meters: [],
+    }] };
+    const getProviderQuotas = vi.fn(async () => quota);
+    const refreshProviderQuota = vi.fn(async () => quota);
+    connectionHolder.current = {
+      scopeId: 'quota-space', meta: { server_id: 'fixture-server' },
+      client: { getProviderQuotas, refreshProviderQuota, sessions: {}, listCronTasks: async () => ({ items: [], has_more: false }) },
+    };
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mounts.push({ container, root });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const render = async (sessionId?: string, openIntent?: object, agentId?: string) => {
+      await act(async () => {
+        root.render(<QueryClientProvider client={queryClient}><MemoryRouter><I18nProvider>
+          {sessionId === undefined ? null : <RightRail key={sessionId}
+            state={{ ...createViewState(sessionId), loaded: true }} forest={forest}
+            selectedAgentId={agentId} openIntent={openIntent} onCancelTask={() => {}} onOpenSubagent={() => {}} />}
+        </I18nProvider></MemoryRouter></QueryClientProvider>);
+      });
+    };
+    const settle = async () => {
+      for (let pass = 0; pass < 4; pass++) {
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+      }
+    };
+    await render('one');
+    await settle();
+    expect(refreshProviderQuota).toHaveBeenCalledTimes(1);
+    await render('two');
+    await selectTab(container, 'config');
+    await render('one');
+    await render('one', undefined, 'agent-1');
+    await render('one');
+    await settle();
+    expect(getProviderQuotas).toHaveBeenCalledTimes(1);
+    expect(refreshProviderQuota).toHaveBeenCalledTimes(1);
+    await selectTab(container, 'config');
+    await selectTab(container, 'run');
+    await settle();
+    expect(refreshProviderQuota).toHaveBeenCalledTimes(2);
+    await render();
+    await render('one', {});
+    await settle();
+    expect(refreshProviderQuota).toHaveBeenCalledTimes(3);
   });
 
   it('adds a plugin-declared inspector tab after Config, and keeps it mounted once opened', async () => {

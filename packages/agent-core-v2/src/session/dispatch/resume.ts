@@ -28,6 +28,8 @@ export function resumeFingerprint(request: AgentRunRequest, options: DispatchRun
   return createHash('sha256').update(JSON.stringify({
     request,
     requesterAgentId: options.requesterAgentId,
+    recoverFailedTaskId: options.recoverFailedTaskId,
+    recoverModelSwitchId: options.recoverModelSwitchId,
     endpoint: endpoint === undefined ? undefined : { ...endpoint, api_key: endpoint.api_key === undefined ? undefined : '[REDACTED]' },
     sourceRef: options.sourceRef,
     selectorDescription: options.bindingOverride?.modelAlias?.trim() === 'auto' ? options.description : undefined,
@@ -43,6 +45,11 @@ export function resumeFingerprint(request: AgentRunRequest, options: DispatchRun
     tools: options.toolOverride?.tools,
     disallowedTools: options.toolOverride?.disallowedTools,
   })).digest('hex');
+}
+
+export function failedTaskRecoveryOperationId(taskId: string, modelSwitchId?: string): string {
+  const incident = `resume:failed-task:${taskId}`;
+  return modelSwitchId === undefined ? incident : `${incident}:${encodeURIComponent(modelSwitchId)}`;
 }
 
 function label(operationId: string): string {
@@ -99,6 +106,15 @@ function resumeEntries(meta: AgentMeta): Array<{ key: string; record: DispatchRe
     } catch {}
   }
   return entries;
+}
+
+export function outcomeTurnForTask(meta: AgentMeta, taskId: string): number | undefined {
+  if (meta.taskOutcomeTurn?.taskId === taskId) return meta.taskOutcomeTurn.turnId;
+  const turns = new Set<number>();
+  for (const { record } of resumeEntries(meta)) {
+    if (record.state === 'started' && record.taskId === taskId && record.turnId !== undefined) turns.add(record.turnId);
+  }
+  return turns.size === 1 ? turns.values().next().value : undefined;
 }
 
 /** Binds only the named accepted resume operation to its registered task. */

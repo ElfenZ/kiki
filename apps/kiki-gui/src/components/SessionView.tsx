@@ -53,6 +53,7 @@ import { useQueueEditState } from './agent-workspace/useQueueEditor';
 import { useConversationQueue } from './agent-workspace/useConversationQueue';
 import { resolveAssistantMessageId, useMessageRewrites } from './agent-workspace/useMessageRewrites';
 import { SubmissionRecovery } from './SubmissionRecovery';
+import { StoppedPromptSeat } from './message/StoppedPromptSeat';
 import { AdmissionScope, filterIngressForAgent, useAdmissionScope, withAdmissionUserBlocks, withOptimisticUserBlock } from './timeline/AdmissionLine';
 import { WorkspaceInspector } from './agent-workspace/WorkspaceInspector';
 import { ModelSwitchDialog } from './model-switch/ModelSwitchDialog';
@@ -129,7 +130,8 @@ import {
   readComposerState,
   resolveComposerModelOverrides,
   recoverSubmittedDraft,
-  restorePromptToDraft,
+  draftPersistenceForKey,
+  setSessionDraftPersistence,
   writeDraft,
   type ComposerAttachment,
   type ComposerModelChoice,
@@ -2440,10 +2442,56 @@ const SessionWorkspace = memo(function SessionWorkspace({
   const seatReachedActiveRef = useRef(hadInitialHandoffRef.current);
   const initialOptionsRef = useRef(createHandoff);
   const defaults = useMemo(() => readSettings(), []);
+  const queryClient = useQueryClient();
+  const cachedSessionRecord = useMemo(() => {
+    if (listedSession !== undefined) return listedSession;
+    const direct = queryClient.getQueryData<Session>(['session', sessionId]);
+    if (direct !== undefined && direct !== null) return direct;
+    for (const [, data] of queryClient.getQueriesData({ queryKey: ['sessions'] })) {
+      const hit = cachedSessionsFromQueryData(data).find((item) => item.id === sessionId);
+      if (hit !== undefined) return hit;
+    }
+    return undefined;
+  }, [listedSession, sessionId, queryClient]);
+  const sessionIdentityQuery = useQuery({
+    queryKey: ['session', sessionId],
+    queryFn: () => client.getSession(sessionId),
+    enabled: cachedSessionRecord === undefined && createHandoff.ephemeral !== false && typeof client.getSession === 'function',
+    staleTime: 30_000,
+    retry: false,
+  });
+  const [savedEphemeralSessionId, setSavedEphemeralSessionId] = useState<string | null>(null);
+  // The list and identity reads may have nothing; the open view's own record
+  // then settles the storage class (set below, once there is a view).
+  const [viewedRecord, setViewedRecord] = useState<{ readonly id: string; readonly temporary: boolean }>();
+  const knownSession = cachedSessionRecord ?? sessionIdentityQuery.data;
+  // What a record says now beats the creation hand-off, which history state can
+  // replay long after the session was saved. A replayed "temporary" alone proves
+  // nothing: only this run's creation memory may claim it, so a stored draft is
+  // never deleted on stale say-so.
+  const recordedTemporary = viewedRecord?.id === sessionId ? viewedRecord.temporary
+    : knownSession === undefined ? undefined
+      : knownSession.ephemeral === true || knownSession.ephemeral_save_pending === true;
+  const createdTemporaryNow = firstMessageRef.current?.message.ephemeral === true ||
+    draftPersistenceForKey(sessionDraftKey, 'unknown') === 'temporary';
+  const persistenceHint = savedEphemeralSessionId === sessionId
+    ? 'saved'
+    : recordedTemporary !== undefined
+      ? recordedTemporary ? 'temporary' : 'saved'
+      : createdTemporaryNow ? 'temporary' : createHandoff.ephemeral === false ? 'saved' : 'unknown';
   // Composer chrome captured the last time this session was open (memory
   // only): attachment chips and pill overrides restore instead of vanishing
   // on every session switch. The /new hand-off state wins on first mount.
-  const restoredComposer = useMemo(() => readComposerState(sessionDraftKey), [sessionDraftKey]);
+  // A known storage class is registered ahead of this first read. While it is
+  // still unknown the read goes first: it writes nothing, and the saved model
+  // picks it brings into memory are what a later "saved" writes back.
+  const restoredComposer = useMemo(() => {
+    if (persistenceHint !== 'unknown') setSessionDraftPersistence(scopeId, sessionId, persistenceHint);
+    return readComposerState(sessionDraftKey);
+  }, [sessionDraftKey]);
+  useMemo(() => {
+    setSessionDraftPersistence(scopeId, sessionId, persistenceHint);
+  }, [scopeId, sessionId, persistenceHint]);
   // Whether the user moved the approval mode for this session's messages, as
   // opposed to the mode merely being the session's current value. A bare
   // external engine is run as it is, so an untouched mode is not sent.
@@ -2521,7 +2569,9 @@ const SessionWorkspace = memo(function SessionWorkspace({
   // entry points — the header toggle, the session title, the preview tab —
   // render unconditionally.
   const railAvailable = true;
+  const [railOpenIntent, setRailOpenIntent] = useState<object>();
   const toggleRail = useCallback(() => {
+    if (!railOpen) setRailOpenIntent({});
     // Wide, maximized-overlay, priority-band swap, and narrow remember
     // separately: transient swaps never corrupt layoutPrefs.railOpen.
     if (isNarrowScreen) {
@@ -2566,6 +2616,7 @@ const SessionWorkspace = memo(function SessionWorkspace({
     priorityRestorePreviewOnClose,
     priorityRailActive,
     railRegimeKey,
+    railOpen,
     userRailOpen,
   ]);
   const closeRail = useCallback(() => {
@@ -2710,31 +2761,6 @@ const SessionWorkspace = memo(function SessionWorkspace({
     target?.focus();
   }, [sessionId]);
 
-  const queryClient = useQueryClient();
-  const cachedSessionRecord = useMemo(() => {
-    if (listedSession !== undefined) return listedSession;
-    const direct = queryClient.getQueryData<Session>(['session', sessionId]);
-    if (direct !== undefined && direct !== null) return direct;
-    for (const [, data] of queryClient.getQueriesData({ queryKey: ['sessions'] })) {
-      const hit = cachedSessionsFromQueryData(data).find((item) => item.id === sessionId);
-      if (hit !== undefined) return hit;
-    }
-    return undefined;
-  }, [listedSession, sessionId, queryClient]);
-  const sessionIdentityQuery = useQuery({
-    queryKey: ['session', sessionId],
-    queryFn: () => client.getSession(sessionId),
-    enabled: cachedSessionRecord === undefined && createHandoff.ephemeral === undefined && typeof client.getSession === 'function',
-    staleTime: 30_000,
-    retry: false,
-  });
-  const [savedEphemeralSessionId, setSavedEphemeralSessionId] = useState<string | null>(null);
-  const knownSession = cachedSessionRecord ?? sessionIdentityQuery.data;
-  const persistenceHint = savedEphemeralSessionId === sessionId
-    ? 'saved'
-    : createHandoff.ephemeral !== undefined
-      ? createHandoff.ephemeral ? 'temporary' : 'saved'
-      : knownSession === undefined ? 'unknown' : knownSession.ephemeral === true ? 'temporary' : 'saved';
   const { controller, leaseReady } = useActiveController(sessionId, selectedAgentId, persistenceHint);
   const batchOwner = useMemo(() => ({}), [controller, client, scopeId, spaceKey, sessionId, selectedAgentId, wsStatus]);
   const currentBatchOwner = useRef<object | undefined>(undefined);
@@ -2770,6 +2796,7 @@ const SessionWorkspace = memo(function SessionWorkspace({
     mountHost: 'seat',
     busyPlainSendMode: 'queue',
     storageKey: sessionDraftKey,
+    draftPersistence: persistenceHint,
     visible: true,
     initialAttachments: initialMainAttachments,
     syncInitialDraft: false,
@@ -3085,10 +3112,11 @@ const SessionWorkspace = memo(function SessionWorkspace({
     [sessionId],
   );
 
-  // Remember this session as the redirect target for `/`.
+  // Remember this session as the redirect target for `/`. A temporary (or not
+  // yet identified) one is never recorded; saving it records it then.
   useEffect(() => {
-    writeLastSessionId(sessionId);
-  }, [sessionId]);
+    if (persistenceHint === 'saved') writeLastSessionId(sessionId);
+  }, [sessionId, persistenceHint]);
 
   // Close the overlay rail and the terminal panel on Escape (the app-level sidebar
   // closes itself). Overlays / PTY own the key first; the abort lives in the
@@ -3116,10 +3144,6 @@ const SessionWorkspace = memo(function SessionWorkspace({
     window.addEventListener('keydown', onKeyDown);
     return () => { window.removeEventListener('keydown', onKeyDown); };
   }, [overlayRailOpen, terminalOpen, previewMaximized, closeRail, toggleTerminalPanel]);
-
-  useEffect(() => controller?.subscribeInterruptedPrompt((content) => {
-    restorePromptToDraft(sessionDraftKey, content);
-  }), [controller, sessionDraftKey]);
 
   // A sidebar-initiated undo rewrites this session's history; resync the open
   // controller so the transcript matches the server.
@@ -3248,7 +3272,7 @@ const SessionWorkspace = memo(function SessionWorkspace({
     }
     return { seq: Math.max(state.session?.last_seq ?? 0, state.cursor.seq, listedSession?.last_seq ?? 0) };
   }, [state.session, state.cursor.seq, listedSession]);
-  useViewedSession(host, sessionId, viewedCursor);
+  useViewedSession(host, sessionId, viewedCursor, persistenceHint);
 
   const serverDefaultPermissionMode = parseServerPermissionMode(configQuery.data?.default_permission_mode);
   const permissionMode = resolveControlledValue(
@@ -4294,12 +4318,12 @@ const SessionWorkspace = memo(function SessionWorkspace({
         const saveFirstRecord = (record: FirstSessionMessageRecord) => {
           firstRecord = record;
           firstMessageRef.current = record;
-          writeFirstSessionMessage(scopeId, sessionId, record, firstStorage);
+          writeFirstSessionMessage(scopeId, sessionId, record, firstStorage, recoveryKey);
         };
         if (firstRecord !== undefined) saveFirstRecord(firstRecord);
         const clearFirstRecord = () => {
           if (firstRecord === undefined) return;
-          clearFirstSessionMessage(scopeId, sessionId, firstStorage);
+          clearFirstSessionMessage(scopeId, sessionId, firstStorage, recoveryKey);
           if (firstMessageRef.current?.message.initialPromptId === submissionId) firstMessageRef.current = undefined;
           firstRecord = undefined;
         };
@@ -5763,6 +5787,16 @@ boundExecution,
         />
       ) : (
         <ContextBreakdownProvider value={state.contextBreakdown} compaction={compactionProgress} onCompactionReceipt={seedCompactionProgress}>
+          <StoppedPromptSeat
+            controller={controller}
+            sessionId={sessionId}
+            agentId={MAIN_AGENT_ID}
+            loadAttachments={loadMessageEditAttachments}
+            busy={state.busy}
+            held={queueEdit !== null || state.pendingInteraction !== 'none'}
+            disabled={composerDisabled || !sessionSendReady}
+            disabledReason={t('sv.sendPaused')}
+          >
           <Composer
             {...mainCore.composerProps}
             busy={composerBusy}
@@ -5834,10 +5868,18 @@ boundExecution,
             engine={composerEngine}
             secondaryQueriesReady={state.loaded || state.transcriptReady}
           />
+          </StoppedPromptSeat>
         </ContextBreakdownProvider>
       ),
   }), [
     mainCore.composerProps,
+    controller,
+    sessionId,
+    loadMessageEditAttachments,
+    state.busy,
+    state.pendingInteraction,
+    sessionSendReady,
+    t,
     composerNeedsYou,
     composerStatusNotice,
     selectedAgentId,
@@ -5951,9 +5993,11 @@ boundExecution,
   useEffect(() => {
     const live = state.session;
     if (live === undefined || live.id !== sessionId) return;
-    if (live.ephemeral === true || live.ephemeral_save_pending === true) return;
+    const temporary = live.ephemeral === true || live.ephemeral_save_pending === true;
+    setViewedRecord((current) => current?.id === sessionId && current.temporary === temporary ? current : { id: sessionId, temporary });
+    if (temporary) return;
     if (savedEphemeralSessionId === sessionId) return;
-    if (createHandoff.ephemeral !== true && knownSession?.ephemeral !== true) return;
+    if (createHandoff.ephemeral !== true && knownSession?.ephemeral !== true && knownSession?.ephemeral_save_pending !== true) return;
     setSavedEphemeralSessionId(sessionId);
     controller?.setEphemeralHint?.(false);
     queryClient.setQueryData(['session', sessionId], live);
@@ -6095,7 +6139,7 @@ boundExecution,
     controller !== null && railOpen ? (
       <WorkspaceInspector
         controller={controller} sessionState={deferredRailState} state={deferredRailState} forest={deferredRailForest} className="app-rail open"
-        surfaceAgentId={MAIN_AGENT_ID} focusedAgentId={focusedAgentId}
+        surfaceAgentId={MAIN_AGENT_ID} focusedAgentId={focusedAgentId} openIntent={railOpenIntent}
         onCancelTask={handleCancelTask} onStopAgentTask={stopAgentTask}
         onOpenSubagent={openAgent} onClose={closeRail}
         onInspectSurface={inspectSurface} onOpenFile={openFileInPreview}
@@ -6105,7 +6149,7 @@ boundExecution,
       />
     ) : null
   ), [
-    controller, railOpen, deferredRailState, deferredRailForest, focusedAgentId,
+    controller, railOpen, railOpenIntent, deferredRailState, deferredRailForest, focusedAgentId,
     handleCancelTask, stopAgentTask, openAgent, closeRail, inspectSurface, openFileInPreview,
     reviewPending, searchSubagents, trayItems, mainTimelineActions.resolveApproval,
   ]);
@@ -6142,6 +6186,7 @@ boundExecution,
           forest={forest}
           navigation={agentWorkspaceNavigation}
           railOpen={railOpen}
+          railOpenIntent={railOpenIntent}
           railIsOverlay={railIsOverlay}
           onToggleRail={toggleRail}
           railAvailable={railAvailable}

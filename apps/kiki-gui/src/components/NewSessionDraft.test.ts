@@ -21,8 +21,8 @@ import {
   type NewSessionDraftState,
 } from './NewSessionDraft';
 import { clearPendingNewSessionCapabilities, pendingNewSessionCapabilities, setPendingOptionalChoice, setPendingPluginChoice, type PendingCapabilityScope } from './capabilities/newSessionCapabilities';
-import { qualifyPlaceDraftKey, readDraft, readComposerState, resetDraftMemoryForTests, resetComposerMemoryForTests, writeDraft, flushDrafts } from '@kiki/session-core/composer';
-import { readFirstSessionMessage } from '../lib/newSessionCreation';
+import { qualifyPlaceDraftKey, readDraft, readComposerState, resetDraftMemoryForTests, resetComposerMemoryForTests, setSessionDraftPersistence, writeDraft, flushDrafts } from '@kiki/session-core/composer';
+import { readFirstSessionMessage, resetFirstSessionMessagesForTests, submitFirstSessionMessage, writeFirstSessionMessage } from '../lib/newSessionCreation';
 import { configureSpaceStorage } from '../lib/spaceStorage';
 import { defaultReference, defaultStorageKey, initialDefaultExecution, readNewSessionDefault, writeNewSessionDefault } from '../lib/newSessionDefault';
 import { personaDailyDraftKey, personaDailySettingsKey } from './persona/personaNavigation';
@@ -42,6 +42,7 @@ const { client, navigate, scope } = vi.hoisted(() => ({
     listNamedAgentProfiles: vi.fn(),
     getAuth: vi.fn(),
     createSession: vi.fn(),
+    uploadFile: vi.fn(),
     getSessionCreation: vi.fn(),
     getPersona: vi.fn(),
     setPluginUsage: vi.fn(),
@@ -85,6 +86,7 @@ beforeEach(() => {
   resetDraftMemoryForTests();
   resetComposerMemoryForTests();
   resetEphemeralChoiceForTests();
+  resetFirstSessionMessagesForTests();
   localStorage.clear();
   navigate.mockReset();
   client.listPersonas.mockReset().mockResolvedValue([]);
@@ -96,6 +98,7 @@ beforeEach(() => {
   client.listNamedAgentProfiles.mockReset().mockResolvedValue({ items: [] });
   client.getAuth.mockReset().mockResolvedValue({ ready: true });
   client.createSession.mockReset().mockResolvedValue({ id: 'session-new' });
+  client.uploadFile.mockReset().mockResolvedValue({ id: 'uploaded-file' });
   client.getSessionCreation.mockReset().mockImplementation(async (creationId: string) => ({
     creation_id: creationId,
     session_id: `session_${creationId}`,
@@ -128,7 +131,8 @@ function DraftHarness(props: { initialWorkspaceId?: string; initialProfile?: str
     personaPick: { value: state.persona?.definition, onChange: state.selectPersona },
     permissionMode: state.permissionMode, planMode: state.planMode, goalObjective: state.goalObjective,
     efforts: state.supportedEfforts, effort: state.effectiveEffort, agentProfileCatalogMode: state.agentProfileCatalogMode,
-    attachments: state.attachments, onChangeAttachments: state.setAttachments, onChangeModel: state.setModelOverride,
+    attachments: state.attachments, onChangeAttachments: state.setAttachments, attachmentScopeKey: state.attachmentScopeKey,
+    draftOwnsAttachmentReads: true, deferAttachmentUploads: state.ephemeral, onChangeModel: state.setModelOverride,
     onChangePermissionMode: state.setPermissionMode, onChangePlanMode: state.setPlanMode,
     onChangeGoalObjective: state.setGoalObjective, onChangeEffort: state.setEffortOverride, onSend: state.send,
   }));
@@ -165,8 +169,9 @@ async function unmountDraft(): Promise<void> {
   latestDraftState = undefined;
 }
 
-function readStoredDraft(): Record<string, unknown> {
-  return JSON.parse(localStorage.getItem('kiki.newSessionDraft') ?? '{}') as Record<string, unknown>;
+function readStoredDraft(profile?: string, persona?: string): Record<string, unknown> {
+  const suffix = profile === undefined && persona === undefined ? '' : `:role:${JSON.stringify([profile ?? null, persona ?? null])}`;
+  return JSON.parse(localStorage.getItem(`kiki.newSessionDraft${suffix}`) ?? '{}') as Record<string, unknown>;
 }
 
 async function settleDraft(predicate: (state: NewSessionDraftState) => boolean): Promise<NewSessionDraftState> {
@@ -1153,7 +1158,7 @@ describe('useNewSessionDraft agent profile scope', () => {
       });
       expect(state.agentProfile).toBe(initialProfile);
       expect(state.modelOverride).toBeUndefined();
-      expect(readStoredDraft()).toMatchObject({ profile: initialProfile });
+      expect(readStoredDraft(initialProfile)).toMatchObject({ profile: initialProfile });
       await act(async () => {
         void state.send('Do not silently use agent', []);
       });
@@ -1207,7 +1212,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     state = await settleDraft((value) => !value.agentProfileCatalogPending);
     expect(state.agentProfile).toBe('workspace-main');
     expect(state.modelOverride).toBeUndefined();
-    expect(readStoredDraft()).toMatchObject({
+    expect(readStoredDraft('workspace-main')).toMatchObject({
       profile: 'workspace-main', modelFromProfile: true, effortFromProfile: true,
     });
     client.createSession.mockRejectedValueOnce(new Error('server binding unavailable'));
@@ -1527,16 +1532,16 @@ describe('useNewSessionDraft agent profile scope', () => {
     state = await settleDraft((value) =>
       value.modelOverride === selectedModel && value.effectiveEffort === selectedEffort
     );
-    expect(readStoredDraft()).toMatchObject({
+    expect(readStoredDraft('workspace-choice')).toMatchObject({
       profile: 'workspace-choice',
       modelOverride: selectedModel,
       effortOverride: selectedEffort,
       modelFromProfile: false,
       effortFromProfile: false,
     });
-    const stored = localStorage.getItem('kiki.newSessionDraft');
+    const stored = readStoredDraft('workspace-choice');
     await unmountDraft();
-    expect(localStorage.getItem('kiki.newSessionDraft')).toBe(stored);
+    expect(readStoredDraft('workspace-choice')).toEqual(stored);
 
     await renderDraft(prefill);
     state = await settleDraft((value) => !value.agentProfileCatalogPending);
@@ -1554,7 +1559,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     expect(state.agentProfile).toBe('workspace-choice');
     expect(state.modelOverride).toBe(selectedModel);
     expect(state.effectiveEffort).toBe(selectedEffort);
-    expect(readStoredDraft()).toMatchObject({
+    expect(readStoredDraft('workspace-choice')).toMatchObject({
       workspaceId: 'wd_beta',
       modelOverride: selectedModel,
       effortOverride: selectedEffort,
@@ -1585,13 +1590,13 @@ describe('useNewSessionDraft agent profile scope', () => {
       state.setModelOverride('provider/beta');
       state.setEffortOverride('high');
     });
-    const saved = readStoredDraft();
+    const saved = readStoredDraft('profile-p');
     expect(saved).toMatchObject({ profile: 'profile-q', modelFromProfile: false, effortFromProfile: false });
     await unmountDraft();
     client.listNamedAgentProfiles.mockClear();
     await renderDraft(prefill);
     state = await settleDraft((value) => !value.agentProfileCatalogPending);
-    expect(readStoredDraft()).toEqual(saved);
+    expect(readStoredDraft('profile-p')).toEqual(saved);
     expect(state.agentProfile).toBe('profile-q');
     expect(state.modelOverride).toBe('provider/beta');
     expect(state.effectiveEffort).toBe('high');
@@ -1624,7 +1629,7 @@ describe('useNewSessionDraft agent profile scope', () => {
     state = await settleDraft((value) => !value.agentProfileCatalogPending && value.modelOverride === 'provider/beta');
     expect(state.workspaceId).toBe('wd_beta');
     expect(state.agentProfile).toBe('profile-q');
-    expect(readStoredDraft()).toMatchObject({ modelFromProfile: true, effortFromProfile: true });
+    expect(readStoredDraft('profile-q')).toMatchObject({ modelFromProfile: true, effortFromProfile: true });
   });
 
   it('queries an effective cwd catalog and allows selecting its main profile without using workspace pins', async () => {
@@ -2667,12 +2672,12 @@ describe('persona model and effort choice sources', () => {
     let state = await settleDraft((value) => value.persona !== undefined && !value.personaPending && !value.agentProfileCatalogPending);
     expect(state.modelOverride).toBe('fixture/model');
     expect(state.effectiveEffort).toBe('high');
-    expect(readStoredDraft()['modelOverride']).toBeUndefined();
-    expect(readStoredDraft()['effortOverride']).toBeUndefined();
+    expect(readStoredDraft(undefined, 'sample')['modelOverride']).toBeUndefined();
+    expect(readStoredDraft(undefined, 'sample')['effortOverride']).toBeUndefined();
     if (explicit) {
       await act(async () => { state.setModelOverride('fixture/model'); state.setEffortOverride('high'); });
       state = latestDraftState!;
-      expect(readStoredDraft()).toMatchObject({ modelOverride: 'fixture/model', effortOverride: 'high', modelFromProfile: false, effortFromProfile: false });
+      expect(readStoredDraft(undefined, 'sample')).toMatchObject({ modelOverride: 'fixture/model', effortOverride: 'high', modelFromProfile: false, effortFromProfile: false });
     }
     await act(async () => { await state.send('Hello', []); });
     const body = client.createSession.mock.calls[0]![0] as SessionCreate;
@@ -3679,6 +3684,233 @@ describe('new-session creation recovery at the component boundary', () => {
     await act(async () => { await state.send(state.draft, phase === 'ssh' ? hosts : []); });
     expect(client.createSession).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenLastCalledWith('/s/session-new', expect.objectContaining({ state: expect.objectContaining({ initialPrompt: 'Keep the accepted session' }) }), expect.any(Function));
+  });
+
+  it('moves only the current draft to memory and restores it after switching roles and spaces until a window reload', async () => {
+    await renderDraft();
+    let state = await ready();
+    await act(async () => { state.updateDraft('temporary persisted copy'); });
+    flushDrafts();
+    expect(JSON.parse(localStorage.getItem('kiki.drafts') ?? '{}').new).toBe('temporary persisted copy');
+    const attachment = { kind: 'file' as const, path: '/workspace/temporary-input.txt', name: 'temporary-input.txt', isDir: false };
+    await act(async () => {
+      writeDraft('unrelated', 'keep this draft');
+      state.updateDraft('temporary pending copy');
+      state.setAttachments([attachment]);
+      state.setEphemeral(true);
+      state.setCwd('/workspace/temporary-cwd');
+    });
+    flushDrafts();
+    expect(JSON.parse(localStorage.getItem('kiki.drafts') ?? '{}')).toEqual({ unrelated: 'keep this draft' });
+    expect(localStorage.getItem('kiki.newSessionDraft')).toBeNull();
+    await unmountDraft();
+    await renderDraft({ initialProfile: 'another-profile' });
+    expect(latestDraftState?.ephemeral).toBe(false);
+    expect(latestDraftState?.draft).toBe('');
+    expect(latestDraftState?.attachments).toEqual([]);
+    await unmountDraft();
+    configureSpaceStorage({ homeId: 'another-home' });
+    scope.spaceKey = 'another-home';
+    await renderDraft();
+    expect(latestDraftState?.ephemeral).toBe(false);
+    expect(latestDraftState?.draft).toBe('');
+    await unmountDraft();
+    configureSpaceStorage(null);
+    scope.spaceKey = 'local-space';
+    await renderDraft();
+    state = await ready();
+    expect(state).toMatchObject({ ephemeral: true, draft: 'temporary pending copy', cwd: '/workspace/temporary-cwd', attachments: [attachment] });
+    await unmountDraft();
+    resetEphemeralChoiceForTests();
+    resetDraftMemoryForTests();
+    resetComposerMemoryForTests();
+    await renderDraft();
+    expect(latestDraftState).toMatchObject({ ephemeral: false, draft: '', attachments: [] });
+    expect(readDraft('unrelated')).toBe('keep this draft');
+  });
+
+  it('retries the same temporary create from memory and transfers the first message without writing history state or recovery copies to disk', async () => {
+    const gate = deferred<{ id: string }>();
+    client.createSession.mockReturnValueOnce(gate.promise);
+    await renderDraft();
+    let state = await ready();
+    const text = 'temporary first message and note';
+    const attachment = { kind: 'file' as const, path: '/workspace/secret-note.txt', name: 'secret-note.txt', isDir: false };
+    await act(async () => {
+      state.setEphemeral(true);
+      state.updateDraft(text);
+      state.setAttachments([attachment]);
+    });
+    state = latestDraftState!;
+    let sending: Promise<void> | undefined;
+    await act(async () => { sending = state.send(state.draft, state.attachments); });
+    const first = client.createSession.mock.calls[0]![0] as SessionCreate;
+    const sessionId = `session_${first.creation_id}`;
+    expect(first.ephemeral).toBe(true);
+    expect(storedIntent()).toBeNull();
+    expect(localStorage.getItem('kiki.drafts')).toBeNull();
+    await act(async () => {
+      gate.reject(new ApiError({ code: -2, msg: 'Create outcome unknown', data: null }));
+      await sending;
+    });
+    await unmountDraft();
+    await renderDraft();
+    state = await ready();
+    expect(state).toMatchObject({ ephemeral: true, draft: text, attachments: [attachment], hasCreationIntent: true });
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    client.getSessionCreation.mockResolvedValueOnce({ creation_id: first.creation_id!, session_id: sessionId, status: 'missing' });
+    client.createSession.mockResolvedValueOnce({ id: sessionId });
+    await act(async () => { await state.retryCreation(); });
+    expect(client.createSession.mock.calls[1]![0]).toEqual(first);
+    expect(navigate).toHaveBeenLastCalledWith(`/s/${sessionId}`, expect.objectContaining({
+      state: { createdSession: { id: sessionId, scopeId: 'local' }, ephemeral: true },
+    }), expect.any(Function));
+    const handoff = readFirstSessionMessage('local', sessionId)!;
+    expect(handoff).toMatchObject({ message: { ephemeral: true, initialPrompt: text, initialAttachments: [attachment] }, status: 'ready' });
+    writeFirstSessionMessage('local', sessionId, { ...handoff, status: 'submitted' });
+    expect(readFirstSessionMessage('local', sessionId)?.status).toBe('submitted');
+    expect(readDraft(sessionId)).toBe(text);
+    expect(readComposerState(sessionId).attachments).toEqual([attachment]);
+    await unmountDraft();
+    await renderDraft();
+    expect(latestDraftState).toMatchObject({ ephemeral: false, draft: '', hasCreationIntent: false });
+    flushDrafts();
+    expect(storedIntent()).toBeNull();
+    expect(localStorage.getItem('kiki.drafts')).toBeNull();
+    expect(localStorage.getItem('kiki.composerStates')).toBeNull();
+    expect(localStorage.getItem(`kiki.draft.new.message.${JSON.stringify(['local', sessionId])}`)).toBeNull();
+    resetFirstSessionMessagesForTests();
+    resetDraftMemoryForTests();
+    resetComposerMemoryForTests();
+    expect(readFirstSessionMessage('local', sessionId)).toBeUndefined();
+    expect(readDraft(sessionId)).toBe('');
+  });
+
+  it('keeps a late image result in its temporary draft without touching another role’s ordinary draft and creation intent', async () => {
+    client.listNamedAgentProfiles.mockResolvedValue({ items: [
+      { name: 'agent', source: 'builtin', main: true, disabled: false, routes: [] },
+      { name: 'reviewer', source: 'builtin', main: true, disabled: false, routes: [] },
+    ] });
+    await renderDraft();
+    let state = await ready();
+    const imageStub = { kind: 'image' as const, name: 'draft.png', mediaType: 'image/png', size: 10, data: '', previewUrl: '' };
+    const completedImage = { ...imageStub, data: 'aGVsbG8=', previewUrl: 'data:image/png;base64,aGVsbG8=' };
+    const finishImage = state.setAttachments;
+    await act(async () => {
+      state.setEphemeral(true);
+      state.updateDraft('temporary review notes');
+      state.setAttachments([imageStub]);
+    });
+    await unmountDraft();
+    await renderDraft({ initialProfile: 'reviewer' });
+    state = await ready();
+    await act(async () => { state.updateDraft('reviewer ordinary notes'); });
+    client.createSession.mockRejectedValueOnce(new ApiError({ code: -2, msg: 'Creation unknown', data: null }));
+    state = latestDraftState!;
+    await act(async () => { await state.send(state.draft, []); });
+    const intentKey = 'kiki.draft.new.intent.local:role:["reviewer",null]';
+    const ordinaryIntent = localStorage.getItem(intentKey);
+    expect(ordinaryIntent).toContain('reviewer ordinary notes');
+    await act(async () => { finishImage((items) => items.map((item) => item === imageStub ? completedImage : item)); });
+    expect(latestDraftState?.attachments).toEqual([]);
+    await unmountDraft();
+    await renderDraft();
+    state = await ready();
+    expect(state).toMatchObject({ ephemeral: true, draft: 'temporary review notes', attachments: [completedImage] });
+    await act(async () => { state.setEphemeral(false); });
+    flushDrafts();
+    expect(latestDraftState).toMatchObject({ ephemeral: false, draft: 'temporary review notes' });
+    expect(localStorage.getItem(intentKey)).toBe(ordinaryIntent);
+    await unmountDraft();
+    await renderDraft({ initialProfile: 'reviewer' });
+    expect(latestDraftState).toMatchObject({ ephemeral: false, draft: 'reviewer ordinary notes', hasCreationIntent: true });
+  });
+
+  it('holds a temporary PDF in memory until send and retries an attachment failure without another create', async () => {
+    await renderDraft({ composer: true });
+    let state = await ready();
+    const localFile = new File(['pdf-body'], 'review.pdf', { type: 'application/pdf' });
+    const attachment = { kind: 'upload' as const, name: localFile.name, size: localFile.size, mediaType: localFile.type, localFile };
+    await act(async () => { state.setEphemeral(true); });
+    const container = containers.at(-1)!;
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, 'files', { value: [localFile], configurable: true });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(latestDraftState?.attachments).toEqual([attachment]);
+    expect(client.uploadFile).not.toHaveBeenCalled();
+    client.uploadFile.mockRejectedValueOnce(new Error('upload failed'));
+    const send = container.querySelector<HTMLButtonElement>('[data-send-ready]')!;
+    expect(send).not.toBeNull();
+    await act(async () => { send.click(); });
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(client.uploadFile).toHaveBeenCalledExactlyOnceWith(localFile, 'session-new');
+    expect(navigate).not.toHaveBeenCalled();
+    expect(storedIntent()).toBeNull();
+    expect(readFirstSessionMessage('local', 'session-new')).toBeUndefined();
+    await unmountDraft();
+    await renderDraft();
+    state = await ready();
+    expect(state.attachments).toEqual([attachment]);
+    await act(async () => { await state.retryCreation(); });
+    expect(client.createSession).toHaveBeenCalledTimes(1);
+    expect(client.uploadFile).toHaveBeenCalledTimes(2);
+    const record = readFirstSessionMessage('local', 'session-new');
+    expect(record?.message.initialAttachments).toEqual([{ kind: 'upload', name: localFile.name, size: localFile.size,
+      mediaType: localFile.type, fileId: 'uploaded-file' }]);
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not create after a cancelled PDF upload and persists the staged file id when the draft is sent as ordinary', async () => {
+    const upload = deferred<{ id: string }>();
+    client.uploadFile.mockReturnValueOnce(upload.promise);
+    await renderDraft();
+    let state = await ready();
+    const localFile = new File(['pdf-body'], 'review.pdf', { type: 'application/pdf' });
+    const attachment = { kind: 'upload' as const, name: localFile.name, size: localFile.size, mediaType: localFile.type, localFile };
+    await act(async () => {
+      state.setEphemeral(true);
+      state.setAttachments([attachment]);
+      state.setEphemeral(false);
+    });
+    state = latestDraftState!;
+    let sending: Promise<void> | undefined;
+    await act(async () => { sending = state.send('', state.attachments); });
+    await act(async () => { latestDraftState!.cancelCreation(); });
+    await act(async () => { upload.resolve({ id: 'staged-ordinary-file' }); await sending; });
+    expect(client.createSession).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(storedIntent()).toBeNull();
+    client.createSession.mockRejectedValueOnce(new ApiError({ code: -2, msg: 'Creation unknown', data: null }));
+    state = latestDraftState!;
+    await act(async () => { await state.send('', state.attachments); });
+    expect(client.uploadFile).toHaveBeenCalledExactlyOnceWith(localFile);
+    expect(storedIntent()).toMatchObject({ handoff: { initialAttachments: [
+      { kind: 'upload', name: 'review.pdf', fileId: 'staged-ordinary-file' },
+    ] } });
+    expect(JSON.stringify(storedIntent())).not.toContain('localFile');
+  });
+
+  it('persists the same first-message receipt identity and attachments on conversion, without submitting a second time', async () => {
+    const sessionId = 'converted-first-message';
+    const attachment = { kind: 'upload' as const, name: 'review.pdf', mediaType: 'application/pdf', size: 2, fileId: 'uploaded-file' };
+    const record = {
+      message: { initialPromptId: 'first-prompt', initialPrompt: 'Read it', initialAttachments: [attachment], ephemeral: true },
+      submission: { text: 'Read it', promptId: 'first-prompt' },
+      status: 'submitted' as const,
+    };
+    setSessionDraftPersistence('local', sessionId, 'temporary');
+    writeFirstSessionMessage('local', sessionId, record);
+    expect(localStorage.getItem(`kiki.draft.new.message.${JSON.stringify(['local', sessionId])}`)).toBeNull();
+    setSessionDraftPersistence('local', sessionId, 'saved');
+    resetFirstSessionMessagesForTests();
+    resetDraftMemoryForTests();
+    const recovered = readFirstSessionMessage('local', sessionId)!;
+    expect(recovered).toEqual({ ...record, message: { ...record.message, ephemeral: false } });
+    const read = vi.fn(async () => ({ accepted: true }));
+    const submit = vi.fn();
+    await expect(submitFirstSessionMessage({ record: recovered, save: vi.fn(), read, submit })).resolves.toEqual({ accepted: true });
+    expect(read).toHaveBeenCalledExactlyOnceWith('first-prompt');
+    expect(submit).not.toHaveBeenCalled();
   });
 
   it('keeps persistence explicitly off through a held create and the first-message handoff', async () => {

@@ -13,6 +13,7 @@ export * from './nbSearch';
 export * from './onboarding';
 export * from './sessionReadState';
 export * from './sessionTriage';
+export * from './temporaryInboxState';
 export * from './roomReadState';
 export * from './settings';
 export * from './thinkingEffort';

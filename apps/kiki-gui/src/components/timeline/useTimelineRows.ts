@@ -24,6 +24,7 @@ import {
 import type { ContentRef } from '@kiki/transcript';
 import type { SessionCursor } from '@kiki/session-core/transport';
 import {
+  classifyTransientTurnFailure,
   buildNoticePlacementContext,
   classifyNoticePlacement,
   foldHistory,
@@ -1901,6 +1902,13 @@ export function useTimelineRows({
           }
           return true;
         })
+        // The tail card owns a transient failure's one retry.
+        .map((node) =>
+          node.kind === 'user' && node.promptOutcome?.status === 'failed' && failedTailTurnId !== undefined &&
+          sameTurn(node.turnId, failedTailTurnId) &&
+          classifyTransientTurnFailure(state.turnTail?.error, state.turnTail?.errorDetails) !== undefined
+            ? { ...node, promptOutcome: undefined }
+            : node)
       : []),
     [view, timelineBlocks, turnBusy, runningTurnId, failedTurnIds, state.turnTerminals, failedTailTurnId, state.turnTail, personaName, stableForest, state.tasks, timelineCrossThread, timelineRoomMessage],
   );
