@@ -5717,6 +5717,17 @@ describe('canonical product gates via projectAgentTranscriptView', () => {
     expect(spoken.some((node) => node.kind === 'message' && node.origin === 'ordinary_final')).toBe(true);
   });
 
+  it('shows context rebuild persona warnings in message view without unfolding other warnings', () => {
+    const warnings = ['context-rebuild-persona-update-available', 'context-rebuild-persona-unavailable', 'other-warning'];
+    const projected = projectAgentTranscriptView(createViewState('session_test'), 'main', emptySnapshot({
+      items: warnings.map((code, index) => ({ kind: 'marker', markerId: `warning-${index}`, marker: 'notice', at: FIXED_AT,
+        payload: { level: 'warning', message: 'Fallback notice', event: { code } } })),
+    }));
+    expect(projectMessageView(projected.blocks).flatMap((node) => node.kind === 'notice' ? [node.i18n?.key] : [])).toEqual([
+      'notice.contextRebuildPersonaUpdate', 'notice.contextRebuildPersonaUnavailable',
+    ]);
+  });
+
   it('keeps an older failed turn out of the message view while a later turn speaks', () => {
     const turn = (n: number, state: 'failed' | 'completed', text: string): TranscriptTurn => ({
       kind: 'turn',

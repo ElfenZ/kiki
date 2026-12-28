@@ -20,6 +20,8 @@ import { IAgentModelSwitchService, type ModelSwitchReceipt } from '#/agent/model
 import { IAgentMcpService } from '#/agent/mcp/mcp';
 import { IAgentPluginService } from '#/agent/plugin/agentPlugin';
 import { IAgentProfileService } from '#/agent/profile/profile';
+import { WarningIssued } from '#/agent/profile/profileOps';
+import { IPersonaStore } from '#/app/persona/personaStore';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentStateService } from '#/agent/state/agentState';
 import { AgentStateService } from '#/agent/state/agentStateService';
@@ -131,7 +133,7 @@ describe('AgentContextRebuildService', () => {
   });
 
   it('defaults on and re-reads all surfaces at compaction and restore boundaries without a choice', async () => {
-    const host = createHost(disposables);
+    const host = createHost(disposables, { personaRevision: 'saved' });
     expect(host.service.control().enabled).toBe(true);
     expect(host.reload).not.toHaveBeenCalled();
     await host.commit.run(compactionTask());
@@ -148,6 +150,7 @@ describe('AgentContextRebuildService', () => {
     expect(host.plugins).toHaveBeenCalledTimes(2);
     expect(host.injector).not.toHaveBeenCalled();
     expect(host.service.control()).toMatchObject({ trigger: 'restore', rebuilt: REBUILT });
+    expect(host.warnings).toEqual([]);
     expect(host.setModel).not.toHaveBeenCalled();
     expect(host.history).toEqual([{ role: 'user', text: 'kept' }]);
 
@@ -405,7 +408,7 @@ describe('AgentContextRebuildService', () => {
   it('queues a manual rebuild while real active and queued turns exist and runs it once idle', async () => {
     const ctx = disposables.add(createTestAgent());
     const loop = ctx.get(IAgentLoopService);
-    const host = createHost(disposables, { loop });
+    const host = createHost(disposables, { loop, personaRevision: 'saved' });
     let enter!: () => void;
     let release!: () => void;
     const entered = new Promise<void>((resolve) => { enter = resolve; });
@@ -433,6 +436,7 @@ describe('AgentContextRebuildService', () => {
       const queuedSecond = await host.service.rebuild();
       expect(queuedSecond.queued).toBe(true);
       expect(host.reload).not.toHaveBeenCalled();
+      expect(host.warnings).toEqual([]);
     } finally {
       release();
       await first.result;
@@ -442,6 +446,7 @@ describe('AgentContextRebuildService', () => {
       expect(host.reload).toHaveBeenCalledTimes(1);
       expect(host.service.control().trigger).toBe('manual');
       expect(host.service.control().outcome).toBe('applied');
+      expect(host.warnings).toContainEqual(expect.objectContaining({ code: 'context-rebuild-persona-update-available' }));
     });
   });
 
@@ -599,7 +604,7 @@ describe('AgentContextRebuildService', () => {
   });
 
   it('re-reads after a fresh or compacted context window and ignores a direct switch', async () => {
-    const host = createHost(disposables);
+    const host = createHost(disposables, { personaRevision: 'saved' });
     await host.service.setEnabled(true);
     await host.modelWindow.run(windowReceipt('direct'));
     expect(host.reload).not.toHaveBeenCalled();
@@ -608,6 +613,7 @@ describe('AgentContextRebuildService', () => {
     await host.modelWindow.run(windowReceipt('compact'));
     expect(host.reload).toHaveBeenCalledTimes(2);
     expect(host.service.control().trigger).toBe('model_switch_compact');
+    expect(host.warnings).toEqual([]);
     expect(host.setModel).not.toHaveBeenCalled();
     expect(host.prompt.modelAlias).toBe('kept-model');
   });
@@ -776,6 +782,7 @@ interface HostOptions {
     withCapabilityCatalogCache?: <T>(fn: (invalidate: () => void) => Promise<T>) => Promise<T>;
   };
   readonly listSkills?: () => readonly unknown[];
+  readonly personaRevision?: string;
 }
 
 function createHost(disposables: DisposableStore, options: HostOptions = {}) {
@@ -793,6 +800,7 @@ function createHost(disposables: DisposableStore, options: HostOptions = {}) {
   const logInfo = vi.fn();
   const profilesReload = vi.fn(options.profilesReload ?? (async () => undefined));
   const history = [{ role: 'user', text: 'kept' }];
+  const warnings: WarningIssued[] = [];
   const prompt = {
     boundProfile: { id: 'bound' },
     systemPrompt: 'old',
@@ -800,6 +808,8 @@ function createHost(disposables: DisposableStore, options: HostOptions = {}) {
     modelAlias: 'kept-model',
     thinkingLevel: 'low',
     executorId: options.executorId,
+    personaId: options.personaRevision === undefined ? undefined : 'fixture',
+    personaRevision: options.personaRevision,
   };
   const ix = createServices(disposables, {
     additionalServices: (reg) => {
@@ -807,7 +817,8 @@ function createHost(disposables: DisposableStore, options: HostOptions = {}) {
       reg.definePartialInstance(IEventDispatcher, {
         hooks: { onDidRestore: restore },
         dispatch: async (event: Event2<any>) => {
-          applyControl(states, event);
+          if (event instanceof WarningIssued) warnings.push(event);
+          else applyControl(states, event);
         },
       });
       reg.definePartialInstance(IAgentFullCompactionService, {
@@ -861,6 +872,7 @@ function createHost(disposables: DisposableStore, options: HostOptions = {}) {
           ? {}
           : { withCapabilityCatalogCache: options.mcp.withCapabilityCatalogCache }),
       });
+      reg.definePartialInstance(IPersonaStore, { get: async (id) => ({ definition: { id, name: id, description: 'Fixture persona.' }, revision: 'latest' }) });
       reg.define(IAgentContextRebuildService, AgentContextRebuildService);
     },
   });
@@ -881,6 +893,7 @@ function createHost(disposables: DisposableStore, options: HostOptions = {}) {
     profilesReload,
     history,
     prompt,
+    warnings,
   };
 }
 

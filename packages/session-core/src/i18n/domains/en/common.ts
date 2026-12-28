@@ -648,6 +648,8 @@ export const commonEn = {
   'notice.promptAborted': 'Prompt aborted',
   'notice.promptFailed': 'Prompt failed',
   'notice.turnCancelledDetail': 'Turn cancelled{detail}',
+  'notice.contextRebuildPersonaUpdate': 'An updated persona card is available. This conversation kept its saved persona. To update it, use ⋯ → This conversation’s persona settings → Apply latest persona settings.',
+  'notice.contextRebuildPersonaUnavailable': 'The persona card is missing or unreadable. This conversation kept its saved persona. Restore or fix the card, then use ⋯ → This conversation’s persona settings → Apply latest persona settings.',
   'notice.turnFailed': 'Turn failed',
   'notice.turnFailedDetail': 'Turn failed{detail}',
   'outputPreset.addTitle': 'New preset',

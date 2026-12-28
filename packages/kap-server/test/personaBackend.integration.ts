@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IAgentLifecycleService, IAgentProfileRegistry, IAgentProfileService, IAtomicDocumentStore, IConfigService, IEventBus, IEventService, ISessionActivityView, ISessionIndex, ISessionManager, ISessionMetadata, IWorkspaceService, normalizeAgentProfile } from '@kiki/agent-core-v2';
+import { IAgentContextRebuildService } from '@kiki/agent-core-v2/agent/contextRebuild/contextRebuild';
 import { TurnStarted } from '@kiki/agent-core-v2/agent/loop/turnEvents';
+import { WarningIssued } from '@kiki/agent-core-v2/agent/profile/profileOps';
 import { TurnEnded } from '@kiki/agent-core-v2/agent/loop/turnOps';
 import { IBotService } from '@kiki/agent-core-v2/app/bot/bot';
 import { IAgentExecutorRegistry, type AgentExecutorProvider } from '@kiki/agent-core-v2/app/agentExecutor/agentExecutor';
@@ -28,8 +30,8 @@ describe('persona backend contracts', () => {
     await writeFile(join(home, 'config.toml'), [
       'default_model = "stub"', '[search]', 'enabled = false', '[providers.stub]', 'type = "openai"',
       'base_url = "http://127.0.0.1:9999"', 'api_key = "YOUR_API_KEY"',
-      '[models.stub]', 'provider = "stub"', 'model = "stub"', 'max_context_size = 4000',
-      '[models.other]', 'provider = "stub"', 'model = "other"', 'max_context_size = 4000',
+      '[models.stub]', 'provider = "stub"', 'model = "stub"', 'max_context_size = 4000', 'support_efforts = ["off"]', 'default_effort = "off"',
+      '[models.other]', 'provider = "stub"', 'model = "other"', 'max_context_size = 4000', 'support_efforts = ["off"]', 'default_effort = "off"',
     ].join('\n'));
     server = await startServer({ hostIdentity: TEST_HOST_IDENTITY, host: '127.0.0.1', port: 0, homeDir: home, logLevel: 'silent' });
   });
@@ -108,6 +110,41 @@ describe('persona backend contracts', () => {
     await profile.applyPersonaSettings();
     expect(profile.data().personaRevision).toBe(latest.revision);
     expect(profile.data().systemPrompt).toContain('Updated persona instruction.');
+  });
+  it.each(['updated', 'unchanged', 'missing', 'invalid'] as const)('keeps the saved role after a manual rebuild when its card is %s', async (card) => {
+    const original = await persona();
+    const session = await create({ metadata: { cwd: home } });
+    const main = server.core.accessor.get(ISessionManager).get(session.id)!.accessor.get(IAgentLifecycleService).get('main')!;
+    const profile = main.accessor.get(IAgentProfileService);
+    const path = join(home, 'personas', 'example', 'persona.md');
+    if (card === 'updated') {
+      await server.core.accessor.get(IPersonaStore).put({ ...original.definition, description: 'Latest persona instruction.' });
+    } else if (card === 'missing') {
+      await rm(path);
+    } else if (card === 'invalid') {
+      await writeFile(path, '---\nname: [invalid\n---\nBroken card.');
+    }
+    const warnings: WarningIssued[] = [];
+    const subscription = main.accessor.get(IEventBus).subscribe(WarningIssued, (event) => {
+      if (event.code?.startsWith('context-rebuild-persona-') === true) warnings.push(event);
+    });
+    try {
+      const rebuilt = await main.accessor.get(IAgentContextRebuildService).rebuild();
+      expect(rebuilt).toMatchObject({ outcome: 'applied' });
+      expect(profile.data().personaRevision).toBe(original.revision);
+      expect(profile.getSystemPrompt()).toContain(original.definition.description);
+      expect(profile.getSystemPrompt()).not.toContain('Latest persona instruction.');
+      if (card === 'unchanged') {
+        expect(warnings).toEqual([]);
+      } else {
+        expect(warnings).toEqual([expect.objectContaining({
+          code: card === 'updated' ? 'context-rebuild-persona-update-available' : 'context-rebuild-persona-unavailable',
+          message: expect.stringContaining('This conversation’s persona settings → Apply latest persona settings'),
+        })]);
+      }
+    } finally {
+      await subscription.dispose();
+    }
   });
   it('prepares persona updates through the external executor binding validator without launching an executor', async () => {
     const executor = server.core.accessor.get(IAgentExecutorRegistry);

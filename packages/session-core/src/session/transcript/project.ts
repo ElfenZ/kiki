@@ -1153,6 +1153,14 @@ function markerToBlock(item: {
           ? payloadRecord['message']
           : undefined;
   const noticeTone = payloadRecord?.['level'] === 'error' ? 'danger' as const : base.tone;
+  if (item.marker === 'notice' && payloadRecord?.['level'] === 'warning') {
+    const event = payloadRecord['event'];
+    const code = typeof event === 'object' && event !== null && 'code' in event ? event.code : undefined;
+    if (code === 'context-rebuild-persona-update-available' || code === 'context-rebuild-persona-unavailable') {
+      return { ...base, text: text ?? '', i18n: { key: code === 'context-rebuild-persona-update-available'
+        ? 'notice.contextRebuildPersonaUpdate' : 'notice.contextRebuildPersonaUnavailable' } };
+    }
+  }
   if (text !== undefined && text.trim() !== '') return { ...base, tone: noticeTone, text };
   if (summaryKey === undefined) return { ...base, text: item.marker };
   return {

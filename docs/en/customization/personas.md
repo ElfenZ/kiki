@@ -32,7 +32,11 @@ Every persona has one **daily conversation** — the same entry the sidebar row,
 
 An explicit model selection beats the persona's model; otherwise Kiki uses the persona's model before the profile's or the default. An explicitly selected profile replaces the persona's profile without discarding the identity.
 
-Each session freezes its persona snapshot, so editing a card does not change an ongoing conversation — start a new session or rebuild its context. The opening greeting is local until you reply to it; opening a conversation does not put it in the model's history.
+Editing a persona card leaves existing conversations on their saved version. To use the edited card, start a new conversation with that persona, or open **⋯ → This conversation’s persona settings → Apply latest persona settings** in an existing one. **Rebuild context** keeps the saved persona and shows a notice if there is a newer card or if the card cannot be read.
+
+If an external executor continues a thread where it already received a persona preamble, it may keep using that preamble. Start a new conversation to ensure the external thread receives the updated persona.
+
+The opening greeting is local until you reply to it; opening a conversation does not put it in the model's history.
 
 ## Memory and character cards
 

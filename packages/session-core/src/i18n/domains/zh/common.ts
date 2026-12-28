@@ -648,6 +648,8 @@ export const commonZh = {
   'notice.promptAborted': '消息已中止',
   'notice.promptFailed': '消息发送失败',
   'notice.turnCancelledDetail': '轮次已取消{detail}',
+  'notice.contextRebuildPersonaUpdate': '有新版角色卡，本对话仍使用已保存的角色。要更新，请选择「⋯ → 本对话的角色设置 → 应用最新角色设置」。',
+  'notice.contextRebuildPersonaUnavailable': '角色卡已缺失或无法读取，本对话仍使用已保存的角色。请先恢复或修复角色卡，再选择「⋯ → 本对话的角色设置 → 应用最新角色设置」。',
   'notice.turnFailed': '本轮失败',
   'notice.turnFailedDetail': '轮次失败{detail}',
   'outputPreset.addTitle': '新增预设',

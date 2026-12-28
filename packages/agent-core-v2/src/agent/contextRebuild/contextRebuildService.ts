@@ -9,6 +9,8 @@ import { IAgentModelSwitchService, type ModelSwitchReceipt } from '#/agent/model
 import { IAgentContextInjectorService } from '#/agent/contextInjector/contextInjector';
 import { IAgentContextMemoryService } from '#/agent/contextMemory/contextMemory';
 import { IAgentProfileService } from '#/agent/profile/profile';
+import { WarningIssued } from '#/agent/profile/profileOps';
+import { IPersonaStore } from '#/app/persona/personaStore';
 import { IAgentLLMRequesterService } from '#/agent/llmRequester/llmRequester';
 import { IAgentPluginService } from '#/agent/plugin/agentPlugin';
 import { IAgentMcpService } from '#/agent/mcp/mcp';
@@ -64,6 +66,7 @@ export class AgentContextRebuildService extends Disposable implements IAgentCont
     @ILogService private readonly log: ILogService,
     @ISessionExecutionControl private readonly executionControl: ISessionExecutionControl,
     @ISessionPluginUsageService private readonly pluginUsage?: ISessionPluginUsageService,
+    @IPersonaStore private readonly personas?: IPersonaStore,
   ) {
     super();
     this._register(this.states.contributeState(contextRebuildControlKey));
@@ -395,6 +398,11 @@ export class AgentContextRebuildService extends Disposable implements IAgentCont
         stages: stageTimings,
       });
       await this.report(trigger, result);
+      if (trigger === 'manual') {
+        await this.warnAboutPersonaSource().catch((error: unknown) => {
+          this.log.error('failed to check or report the context rebuild persona source', { error });
+        });
+      }
       return result;
     } catch (error) {
       if (this._store.isDisposed) throw error;
@@ -431,6 +439,21 @@ export class AgentContextRebuildService extends Disposable implements IAgentCont
       if (propagate) throw error;
       return result;
     }
+  }
+
+  private async warnAboutPersonaSource(): Promise<void> {
+    if (this.personas === undefined) return;
+    const { personaId, personaRevision } = this.profile.data();
+    if (personaId === undefined) return;
+    const latest = await this.personas.get(personaId).catch(() => undefined);
+    if (latest !== undefined && latest.revision === personaRevision) return;
+    const current = this.profile.data();
+    if (current.personaId !== personaId || current.personaRevision !== personaRevision) return;
+    const action = '⋯ → This conversation’s persona settings → Apply latest persona settings';
+    const warning = latest === undefined
+      ? { code: 'context-rebuild-persona-unavailable', message: `The persona card is missing or unreadable. This conversation kept its saved persona. Restore or fix the card, then use ${action}.` }
+      : { code: 'context-rebuild-persona-update-available', message: `An updated persona card is available. This conversation kept its saved persona. To update it, use ${action}.` };
+    await this.dispatcher.dispatch(new WarningIssued(warning));
   }
 
   private diffChanges(input: {

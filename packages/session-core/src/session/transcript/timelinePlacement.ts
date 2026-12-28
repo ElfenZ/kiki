@@ -65,7 +65,8 @@ export function classifyNoticePlacement(
   context: NoticePlacementContext = {},
 ): TimelinePlacement {
   if (block.earlierPromptOutcomes !== undefined) return 'visible-activity';
-  if (block.externalText !== undefined) return 'visible-activity';
+  if (block.externalText !== undefined || block.i18n?.key === 'notice.contextRebuildPersonaUpdate' ||
+    block.i18n?.key === 'notice.contextRebuildPersonaUnavailable') return 'visible-activity';
 
   if (block.executor !== undefined) {
     return block.executor.kind === 'compaction' ? 'epoch' : 'foldable';
