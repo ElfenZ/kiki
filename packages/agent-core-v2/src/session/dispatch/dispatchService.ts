@@ -926,7 +926,8 @@ export class SessionDispatchService implements ISessionDispatchService {
     const turns = child.agent.accessor.get(IAgentStateService).get(turnKey);
     const lastTurn = turns.lastEnded;
     const boundTurnId = outcomeTurnForTask(meta, taskId);
-    if (boundTurnId === undefined || lastTurn?.turnId !== boundTurnId || hasUnfinishedTurn(turns)) throw alreadyRunning(child.agentId);
+    if (boundTurnId === undefined || lastTurn?.turnId !== boundTurnId) throw alreadyRunning(child.agentId);
+    if (hasUnfinishedTurn(turns)) throw alreadyRunning(child.agentId, true);
     if (lastTurn.reason === 'completed') {
       if (meta.taskId !== taskId || meta.status !== 'completed' || !/\bended without a final receipt\b/i.test(task.stopReason ?? '') ||
         (meta.resultSummary?.trim() ?? '') !== '' || (task.receipt?.bytes ?? 0) > 0 || task.receiptVerification === 'invalid' ||
@@ -937,11 +938,11 @@ export class SessionDispatchService implements ISessionDispatchService {
     const loop = child.agent.accessor.get(IAgentLoopService).status();
     const activity = child.agent.accessor.get(IAgentActivityView).state();
     if (loop.finalizing || loop.executionPaused || activity.turn !== undefined || activity.background.length > 0 ||
-      this.runs.hasPendingAutonomousReceipt?.(child.agentId) === true) throw alreadyRunning(child.agentId);
+      this.runs.hasPendingAutonomousReceipt?.(child.agentId) === true) throw alreadyRunning(child.agentId, true);
     this.requireIdle(child.agent, 'execution');
     this.requireIdle(child.agent, 'quiescent');
     const prompt = child.agent.accessor.get(IAgentPromptService);
-    if (prompt.list().pending.length > 0) throw alreadyRunning(child.agentId);
+    if (prompt.hasQueuedWork() || prompt.list().pending.length > 0) throw alreadyRunning(child.agentId, true);
     if (options.recoverModelSwitchId !== undefined) {
       const entry = prompt.listModelSwitches().find(item => item.input.operationId === options.recoverModelSwitchId);
       const binding = child.agent.accessor.get(IAgentProfileService);
@@ -1442,7 +1443,7 @@ export class SessionDispatchService implements ISessionDispatchService {
   private requireIdle(child: IAgentScopeHandle, policy: DispatchIdlePolicy): void {
     if (policy !== 'execution') {
       if (quiescent(child.accessor.get(IAgentLoopService).status())) return;
-      throw alreadyRunning(child.id);
+      throw alreadyRunning(child.id, true);
     }
     const execution = child.accessor.get(IAgentExecutionService);
     const state = execution.status().state;
@@ -1451,7 +1452,7 @@ export class SessionDispatchService implements ISessionDispatchService {
       if (execution.canResumeBrokenOriginal?.() || execution.canRetryBrokenExecution?.()) return;
       throw brokenOriginalResumeRefusal(child.id);
     }
-    throw alreadyRunning(child.id);
+    throw alreadyRunning(child.id, true);
   }
 }
 
@@ -1481,11 +1482,11 @@ function nextWake(
   };
 }
 
-function alreadyRunning(agentId: string): Error2 {
+function alreadyRunning(agentId: string, busy = false): Error2 {
   return new Error2(
     ErrorCodes.AGENT_ALREADY_RUNNING,
     `Agent instance "${agentId}" is already running and cannot run concurrently`,
-    { details: { agentId } },
+    { details: busy ? { agentId, reason: 'busy' } : { agentId } },
   );
 }
 

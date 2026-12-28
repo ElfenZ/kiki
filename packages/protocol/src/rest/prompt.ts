@@ -34,7 +34,7 @@
  */
 
 import { z } from 'zod';
-import { transcriptPromptRuntimeControlsSchema } from '@kiki/transcript';
+import { isPlainAgentId, transcriptPromptRuntimeControlsSchema } from '@kiki/transcript';
 
 import { messageContentSchema, type ImageContent } from '../message';
 import { executionSelectionSchema } from '../execution';
@@ -97,6 +97,7 @@ const promptSubmissionFields = /* @__PURE__ */ z.object({
   profile: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   after_model_switch: z.string().min(1).optional(),
+  failed_turn_recovery: z.object({ turn_id: z.int().nonnegative(), ended_at: z.iso.datetime() }).optional(),
   model_switch_mode: z.enum(['direct', 'compact', 'fresh']).optional(),
   confirm_alias_repoint: z.boolean().optional(),
   thinking: promptThinkingSchema.optional(),
@@ -126,6 +127,10 @@ const promptSubmissionFields = /* @__PURE__ */ z.object({
   include_thinking: z.boolean().optional(),
 });
 export const promptSubmissionSchema = promptSubmissionFields.superRefine((body, ctx) => {
+  if (body.failed_turn_recovery !== undefined && (body.prompt_id === undefined || body.admission !== undefined ||
+      body.delivery_mode !== undefined || body.preempt_foreground === true || body.append_timing !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['failed_turn_recovery'], message: 'Turn recovery requires a prompt ID and immediate admission without preemption.' });
+  }
   if (body.delivery_mode === 'queue' && body.preempt_foreground === true) {
     ctx.addIssue({ code: 'custom', path: ['preempt_foreground'], message: 'Queued delivery cannot preempt foreground work.' });
   }
@@ -139,6 +144,20 @@ export const promptSubmissionSchema = promptSubmissionFields.superRefine((body, 
 });
 export type PromptSubmission = z.infer<typeof promptSubmissionSchema>;
 export type PromptSubmissionInput = z.input<typeof promptSubmissionSchema>;
+
+export const failedRunRecoveryQuerySchema = z.object({
+  agent_id: z.string().refine(isPlainAgentId, 'agent ID must be a plain agent name').optional(),
+  turn_id: z.coerce.number().int().nonnegative().optional(),
+  ended_at: z.iso.datetime().optional(),
+}).strict();
+export type FailedRunRecoveryQuery = z.output<typeof failedRunRecoveryQuerySchema>;
+
+export const failedRunRecoveryResponseSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('eligible'), turn_id: z.int().nonnegative(), ended_at: z.iso.datetime(),
+    state: z.enum(['failed', 'completed']), replay_message_id: z.string().optional(), compact_message_id: z.string().optional() }),
+  z.object({ kind: z.enum(['stale', 'busy', 'unverified']) }),
+]);
+export type FailedRunRecoveryResponse = z.infer<typeof failedRunRecoveryResponseSchema>;
 
 export const promptSteerSubmissionRequestSchema = promptSubmissionSchema.strict().refine(
   (body) => body.delivery_mode !== 'queue', { path: ['delivery_mode'], message: 'Queued delivery cannot be steered.' },

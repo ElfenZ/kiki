@@ -5,6 +5,7 @@ import {
   AgentTaskPersistence,
   ErrorCodes,
   isCodedError,
+  isError2,
   IAtomicDocumentStore,
   IFileSystemStorageService,
   IBootstrapService,
@@ -324,12 +325,17 @@ export function registerTasksRoutes(app: RouteHost, core: Scope): void {
         void started.completion.catch(() => {});
         return 'submitted';
       } catch (error) {
+        if (isError2(error) && error.code === ErrorCodes.AGENT_ALREADY_RUNNING && error.details?.['reason'] === 'busy') return 'busy';
         if (isCodedError(error) && (error.code === ErrorCodes.AGENT_ALREADY_RUNNING || error.code === ErrorCodes.AGENT_NOT_FOUND || error.code === ErrorCodes.AGENT_NOT_OWNED)) return 'stale';
         if (isCodedError(error) && (error.code === ErrorCodes.REQUEST_INVALID || error.code === ErrorCodes.CONFIG_INVALID)) return 'rejected';
         if (isCodedError(error) && error.code === ErrorCodes.DISPATCH_LIMIT_EXCEEDED) return 'capacity';
         throw error;
       }
     });
+    if (status === 'busy') {
+      reply.send(errEnvelope(ErrorCode.SESSION_BUSY, 'The target agent is busy. Retry when its current work finishes.', req.id));
+      return;
+    }
     if (status === 'capacity') {
       reply.send(errEnvelope(ErrorCode.SESSION_BUSY, 'The original requester has reached its concurrent dispatch limit. Retry when a task finishes.', req.id));
       return;

@@ -1,4 +1,4 @@
-import type { Task } from '@kiki/protocol';
+import { classifyTransientTurnFailure, turnHasOnlyOriginalInput, type Task } from '@kiki/protocol';
 import { createViewState, type TurnTailInfo, type UserBlock } from '@kiki/session-core/session';
 import type { TranscriptTurn } from '@kiki/transcript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -36,6 +36,7 @@ interface FailureFixture {
   declineWriteOnce?: boolean;
   capacityOnce?: boolean;
   recoveryCapability?: boolean;
+  recoveryRead?: 'unverified' | 'busy' | 'old-server';
   selectedAliasTarget?: string;
   switchState?: 'pending' | 'completed' | 'failed';
 }
@@ -88,12 +89,17 @@ function wireFixture(fixture: FailureFixture = {}) {
         },
       });
     }
-    if (route.endsWith('/transcript')) {
-      return ok({
-        session_id: 's1', agent_id: url.searchParams.get('agent_id'), items: [fixture.turn ?? failedTurn],
-        has_more: false, tasks: [], interactions: [], agents: [], prompts: [], pending_interactions: [],
-        coverage: { kind: 'full', hasMoreOlder: false }, meta: {}, transcript_coverage_version: 2,
-      });
+    if (route.endsWith('/failed-run-recovery')) {
+      if (fixture.recoveryRead === 'old-server') return new Response(null, { status: 404 });
+      if (fixture.recoveryRead !== undefined) return ok({ kind: fixture.recoveryRead });
+      const turn = fixture.turn ?? failedTurn;
+      if (turn.state === 'running') return ok({ kind: 'busy' });
+      const visibleFinal = turn.steps.at(-1)?.frames.some(frame => frame.kind === 'text' && frame.role === 'assistant' && frame.text.trim() !== '');
+      if ((turn.state === 'failed' && classifyTransientTurnFailure(turn.error, turn.errorDetails) === undefined) ||
+          (turn.state === 'completed' && visibleFinal)) return ok({ kind: 'stale' });
+      return ok({ kind: 'eligible', turn_id: turn.ordinal, ended_at: turn.endedAt, state: turn.state,
+        replay_message_id: turnHasOnlyOriginalInput(turn) ? turn.message?.messageId : undefined,
+        compact_message_id: turn.message?.messageId });
     }
     const body = JSON.parse(init?.body as string);
     if (route.endsWith(`/tasks:recover/${target.taskId}`)) {
@@ -165,7 +171,7 @@ describe('failed subagent run recovery', () => {
   it.each(['native', 'external'] as const)('targets the original %s agent exactly once', async (executor) => {
     const { client, writes } = wireFixture({ executor });
     await expect(Promise.all([recoverFailedSubagentRun(client, target), recoverFailedSubagentRun(client, target)]))
-      .resolves.toEqual(['submitted', 'stale']);
+      .resolves.toEqual(['submitted', 'busy']);
     await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('stale');
     expect(writes).toEqual([{ route: 'recovery', body: { agent_id: target.agentId } }]);
   });
@@ -181,7 +187,8 @@ describe('failed subagent run recovery', () => {
     { turn: { ...failedTurn, errorDetails: 'statusCode=503 · upstream_retryable=false' } },
   ])('does not send when current facts disagree with the card: %j', async (fixture) => {
     const { client, writes } = wireFixture(fixture);
-    await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('stale');
+    await expect(recoverFailedSubagentRun(client, target)).resolves.toBe(
+      fixture.activity === 'running' || fixture.turn?.state === 'running' ? 'busy' : 'stale');
     expect(writes).toEqual([]);
   });
 
@@ -192,7 +199,7 @@ describe('failed subagent run recovery', () => {
     const parent = () => recoverFailedSubagentRun(client, target);
     const child = () => recoverFailedTurn(client, { controller, sessionId: 's1', agentId: target.agentId, tail });
     const entries = first === 'parent first' ? [parent, child] : [child, parent];
-    await expect(Promise.all(entries.map((entry) => entry()))).resolves.toEqual(['submitted', 'stale']);
+    await expect(Promise.all(entries.map((entry) => entry()))).resolves.toEqual(['submitted', 'busy']);
     await expect(entries[1]!()).resolves.toBe('stale');
     expect(writes).toEqual([{ route: 'recovery', body: { agent_id: target.agentId } }]);
   });
@@ -235,7 +242,8 @@ describe('failed subagent run recovery', () => {
 
   it.each([{ failReadOnce: true }, { declineWriteOnce: true }, { capacityOnce: true }])('allows retry after a failed read or explicit rejection: %j', async (fixture) => {
     const { client, writes } = wireFixture(fixture);
-    await expect(recoverFailedSubagentRun(client, target)).rejects.not.toBeInstanceOf(UnconfirmedRecoveryError);
+    if (fixture.capacityOnce) await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('busy');
+    else await expect(recoverFailedSubagentRun(client, target)).rejects.not.toBeInstanceOf(UnconfirmedRecoveryError);
     await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('submitted');
     expect(writes).toEqual(Array.from({ length: fixture.failReadOnce ? 1 : 2 }, () => ({ route: 'recovery', body: { agent_id: target.agentId } })));
   });
@@ -247,6 +255,17 @@ describe('failed turn recovery', () => {
     ...failedTurn, origin: { kind: 'user' }, message: { messageId: 'u2', role: 'user', revision: 0, provenance: { source: 'engine' } },
   };
 
+  it.each(['busy', 'unverified', 'old-server'] as const)('does not write without current eligibility: %s', async (recoveryRead) => {
+    const { client, writes } = wireFixture({ recoveryRead });
+    const controller = { sessionId: 's1', getAgentState: () => createViewState('s1'), regenerateMessage: vi.fn() };
+    const target = { controller, sessionId: 's1', agentId: 'main', tail };
+    const outcome = recoveryRead === 'busy' ? 'busy' : 'unverified';
+    await expect(recoverFailedTurn(client, target)).resolves.toBe(outcome);
+    await expect(switchAndRecoverFailedRun(client, { kind: 'turn', ...target }, switchChoice,
+      new AbortController().signal)).resolves.toBe(outcome);
+    expect(writes).toEqual([]);
+  });
+
   it('regenerates the original user message with its session cursor when no work was done', async () => {
     const { client, writes } = wireFixture({ turn: userTurn });
     const cursor = { seq: 7, epoch: 'session-epoch' };
@@ -254,7 +273,7 @@ describe('failed turn recovery', () => {
     const regenerateMessage = vi.fn();
     const controller = { sessionId: 's1', getAgentState: () => state, regenerateMessage };
     await expect(recoverFailedTurn(client, { controller, sessionId: 's1', agentId: 'main', tail, userBlock: original })).resolves.toBe('submitted');
-    expect(regenerateMessage).toHaveBeenCalledExactlyOnceWith('u2', { agentId: 'main', expectedCursor: cursor });
+    expect(regenerateMessage).toHaveBeenCalledExactlyOnceWith('u2', { agentId: 'main', expectedCursor: cursor, expectedFailedTurnId: 2, model: undefined, thinking: undefined });
     expect(writes).toEqual([]);
   });
 
@@ -293,7 +312,8 @@ describe('failed turn recovery', () => {
     await expect(recoverFailedTurn(client, { controller, sessionId: 's1', agentId: 'main', tail })).resolves.toBe('submitted');
     expect(regenerateMessage).not.toHaveBeenCalled();
     expect(writes).toEqual([{ route: 'prompt', body: {
-      prompt_id: expect.stringMatching(/^recover-turn:2:/), content: [{ type: 'text', text: expect.stringContaining('Continue the interrupted work') }],
+      prompt_id: expect.stringMatching(/^recover-turn:2:/), failed_turn_recovery: { turn_id: 2, ended_at: endedAt },
+      content: [{ type: 'text', text: expect.stringContaining('Continue the interrupted work') }],
     } }]);
   });
 });
@@ -306,8 +326,8 @@ it('holds both retry paths until the exact child switch completes, then recovers
   const recovery = switchAndRecoverFailedRun(client, { kind: 'subagent', ...target }, switchChoice, new AbortController().signal);
   await vi.waitFor(() => expect(writes.map(write => write.route)).toEqual(['switch']));
   expect(writes[0]?.body).toMatchObject({ selectedFromModel: 'stub', failedRun: { turnId: 2, taskId: target.taskId } });
-  await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('stale');
-  await expect(switchAndRecoverFailedRun(client, { kind: 'subagent', ...target }, switchChoice, new AbortController().signal)).resolves.toBe('stale');
+  await expect(recoverFailedSubagentRun(client, target)).resolves.toBe('busy');
+  await expect(switchAndRecoverFailedRun(client, { kind: 'subagent', ...target }, switchChoice, new AbortController().signal)).resolves.toBe('busy');
   fixture.switchState = 'completed';
   await expect(recovery).resolves.toBe('submitted');
   expect(writes.at(-1)).toEqual({ route: 'recovery', body: { agent_id: target.agentId, model_switch_id: writes[0]?.body['operationId'] } });

@@ -91,6 +91,7 @@ export function SwitchModelRetry({
   const carriedThinking = typeof carried === 'string' && carried !== '' ? carried : undefined;
 
   const { attempt, run } = useRecoveryAttempt(request.key);
+  const runSwitch = useCallback((submit: () => unknown) => { run(submit, { switching: true }); }, [run]);
   const flow = useModelSwitchFlow({
     client,
     sessionId,
@@ -101,7 +102,7 @@ export function SwitchModelRetry({
     currentModelBinding,
     carriedThinking,
     switches,
-    failedRunRecovery: { client, target, run },
+    failedRunRecovery: { client, target, run: runSwitch },
   });
 
   const [picking, setPicking] = useState(true);

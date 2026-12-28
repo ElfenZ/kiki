@@ -1,12 +1,19 @@
 import { createServer } from 'node:http';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
   ConfigTarget, IAgentLifecycleService, IAgentLoopService, IAgentPermissionModeService, IAgentProfileService, IAgentPromptService,
-  IConfigService, IModelCatalogMutationService, ISessionMetadata, getLiveSessionById,
+  IConfigService, IFileSystemStorageService, IModelCatalogMutationService, ISessionManager, ISessionMetadata, getLiveSessionById,
 } from '@kiki/agent-core-v2';
 import { IAgentStateService } from '@kiki/agent-core-v2/agent/state/agentState';
 import { turnKey } from '@kiki/agent-core-v2/agent/loop/turnOps';
 import { createKlient } from '@kiki/klient/http';
+import { SessionController } from '../../session-core/src/session/sessionController';
+import { KikiClient } from '../../../apps/kiki-gui/src/lib/client';
+import { recoverFailedTurn, switchAndRecoverFailedRun } from '../../../apps/kiki-gui/src/lib/failedRunRecovery';
 import { describe, expect, it, vi } from 'vitest';
+import { nonPreemptiveBusyReason } from '../src/services/messages/stoppedPrompt';
+import { PromptIngress } from '../src/services/promptIngress';
 import { bearerToken } from './helpers/auth';
 import { promiseGate, usePromptFixture } from './helpers/promptFixture';
 
@@ -75,6 +82,175 @@ describe('switch model for a specific failed user turn', () => {
       expect(requestBodies[1]).not.toContain(original);
     } finally {
       await client.close();
+      provider.closeAllConnections();
+      await new Promise<void>(resolve => provider.close(() => resolve()));
+    }
+  }, 90_000);
+
+  it.each(['same model', 'switch model'] as const)('continues a failed turn after a cron run with %s and does not repeat the tool', async (mode) => {
+    const paths = { input: join(fixture.home!, 'recovery-input.txt') };
+    await writeFile(paths.input, 'isolated recovery tool result');
+    const requests: { model: string; messages: { role: string; content: unknown }[] }[] = [];
+    let toolCalls = 0;
+    const provider = createServer((request, response) => {
+      let raw = '';
+      request.setEncoding('utf8');
+      request.on('data', chunk => { raw += chunk; });
+      request.on('end', () => {
+        requests.push(JSON.parse(raw));
+        const n = requests.length;
+        if (n === 4) {
+          request.socket.destroy();
+          return;
+        }
+        const delta = n === 3 ? {
+          content: 'I finished the first part.', tool_calls: [{ index: 0, id: 'recovery-read', type: 'function',
+            function: { name: 'Read', arguments: JSON.stringify({ path: paths.input }) } }],
+        } : { content: n === 2 ? 'cron history\n'.repeat(100_000) : 'Completed in the isolated provider.' };
+        if (n === 3) toolCalls++;
+        const event = { id: `recovery-${n}`, choices: [{ index: 0, delta, finish_reason: n === 3 ? 'tool_calls' : 'stop' }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    await new Promise<void>(resolve => provider.listen(0, '127.0.0.1', resolve));
+    const address = provider.address();
+    if (address === null || typeof address === 'string') throw new Error('Provider did not bind');
+    const server = fixture.server!;
+    const client = new KikiClient({ baseUrl: fixture.base, token: bearerToken(server) });
+    let controller: SessionController | undefined;
+    try {
+      const core = server.core.accessor;
+      await core.get(IConfigService).set('retry', { maxAttempts: 1 }, ConfigTarget.Memory);
+      const models = core.get(IModelCatalogMutationService);
+      await models.updateProvider('stub', { base_url: `http://127.0.0.1:${address.port}/v1` });
+      await models.updateModel('stub', { max_context_size: 4000000 });
+      await models.updateModel('stub-alt', { max_context_size: 4000000 });
+      const id = await fixture.createSession(fixture.home!, false);
+      await fixture.createMainAgent(id);
+      const manager = core.get(ISessionManager);
+      const main = () => manager.get(id)!.accessor.get(IAgentLifecycleService).get('main')!;
+      await main().accessor.get(IAgentProfileService).bind({ profile: 'agent', model: 'stub' });
+      const prompt = main().accessor.get(IAgentPromptService);
+      const loop = main().accessor.get(IAgentLoopService);
+      const waitForPrompt = async (promptId: string, outcome: string) => {
+        await vi.waitFor(() => expect(main().accessor.get(IAgentPromptService).lookup(promptId)?.terminal?.state).toBe(outcome), { timeout: 15_000 });
+        await main().accessor.get(IAgentLoopService).settled();
+      };
+      await client.submitPrompt(id, { admission: 'durable', prompt_id: 'earlier-durable', content: [{ type: 'text', text: 'Earlier request.' }] });
+      await waitForPrompt('earlier-durable', 'completed');
+      const cron = await prompt.enqueueCron({ prompt: 'Previously scheduled work.', origin: { kind: 'cron_job',
+        jobId: 'fixture-cron', cron: '0 12 * * *', recurring: false, coalescedCount: 0, stale: false } });
+      await waitForPrompt(cron.id, 'completed');
+      await client.submitPrompt(id, { prompt_id: 'interrupted', content: [{ type: 'text', text: original }] });
+      await waitForPrompt('interrupted', 'failed');
+      const turnId = main().accessor.get(IAgentStateService).get(turnKey).lastEnded!.turnId;
+      const page = await client.sessionView(id).transcript.page({ agentId: 'main' });
+      const turn = page.items.find(item => item.kind === 'turn' && item.ordinal === turnId);
+      if (turn?.kind !== 'turn' || turn.endedAt === undefined) throw new Error('Missing terminal transcript turn');
+      expect(turn).toMatchObject({ state: 'failed', errorDetails: expect.stringContaining('provider.connection_error') });
+      expect(page.items.some(item => item.kind === 'turn' && item.origin.kind === 'cron' && item.state === 'completed')).toBe(true);
+      expect(page.coverage.kind).toBe('unknown');
+      expect(page.read).toMatchObject({ readiness: 'partial', reason: 'source_unverified' });
+      expect(JSON.stringify(requests[3]?.messages)).toContain('isolated recovery tool result');
+      expect(loop.status().state).toBe('idle');
+      const query = { agent_id: 'main', turn_id: turnId, ended_at: turn.endedAt };
+      const eligible = { kind: 'eligible', turn_id: turnId, ended_at: query.ended_at, state: 'failed' };
+      expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible);
+      if (mode === 'same model') {
+        await manager.close(id);
+        expect(manager.get(id)).toBeUndefined();
+        expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible);
+        expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible);
+        expect(manager.get(id)).toBeUndefined();
+      } else {
+        const commands = client.klient.session(id).commands;
+        const storage = core.get(IFileSystemStorageService);
+        const acquire = storage.acquireLock.bind(storage);
+        const releaseWorker = promiseGate<void>();
+        const lockSpy = vi.spyOn(storage, 'acquireLock').mockImplementation(async (scope, key, options) => {
+          if (scope.endsWith('/prompt-ingress') && key.endsWith('.worker.lock')) await releaseWorker.promise;
+          return acquire(scope, key, options);
+        });
+        const commit = PromptIngress.prototype.commitRecovery;
+        const commitSpy = vi.spyOn(PromptIngress.prototype, 'commitRecovery').mockImplementationOnce(async function (this: PromptIngress, proof, agentId, submit, signal) {
+          const queued = await client.submitPrompt(id, { admission: 'durable', prompt_id: 'racing-durable',
+            content: [{ type: 'text', text: 'Saved before recovery admission.' }] });
+          expect(queued.admission).toBe('restoring');
+          expect(prompt.list().pending).toHaveLength(0);
+          return commit.call(this, proof, agentId, submit, signal);
+        });
+        try {
+          await expect(client.submitPrompt(id, { prompt_id: 'racing-recovery',
+            failed_turn_recovery: { turn_id: turnId, ended_at: query.ended_at },
+            content: [{ type: 'text', text: 'Must not overtake the durable prompt.' }] }))
+            .rejects.toMatchObject({ code: 40901 });
+          expect(prompt.lookup('racing-recovery')).toBeUndefined();
+          expect(await commands.abort('racing-durable', 'main', true)).toEqual({ aborted: true });
+        } finally {
+          releaseWorker.resolve();
+          lockSpy.mockRestore();
+          commitSpy.mockRestore();
+        }
+        const branch = await commands.branch({ seed: 'verbatim' });
+        const child = manager.get(id)!.accessor.get(IAgentLifecycleService).get(branch.agent_id)!;
+        expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible);
+        for (const agent of [main(), child]) {
+          const queue = agent.accessor.get(IAgentPromptService);
+          const hold = queue.beginHistoryRewrite!();
+          const promptId = `queued-${agent.id}`;
+          try {
+            await client.submitPrompt(id, { agent_id: agent.id, admission: 'durable', prompt_id: promptId,
+              content: [{ type: 'text', text: 'Keep this test request in its own queue.' }] });
+            await vi.waitFor(() => expect(queue.list().pending.some(item => item.id === promptId)).toBe(true), { timeout: 10_000 });
+            if (agent.id === 'main') {
+              expect(await client.readFailedRunRecovery(id, query)).toEqual({ kind: 'busy' });
+              await expect(client.submitPrompt(id, { prompt_id: 'declined-recovery',
+                content: [{ type: 'text', text: 'Do not enqueue this recovery.' }],
+                failed_turn_recovery: { turn_id: turnId, ended_at: query.ended_at } })).rejects.toMatchObject({ code: 40901 });
+            } else {
+              expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible);
+            }
+          } finally {
+            await commands.abort(promptId, agent.id, true);
+            await vi.waitFor(() => expect(queue.lookup(promptId)?.terminal?.state).toBe('cancelled'), { timeout: 10_000 });
+            await hold.dispose();
+            expect(main().accessor.get(IAgentStateService).get(turnKey).lastEnded).toMatchObject({ turnId, reason: 'failed' });
+            await vi.waitFor(async () => expect(await client.readFailedRunRecovery(id, query)).toMatchObject(eligible), { timeout: 10_000 });
+          }
+        }
+      }
+      controller = new SessionController(client.sessions, client.klient.session(id).view, id);
+      controller.setEphemeralHint(false);
+      await controller.open();
+      await controller.refreshDurableIngress(true);
+      expect(controller.getAgentState('main').durableIngress).toContainEqual(expect.objectContaining({
+        prompt_id: 'earlier-durable', admission: 'admitted', status: 'queued',
+      }));
+      const tail = await vi.waitFor(() => {
+        const latest = controller!.getAgentState('main').turnTail;
+        expect(latest).toMatchObject({ turnId: `t${turnId}`, state: 'failed', endedAt: query.ended_at });
+        return latest!;
+      }, { timeout: 15_000 });
+      const target = { controller, sessionId: id, agentId: 'main', tail };
+      const result = mode === 'same model' ? await recoverFailedTurn(client, target)
+        : await switchAndRecoverFailedRun(client, { ...target, kind: 'turn' }, { fromModel: 'stub', toModel: 'stub-alt', mode: 'direct' }, new AbortController().signal);
+      if (result !== 'submitted' && manager.get(id) !== undefined) {
+        throw new Error(`Recovery returned ${result}: ${nonPreemptiveBusyReason(manager.get(id)!, main()) ?? 'target already idle'}`);
+      }
+      expect(result).toBe('submitted');
+      await waitForPrompt(`recover-turn:${turnId}:${encodeURIComponent(query.ended_at)}`, 'completed');
+      expect(await recoverFailedTurn(client, target)).toBe('stale');
+      expect(await client.readFailedRunRecovery(id, query)).toEqual({ kind: 'stale' });
+      expect(requests).toHaveLength(5);
+      expect(requests[4]?.model).toBe(mode === 'same model' ? 'stub' : 'stub-alt');
+      expect(JSON.stringify(requests[4]?.messages)).toContain('isolated recovery tool result');
+      expect(JSON.stringify(requests[4]?.messages.at(-1))).toContain('report it without repeating it');
+      expect(toolCalls).toBe(1);
+    } finally {
+      controller?.close();
+      await client.klient.close();
       provider.closeAllConnections();
       await new Promise<void>(resolve => provider.close(() => resolve()));
     }

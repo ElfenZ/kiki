@@ -25,6 +25,7 @@ export const sessionCommandRoutes = {
   promoteAgent: { method: 'POST', suffix: '/agents/{target}:promote', okCodes: [0], timeoutMs: SESSION_SPLIT_COMMAND_TIMEOUT_MS },
   abort: { method: 'POST', suffix: '/prompts/{target}:abort', okCodes: [0, 40903] },
   abortTurn: { method: 'POST', suffix: '/turns/{target}:abort', okCodes: [0] },
+  readFailedRunRecovery: { method: 'GET', suffix: '/failed-run-recovery', okCodes: [0] },
   readStoppedPrompt: { method: 'GET', suffix: '/stopped-prompts/{target}', okCodes: [0] },
   move: { method: 'POST', suffix: '/prompts/{target}:move', okCodes: [0] },
   replace: { method: 'POST', suffix: '/prompts/{target}:replace', okCodes: [0] },

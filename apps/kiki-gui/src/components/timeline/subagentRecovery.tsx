@@ -72,15 +72,18 @@ function runIsStillOpen(tasks: readonly RecoveryTask[], agentId: string, taskId:
 
 const RECOVERY_NOTE_KEY = {
   stale: 'transcript.retry.stale',
+  busy: 'transcript.retry.busy',
+  unverified: 'transcript.retry.unverified',
   unconfirmed: 'transcript.retry.unconfirmed',
+  'switch-unconfirmed': 'transcript.retry.switchUnconfirmed',
   failed: 'transcript.retry.failed',
-} as const satisfies Partial<Record<RecoveryAttempt, string>>;
+} as const satisfies Record<Exclude<RecoveryAttempt, 'idle' | 'submitting' | 'submitted'>, string>;
 
 export function useRecoveryNote(attempt: RecoveryAttempt): string | undefined {
   const { t } = useI18n();
-  return attempt === 'stale' || attempt === 'unconfirmed' || attempt === 'failed'
-    ? t(RECOVERY_NOTE_KEY[attempt])
-    : undefined;
+  return attempt === 'idle' || attempt === 'submitting' || attempt === 'submitted'
+    ? undefined
+    : t(RECOVERY_NOTE_KEY[attempt]);
 }
 
 const BUTTON_BASE =

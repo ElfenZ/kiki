@@ -9,6 +9,7 @@ import {
 import { ScopedMediaStore } from '@kiki/agent-core-v2/agent/media/sessionMediaStoreService';
 import { fileNotFoundError } from '@kiki/agent-core-v2/app/file/fileService';
 import type { PromptItem, PromptSubmission, PromptSubmitResult, PromptSubmitReceipt } from '@kiki/protocol';
+import { isPlainAgentId } from '@kiki/transcript';
 import { assertPromptFileRefs, sessionPromptFiles } from '../lib/promptMedia';
 import { detachSlicedString } from '../lib/detachString';
 import { mapError } from '../transport/errors';
@@ -732,7 +733,8 @@ export class PromptIngress {
       version: 1,
       key,
       ordinal,
-      agentId: 'main',
+      agentId: typeof recoveredPayload?.agent_id === 'string' && isPlainAgentId(recoveredPayload.agent_id)
+        ? recoveredPayload.agent_id : 'main',
       fingerprint: '',
       body: {
         prompt_id: promptId,
@@ -1081,6 +1083,48 @@ export class PromptIngress {
     const target = await this.target(sessionId, agentId);
     const entry = await this.read(target, this.key(agentId, promptId));
     return entry === undefined ? undefined : this.item(target, await this.recover(target, entry));
+  }
+
+  async checkRecovery(sessionId: string, agentId: string, signal?: AbortSignal) {
+    const target = await this.target(sessionId, agentId);
+    const { next } = await this.readIndexOrRebuild(target);
+    const blocker = await this.recoveryBlocker(target, agentId, 0, next, signal);
+    return { target, next, blocker };
+  }
+
+  async commitRecovery<T>(proof: Awaited<ReturnType<PromptIngress['checkRecovery']>>, agentId: string,
+    submit: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.lockedIndex(proof.target, async () => {
+      signal?.throwIfAborted();
+      const { next } = await this.readIndexOrRebuild(proof.target);
+      const blocker = next < proof.next ? 'unverified'
+        : await this.recoveryBlocker(proof.target, agentId, proof.next, next, signal);
+      if (blocker !== undefined) {
+        throw new Error2(ErrorCodes.SESSION_BUSY, 'The target agent’s durable prompt queue changed before recovery.', { details: { recovery: blocker } });
+      }
+      return submit();
+    });
+  }
+
+  private async recoveryBlocker(target: Target, agentId: string, from: number, to: number, signal?: AbortSignal): Promise<'busy' | 'unverified' | undefined> {
+    if (from === to) return undefined;
+    for (let pageNumber = Math.floor(from / PAGE_SIZE); pageNumber * PAGE_SIZE < to; pageNumber++) {
+      signal?.throwIfAborted();
+      const page = await this.readPageOrRebuild(target, pageNumber);
+      if (page === undefined) return 'unverified';
+      for (const [slot, key] of page.keys.entries()) {
+        const ordinal = pageNumber * PAGE_SIZE + slot;
+        if (ordinal < from || ordinal >= to || key === null || key === undefined) continue;
+        signal?.throwIfAborted();
+        const entry = await this.read(target, key, ordinal);
+        if (entry === undefined) return 'unverified';
+        if (entry.agentId !== agentId || entry.admission === 'cancelled') continue;
+        if (entry.fingerprint === '') return 'unverified';
+        if (entry.admission === 'restoring' || entry.admission === 'waiting_switch') return 'busy';
+        if (entry.admission === 'held' && (entry.stage === 'submitting' || entry.cancelRequested)) return 'unverified';
+      }
+    }
+    return undefined;
   }
 
   async list(sessionId: string, agentId?: string, cursor?: string): Promise<{ items: PromptIngressItem[]; nextCursor?: string }> {

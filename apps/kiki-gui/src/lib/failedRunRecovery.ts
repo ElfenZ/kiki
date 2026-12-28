@@ -1,8 +1,7 @@
-import { ErrorCode, type FailedRunModelSwitch, type ModelSwitchThinkingPreview } from '@kiki/protocol';
+import { ErrorCode, type FailedRunModelSwitch, type FailedRunRecoveryResponse, type ModelSwitchThinkingPreview } from '@kiki/protocol';
 import { randomUuid } from '@kiki/session-core/util';
 import type { Locale } from '@kiki/session-core/i18n';
 import {
-  canReplayFailedTurn,
   classifyTransientTurnFailure,
   failedTurnRecoveryKind,
   readInHistoryLane,
@@ -11,7 +10,6 @@ import {
   type UserBlock,
 } from '@kiki/session-core/session';
 import { API_CODES, extractApiErrorCode, isUnconfirmedTransportError } from '@kiki/session-core/transport';
-import type { TranscriptTurn } from '@kiki/transcript';
 import type { KikiClient, ModelSwitchInput, ModelSwitchMode, ModelSwitchReceipt } from './client';
 
 export interface FailedSubagentRun {
@@ -34,7 +32,9 @@ interface FailedTurnTarget {
 }
 
 export type FailedRunTarget = (FailedTurnTarget & { readonly kind: 'turn' }) | (FailedSubagentRun & { readonly kind: 'subagent' });
-export type FailedRunRecoveryResult = 'submitted' | 'stale' | 'cancelled';
+export type FailedRunRecoveryResult = 'submitted' | 'stale' | 'cancelled' | 'busy' | 'unverified';
+type RecoveryBlocker = 'stale' | 'busy' | 'unverified';
+type EligibleRecovery = Extract<FailedRunRecoveryResponse, { kind: 'eligible' }>;
 
 export class FailedRunSwitchError extends Error {
   constructor(readonly reason: 'unsupported' | 'incompatible' | 'capacity' | 'afterSwitch',
@@ -65,7 +65,7 @@ interface CompletedRecoverySwitch {
 
 interface RecoveryPlan {
   readonly promptId: string;
-  readonly turn: TranscriptTurn;
+  readonly turn: EligibleRecovery;
   readonly taskId?: string;
   readonly replayMessageId?: string;
   readonly compactMessageId?: string;
@@ -86,7 +86,7 @@ function hasSubagentRunIdentity(target: FailedSubagentRun): boolean {
 async function runOnce(
   client: KikiClient,
   target: { sessionId: string; agentId: string },
-  validate: () => Promise<RecoveryPlan | undefined>,
+  validate: () => Promise<RecoveryPlan | RecoveryBlocker>,
   switchForRetry?: (plan: RecoveryPlan, assertCurrent: (allowCancelled?: boolean) => void) => Promise<CompletedRecoverySwitch | 'cancelled'>,
   signal?: AbortSignal,
 ): Promise<FailedRunRecoveryResult> {
@@ -96,7 +96,7 @@ async function runOnce(
     recoveries.set(client.klient, recovery);
   }
   const agentKey = JSON.stringify([client.baseUrl, target.sessionId, target.agentId]);
-  if (recovery.activeAgents.has(agentKey)) return 'stale';
+  if (recovery.activeAgents.has(agentKey)) return 'busy';
   recovery.activeAgents.add(agentKey);
   let incidentKey: string | undefined;
   let switched: CompletedRecoverySwitch | undefined;
@@ -109,7 +109,7 @@ async function runOnce(
     assertCurrent();
     const plan = await validate();
     assertCurrent();
-    if (plan === undefined) return 'stale';
+    if (typeof plan === 'string') return plan;
     const key = JSON.stringify([agentKey, plan.promptId]);
     if (recovery.incidents.has(key)) return 'stale';
     let ready = plan;
@@ -120,14 +120,15 @@ async function runOnce(
       assertCurrent();
       const current = await validate();
       assertCurrent();
-      if (current === undefined || current.promptId !== plan.promptId || canonicalTurnId(current.turn.turnId) !== canonicalTurnId(plan.turn.turnId) ||
-          current.turn.endedAt !== plan.turn.endedAt) throw new FailedRunSwitchError('afterSwitch', switched.model);
+      if (typeof current === 'string') throw new FailedRunSwitchError('afterSwitch', switched.model, { reason: current });
+      if (current.promptId !== plan.promptId || current.turn.turn_id !== plan.turn.turn_id ||
+          current.turn.ended_at !== plan.turn.ended_at) throw new FailedRunSwitchError('afterSwitch', switched.model);
       ready = current;
     }
     recovery.incidents.add(key);
     incidentKey = key;
     const result = await ready.submit(switched);
-    if (switched !== undefined && result === 'stale') throw new FailedRunSwitchError('afterSwitch', switched.model);
+    if (switched !== undefined && result !== 'submitted') throw new FailedRunSwitchError('afterSwitch', switched.model, { reason: result });
     return result;
   } catch (error) {
     const code = extractApiErrorCode(error);
@@ -140,11 +141,19 @@ async function runOnce(
       }
       recovery.incidents.delete(incidentKey);
     }
+    let blocker: RecoveryBlocker | undefined;
+    if (code === ErrorCode.SESSION_BUSY) {
+      const details = (error as { details?: { recovery?: string } }).details;
+      blocker = details?.recovery === 'unverified' ? 'unverified' : 'busy';
+    } else if (isMissingTaskEvidence(code) || code === API_CODES.MESSAGE_ACTION_UNAVAILABLE || code === API_CODES.SESSION_CURSOR_MISMATCH) {
+      blocker = 'stale';
+    }
     if (switched !== undefined) {
-      throw error instanceof FailedRunSwitchError ? error : new FailedRunSwitchError('afterSwitch', switched.model, error);
+      if (error instanceof FailedRunSwitchError) throw error;
+      throw new FailedRunSwitchError('afterSwitch', switched.model, blocker === undefined ? error : { reason: blocker, cause: error });
     }
     if (signal?.aborted && !(error instanceof UnconfirmedRecoveryError)) return 'cancelled';
-    if (isMissingTaskEvidence(code) || code === API_CODES.MESSAGE_ACTION_UNAVAILABLE || code === API_CODES.SESSION_CURSOR_MISMATCH) return 'stale';
+    if (blocker !== undefined) return blocker;
     throw error;
   } finally {
     recovery.activeAgents.delete(agentKey);
@@ -155,16 +164,16 @@ function isMissingTaskEvidence(code: number | undefined): boolean {
   return code === 404 || code === ErrorCode.SESSION_NOT_FOUND || code === ErrorCode.TASK_NOT_FOUND;
 }
 
-async function readCurrentTurn(client: KikiClient, sessionId: string, agentId: string) {
-  const view = client.sessionView(sessionId);
-  const page = await readInHistoryLane(client.sessions, () => view.transcript.page({ agentId }), undefined, 'high');
-  if (page.session_id !== sessionId || page.agent_id !== agentId || page.coverage.kind === 'unknown' ||
-      page.meta.activity === 'turn' || page.meta.activity === 'disposing' ||
-      (page.read !== undefined && page.read.readiness !== 'ready') ||
-      page.pending_interactions.length > 0 ||
-      page.prompts.some((prompt) => prompt.status === 'queued' || prompt.status === 'running')) return undefined;
-  const turn = page.items.findLast((item) => item.kind === 'turn');
-  return { turn, hasTaskWork: turn !== undefined && page.tasks.some(task => task.ownerTurnId === turn.ordinal) };
+async function readRecoveryEvidence(client: KikiClient, sessionId: string, agentId: string, tail?: TurnTailInfo, signal?: AbortSignal): Promise<FailedRunRecoveryResponse> {
+  try {
+    return await client.readFailedRunRecovery(sessionId, { agent_id: agentId,
+      turn_id: tail === undefined ? undefined : Number(canonicalTurnId(tail.turnId)), ended_at: tail?.endedAt }, signal);
+  } catch (error) {
+    const code = extractApiErrorCode(error);
+    if (code === 404) return { kind: 'unverified' };
+    if (code === ErrorCode.SESSION_NOT_FOUND) return { kind: 'stale' };
+    throw error;
+  }
 }
 
 type SubagentRunBinding = NonNullable<Awaited<ReturnType<KikiClient['getSubagentRunBinding']>>>;
@@ -202,41 +211,32 @@ async function readFailedTask(client: KikiClient, target: FailedSubagentRun): Pr
 }
 
 async function subagentRecoveryPlan(
-  client: KikiClient, target: FailedSubagentRun, binding: SubagentRunBinding, currentTurn?: TranscriptTurn,
-): Promise<RecoveryPlan | undefined> {
+  client: KikiClient, target: FailedSubagentRun, binding: SubagentRunBinding, turnEvidence?: EligibleRecovery, signal?: AbortSignal,
+): Promise<RecoveryPlan | RecoveryBlocker> {
   const { sessionId, ownerAgentId, agentId, taskId } = target;
-  if (binding.ownerAgentId !== ownerAgentId || binding.latestTaskId !== taskId) return undefined;
+  if (binding.ownerAgentId !== ownerAgentId || binding.latestTaskId !== taskId) return 'stale';
   const view = client.sessionView(sessionId);
-  if (view.subagents === undefined) return undefined;
+  if (view.subagents === undefined) return 'unverified';
   const [task, roster] = await Promise.all([readFailedTask(client, target), view.subagents({ agentId, limit: 1 })]);
   const row = roster.items.find((item) => item.agent_id === agentId);
-  if (task === undefined || row === undefined || row.session_id !== sessionId || row.refreshing === true) return undefined;
+  if (task === undefined || row === undefined || row.session_id !== sessionId) return 'stale';
+  if (row.refreshing === true) return 'unverified';
   const error = task.error ?? binding.error;
-  if (classifyTransientTurnFailure(error) === undefined) return undefined;
+  if (classifyTransientTurnFailure(error) === undefined) return 'stale';
   const status = row.activity_status ?? row.status;
+  if (status === 'running') return 'busy';
   const emptyReceipt = /\bended without a final receipt\b/i.test(error ?? '') &&
     !task.receiptPresent && (binding.resultSummary?.trim() ?? '') === '' && (row.output_preview?.trim() ?? '') === '';
   const failed = row.status === 'failed' && status === 'failed';
   const completedWithoutReceipt = row.status === 'completed' && status === 'completed' && emptyReceipt;
-  if (!failed && !completedWithoutReceipt) return undefined;
-  const current = currentTurn === undefined ? await readCurrentTurn(client, sessionId, agentId) : { turn: currentTurn };
-  if (current === undefined) return undefined;
-  const turn = current.turn;
-  if (turn === undefined || (completedWithoutReceipt
-    ? turn.state !== 'completed' || hasFinalResponse(turn)
-    : turn.state !== 'failed' || classifyTransientTurnFailure(turn.error, turn.errorDetails) === undefined)) return undefined;
+  if (!failed && !completedWithoutReceipt) return 'stale';
+  const turn = turnEvidence ?? await readRecoveryEvidence(client, sessionId, agentId, undefined, signal);
+  if (turn.kind !== 'eligible') return turn.kind;
+  if (turn.state !== (completedWithoutReceipt ? 'completed' : 'failed')) return 'stale';
   const promptId = `recover-subagent:${encodeURIComponent(taskId)}`;
   return { promptId, turn, taskId, submit: async (switched) => (await client.recoverSubagentTask(sessionId, taskId, {
     agent_id: agentId, locale: target.locale, model_switch_id: switched?.operationId,
   })).status };
-}
-
-function hasFinalResponse(turn: TranscriptTurn): boolean {
-  if (turn.stepsPartial === true || turn.contentRefs?.some((ref) => ref.path[0] === 'steps') === true) return true;
-  return turn.steps.at(-1)?.frames.some((frame) => frame.kind === 'text' && frame.role === 'assistant' && (
-    frame.text.trim() !== '' || (frame.attachmentIds?.length ?? 0) > 0 || frame.resourceLink !== undefined ||
-    frame.contentRefs?.some((ref) => ref.path[0] === 'text' || ref.path[0] === 'attachmentIds') === true
-  )) === true;
 }
 
 export function recoverFailedSubagentRun(client: KikiClient, target: FailedSubagentRun): Promise<FailedRunRecoveryResult> {
@@ -244,64 +244,55 @@ export function recoverFailedSubagentRun(client: KikiClient, target: FailedSubag
   return runOnce(client, target, () => readSubagentRecoveryPlan(client, target));
 }
 
-async function readSubagentRecoveryPlan(client: KikiClient, target: FailedSubagentRun): Promise<RecoveryPlan | undefined> {
-  if (!hasSubagentRunIdentity(target)) return undefined;
+async function readSubagentRecoveryPlan(client: KikiClient, target: FailedSubagentRun, signal?: AbortSignal): Promise<RecoveryPlan | RecoveryBlocker> {
+  if (!hasSubagentRunIdentity(target)) return 'stale';
   const binding = await client.getSubagentRunBinding(target.sessionId, target.agentId);
-  return binding === undefined ? undefined : subagentRecoveryPlan(client, target, binding);
+  return binding === undefined ? 'stale' : subagentRecoveryPlan(client, target, binding, undefined, signal);
 }
 
 export function recoverFailedTurn(client: KikiClient, target: FailedTurnTarget): Promise<FailedRunRecoveryResult> {
   return runOnce(client, target, () => readTurnRecoveryPlan(client, target));
 }
 
-async function readTurnRecoveryPlan(client: KikiClient, target: FailedTurnTarget, withModelSwitch = false): Promise<RecoveryPlan | undefined> {
+async function readTurnRecoveryPlan(client: KikiClient, target: FailedTurnTarget, withModelSwitch = false, signal?: AbortSignal): Promise<RecoveryPlan | RecoveryBlocker> {
   const { controller, sessionId, agentId, tail, userBlock, readOnly } = target;
-  if (readOnly || controller.sessionId !== sessionId) return undefined;
-  const desired = failedTurnRecoveryKind(controller.getAgentState(agentId), tail);
-  if (desired === undefined) return undefined;
-  const turnId = canonicalTurnId(tail.turnId);
-  const promptId = `recover-turn:${encodeURIComponent(turnId)}:${encodeURIComponent(tail.endedAt)}`;
-  const current = await readCurrentTurn(client, sessionId, agentId);
-  const turn = current?.turn;
+  if (readOnly || controller.sessionId !== sessionId || tail.state !== 'failed' ||
+      classifyTransientTurnFailure(tail.error, tail.errorDetails) === undefined || !/^\d+$/.test(canonicalTurnId(tail.turnId))) return 'stale';
+  const turn = await readRecoveryEvidence(client, sessionId, agentId, tail, signal);
+  if (turn.kind !== 'eligible') return turn.kind;
+  if (turn.state !== 'failed' || String(turn.turn_id) !== canonicalTurnId(tail.turnId) || turn.ended_at !== tail.endedAt) return 'stale';
   const state = controller.getAgentState(agentId);
-  if (current === undefined || turn?.state !== 'failed' || canonicalTurnId(turn.turnId) !== turnId ||
-      turn.endedAt !== tail.endedAt || classifyTransientTurnFailure(turn.error, turn.errorDetails) === undefined ||
-      state.busy || state.resyncing || state.resyncFailed || state.queuedPromptIds.length > 0 ||
-      state.durableIngress?.some((item) => item.status === 'queued' || item.status === 'running') === true ||
-      failedTurnRecoveryKind(state, tail) !== desired) return undefined;
+  const promptId = `recover-turn:${turn.turn_id}:${encodeURIComponent(turn.ended_at)}`;
 
   if (agentId !== 'main') {
     const binding = await client.getSubagentRunBinding(sessionId, agentId);
     if (binding !== undefined) {
-      if (binding.latestTaskId === undefined || binding.ownerAgentId === undefined) return undefined;
+      if (binding.latestTaskId === undefined || binding.ownerAgentId === undefined) return 'stale';
       return subagentRecoveryPlan(client, {
         sessionId, agentId, ownerAgentId: binding.ownerAgentId, taskId: binding.latestTaskId, locale: target.locale,
-      }, binding, turn);
+      }, binding, turn, signal);
     }
   }
 
-  const retry = desired === 'retry' && !current.hasTaskWork && canReplayFailedTurn(turn, withModelSwitch ? 'non-preemptive' : 'ordinary');
-  const messageId = userBlock?.userMessageId ?? (withModelSwitch ? turn.message?.messageId : undefined);
+  const desired = failedTurnRecoveryKind(state, tail);
+  const messageId = userBlock?.userMessageId ?? (withModelSwitch ? turn.replay_message_id : undefined);
   const rewritable = agentId === 'main' || state.snapshotSubagents.some((row) => row.agent_id === agentId && row.is_branch === true && (row.executor_id ?? 'native') === 'native');
-  if (retry && rewritable && messageId !== undefined && turn.message?.messageId === messageId) {
+  if (desired === 'retry' && rewritable && messageId !== undefined && turn.replay_message_id === messageId) {
+    if (state.resyncing || state.resyncFailed) return 'unverified';
     return { promptId, turn, replayMessageId: messageId, submit: async (switched) => {
-      await controller.regenerateMessage(messageId, switched === undefined ? { agentId, expectedCursor: state.cursor } : {
-        agentId, expectedCursor: state.cursor, expectedFailedTurnId: Number(turnId), model: switched.model, thinking: switched.thinking,
-      });
+      await controller.regenerateMessage(messageId, { agentId, expectedCursor: state.cursor, expectedFailedTurnId: turn.turn_id,
+        model: switched?.model, thinking: switched?.thinking });
       return 'submitted';
     } };
   }
-  if (withModelSwitch && retry && rewritable) return undefined;
-  // Ordinary child turns are not rewritable. Continue with the existing context.
   const native = agentId === 'main' || await client.isNativeAgent(sessionId, agentId);
-  const compactMessageId = withModelSwitch && rewritable && !retry && turn.origin.kind === 'user' && turn.stepsPartial !== true &&
-    !turn.contentRefs?.some(ref => ref.path[0] === 'steps') ? turn.message?.messageId : undefined;
+  const compactMessageId = withModelSwitch && rewritable ? turn.compact_message_id : undefined;
   return { promptId, turn, compactMessageId, submit: (switched) => sendRecoveryPrompt(client, sessionId, agentId, native,
-    recoveryPrompt(target.locale), promptId, switched) };
+    recoveryPrompt(target.locale), promptId, turn, switched) };
 }
 
 async function sendRecoveryPrompt(client: KikiClient, sessionId: string, agentId: string, native: boolean, text: string, promptId: string,
-  switched?: CompletedRecoverySwitch): Promise<FailedRunRecoveryResult> {
+  turn: EligibleRecovery, switched?: CompletedRecoverySwitch): Promise<FailedRunRecoveryResult> {
   if (!native) {
     if (switched !== undefined) return 'stale';
     const receipt = await client.sendExternalAgentMessage(sessionId, agentId, text, promptId);
@@ -311,6 +302,7 @@ async function sendRecoveryPrompt(client: KikiClient, sessionId: string, agentId
     agent_id: agentId === 'main' ? undefined : agentId,
     content: [{ type: 'text', text }],
     prompt_id: promptId,
+    failed_turn_recovery: { turn_id: turn.turn_id, ended_at: turn.ended_at },
     after_model_switch: switched?.operationId,
   });
   return 'submitted';
@@ -335,13 +327,11 @@ export interface FailedRunSwitchChoice {
 export function switchAndRecoverFailedRun(client: KikiClient, target: FailedRunTarget, choice: FailedRunSwitchChoice,
   signal: AbortSignal): Promise<FailedRunRecoveryResult> {
   if (!failedRunSwitchModeAllowed(target, choice.mode)) return Promise.reject(new FailedRunSwitchError('incompatible'));
-  const validate = () => target.kind === 'subagent' ? readSubagentRecoveryPlan(client, target) : readTurnRecoveryPlan(client, target, true);
+  const validate = () => target.kind === 'subagent' ? readSubagentRecoveryPlan(client, target, signal) : readTurnRecoveryPlan(client, target, true, signal);
   return runOnce(client, target, validate, async (plan, assertCurrent) => {
     const { sessionId, agentId } = target;
     if (!await client.isNativeAgent(sessionId, agentId)) throw new FailedRunSwitchError('unsupported');
-    const canonical = canonicalTurnId(plan.turn.turnId);
-    const turnId = Number(canonical);
-    if (!/^\d+$/.test(canonical) || !Number.isSafeInteger(turnId)) throw new FailedRunSwitchError('incompatible');
+    const turnId = plan.turn.turn_id;
     if (choice.mode === 'compact' && plan.compactMessageId === undefined) throw new FailedRunSwitchError('incompatible');
     const requestedThinking = choice.effort ?? null;
     const picked = choice.expectedThinking?.failedRunRecovery === true ? choice.expectedThinking

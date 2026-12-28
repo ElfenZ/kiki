@@ -1008,6 +1008,10 @@ export class KikiClient {
     return { timeoutMs: typeof localStorage === 'undefined' ? 0 : readSettings().readingTimeoutSeconds * 1000 };
   }
 
+  readFailedRunRecovery(sessionId: string, query: import('@kiki/protocol').FailedRunRecoveryQuery, signal?: AbortSignal) {
+    return this.run(() => this.klient.session(sessionId).commands.readFailedRunRecovery(query, { signal }));
+  }
+
   sessionView(sessionId: string): SessionViewFacade {
     const view = this.klient.session(sessionId).view;
     return {

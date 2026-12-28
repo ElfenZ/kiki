@@ -1624,6 +1624,7 @@ export class AgentPromptService implements IAgentPromptService {
         if (signal?.aborted) throw submissionCancelled(id);
         const handle = await this.enqueue({ id, message, execution, appendTiming, deferredDisabledTools, signal, retryFingerprint,
           waitForLaunch: options?.waitForLaunch, nativeSteer: options?.nativeSteer, retryContentRanges: options?.contentRanges,
+          validateAdmission: options?.validateAdmission,
           parentReceiptManaged: message.origin?.kind === 'user' ? false : options?.parentReceiptManaged });
         if (durableAcceptance && this.unflushedPromptIds.has(id)) {
           await this.timeSubphase(id, 'durable_wire_flush', () => this.flushPendingWireIds());
@@ -1832,6 +1833,7 @@ export class AgentPromptService implements IAgentPromptService {
     }
     this.activateRestoredQueue();
     const queued = !this.canLaunchImmediately(record);
+    input.validateAdmission?.(queued);
     if (this.assertFailedRunDependency(id, input.execution?.afterModelSwitch) && (queued || this.pending.length > 0)) {
       throw new Error2(ErrorCodes.AGENT_ALREADY_RUNNING, 'New work prevents recovery of the original failed run. No prompt was sent.');
     }

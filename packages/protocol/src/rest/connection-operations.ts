@@ -26,6 +26,7 @@ export const CONNECTION_OPERATIONS = {
   personaSettings: ['GET', '/sessions/{sessionId}/persona-settings'], personaSettingsApply: ['POST', '/sessions/{sessionId}/persona-settings'],
   goal: ['GET', '/sessions/{sessionId}/goal'], messages: ['GET', '/sessions/{sessionId}/messages'],
   stoppedPrompt: ['GET', '/sessions/{sessionId}/stopped-prompts/{promptId}'],
+  failedRunRecovery: ['GET', '/sessions/{sessionId}/failed-run-recovery'],
   messageEdit: ['POST', '/sessions/{sessionId}/messages/{messageId}:edit'],
   messageRegenerate: ['POST', '/sessions/{sessionId}/messages/{messageId}:regenerate'],
   agentMessageEdit: ['POST', '/sessions/{sessionId}/agents/{agentId}/messages/{messageId}:edit'],

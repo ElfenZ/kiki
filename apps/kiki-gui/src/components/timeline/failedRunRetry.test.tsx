@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createViewState, type SubagentEnding, type TurnTailInfo } from '@kiki/session-core/session';
 
 import { I18nProvider } from '../../i18n';
-import { FailedRunSwitchError, UnconfirmedRecoveryError } from '../../lib/failedRunRecovery';
+import { FailedRunSwitchError, UnconfirmedRecoveryError, type FailedRunRecoveryResult } from '../../lib/failedRunRecovery';
+import { clearToasts, getToasts } from '../../lib/toasts';
 import { SubagentEndedRow } from './FoldRows';
 import { resetRecoveryAttempts } from './recoveryAttempts';
 import { SubagentRecoveryContext, type SubagentRecoveryScope } from './subagentRecovery';
@@ -52,6 +53,7 @@ beforeEach(() => {
   requests.subagent.mockReset();
   requests.switchAndRecover.mockReset();
   resetRecoveryAttempts();
+  clearToasts();
 });
 
 afterEach(() => {
@@ -127,8 +129,31 @@ describe('transient failure on the main turn', () => {
     expect(retry().disabled).toBe(false);
 
     await act(async () => { retry().click(); });
-    expect(card.querySelector('[data-error-note]')?.textContent).toContain('未发出新的重试');
+    expect(card.querySelector('[data-error-note]')?.textContent).toContain('这次失败已失效，或已经重试过');
     expect(card.textContent).not.toContain('已重试');
+  });
+
+  it.each([
+    ['busy', '还有任务在处理或排队'],
+    ['unverified', '暂时无法核实当前状态'],
+  ] as const)('says nothing was sent on %s and lets the same button send later', async (result, reason) => {
+    const submit = vi.fn<() => Promise<FailedRunRecoveryResult>>()
+      .mockResolvedValueOnce(result)
+      .mockResolvedValueOnce('submitted');
+    const card = tailCard(RESET, { transientRecovery: { key: `turn:${result}`, kind: 'continue', submit, switchModel: vi.fn() } });
+    const retry = () => card.querySelector<HTMLButtonElement>('[data-turn-tail-retry-now]')!;
+
+    await act(async () => { retry().click(); });
+    expect(card.querySelector('[data-error-note]')?.textContent).toContain('重试没有发出');
+    expect(card.querySelector('[data-error-note]')?.textContent).toContain(reason);
+    expect(retry().textContent).toBe('重试');
+    expect(retry().disabled).toBe(false);
+    expect(card.querySelector<HTMLButtonElement>('[data-turn-tail-switch-retry]')!.disabled).toBe(false);
+
+    await act(async () => { retry().click(); });
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(retry().textContent).toBe('已重试');
+    expect(card.querySelector('[data-error-note]')).toBeNull();
   });
 
   it('locks and keeps the warning when the request may have been delivered', async () => {
@@ -140,7 +165,7 @@ describe('transient failure on the main turn', () => {
     await act(async () => { retry.click(); });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(retry.disabled).toBe(true);
-    expect(card.querySelector('[data-error-note]')?.textContent).toContain('结果未知');
+    expect(card.querySelector('[data-error-note]')?.textContent).toContain('重试送达未确认');
   });
 
   it('offers nothing that would redo the turn on a read-only or unsupported surface', () => {
@@ -210,8 +235,20 @@ describe('transient failure of a subagent run', () => {
     requests.subagent.mockResolvedValue('stale');
     const row = endedRow(SCOPE);
     await act(async () => { rowRetry(row)!.click(); });
-    expect(row.querySelector('[data-subagent-retry-note="stale"]')?.textContent).toContain('未发出新的重试');
+    expect(row.querySelector('[data-subagent-retry-note="stale"]')?.textContent).toContain('这次失败已失效');
     expect(row.textContent).not.toContain('已重试');
+  });
+
+  it.each(['busy', 'unverified'] as const)('keeps both buttons of a run usable after %s', async (result) => {
+    requests.subagent.mockResolvedValue(result);
+    const row = endedRow({ ...SCOPE, switchModel: { supports: () => true, open: vi.fn() } });
+    await act(async () => { rowRetry(row)!.click(); });
+    expect(row.querySelector(`[data-subagent-retry-note="${result}"]`)?.textContent).toContain('重试没有发出');
+    expect(rowRetry(row)!.textContent).toBe('重试');
+    expect(rowRetry(row)!.disabled).toBe(false);
+    expect(row.querySelector<HTMLButtonElement>('[data-subagent-switch-retry]')!.disabled).toBe(false);
+    await act(async () => { rowRetry(row)!.click(); });
+    expect(requests.subagent).toHaveBeenCalledTimes(2);
   });
 
   it.each([
@@ -364,6 +401,70 @@ describe('the switch and retry panel', () => {
     expect(find('[data-model-switch-mode]')).toBeNull();
     expect(tailCard(RESET, { transientRecovery: { key: 'subagent:session-1:agent-1:task-1', kind: 'continue', submit: async () => 'submitted' } })
       .querySelector<HTMLButtonElement>('[data-turn-tail-retry-now]')!.disabled).toBe(false);
+  });
+
+  async function confirmSwitch(): Promise<HTMLButtonElement> {
+    const { onDone } = panel();
+    await pick('new');
+    await waitFor(() => expect(find('[data-confirm-action="confirm"]')?.disabled).toBe(false));
+    await act(async () => { find('[data-confirm-action="confirm"]')!.click(); });
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    return tailCard(RESET, { transientRecovery: { key: 'subagent:session-1:agent-1:task-1', kind: 'continue', submit: async () => 'submitted' } })
+      .querySelector<HTMLButtonElement>('[data-turn-tail-retry-now]')!;
+  }
+  const cardNote = () => document.body.querySelector('[data-error-note]')?.textContent;
+  const toastTexts = () => getToasts().map((toast) => toast.text);
+
+  it.each([
+    ['busy', '还有任务在处理或排队'],
+    ['unverified', '暂时无法核实当前状态'],
+    ['stale', '这次失败已失效'],
+  ] as const)('says neither the switch nor the retry happened on %s', async (result, reason) => {
+    requests.switchAndRecover.mockResolvedValue(result);
+    const retry = await confirmSwitch();
+    expect(toastTexts()).toEqual([expect.stringContaining('模型没有切换，重试也没有发出')]);
+    expect(toastTexts()[0]).toContain(reason);
+    expect(cardNote()).toContain(reason);
+    expect(retry.textContent).toBe('重试');
+    expect(retry.disabled).toBe(false);
+  });
+
+  it.each([
+    ['busy', '还有任务在处理或排队'],
+    ['unverified', '暂时无法核实当前状态'],
+  ] as const)('says the model switched but the retry was held on %s', async (held, reason) => {
+    requests.switchAndRecover.mockRejectedValue(new FailedRunSwitchError('afterSwitch', 'example/new', { reason: held }));
+    const retry = await confirmSwitch();
+    expect(toastTexts()).toEqual([expect.stringContaining('已切换到 example/new，重试没有发出')]);
+    expect(toastTexts()[0]).toContain(reason);
+    expect(cardNote()).toContain(reason);
+    expect(retry.disabled).toBe(false);
+  });
+
+  it('says the model switched and the failure is no longer current', async () => {
+    requests.switchAndRecover.mockRejectedValue(new FailedRunSwitchError('afterSwitch', 'example/new', { reason: 'stale' }));
+    await confirmSwitch();
+    expect(toastTexts()).toEqual([expect.stringContaining('已切换到 example/new，原任务未重试')]);
+    expect(cardNote()).toContain('这次失败已失效');
+  });
+
+  it('keeps the retry usable when only the model switch is unconfirmed', async () => {
+    requests.switchAndRecover.mockRejectedValue(new UnconfirmedRecoveryError(new Error('socket closed')));
+    const retry = await confirmSwitch();
+    expect(toastTexts()).toEqual([expect.stringContaining('尚未发送重试')]);
+    expect(cardNote()).toContain('重试没有发出：无法确认模型是否已切换');
+    expect(retry.textContent).toBe('重试');
+    expect(retry.disabled).toBe(false);
+  });
+
+  it('locks when the retry after a switch may have been delivered', async () => {
+    requests.switchAndRecover.mockRejectedValue(
+      new UnconfirmedRecoveryError(new FailedRunSwitchError('afterSwitch', 'example/new', new Error('socket closed'))));
+    const retry = await confirmSwitch();
+    expect(toastTexts()).toEqual([expect.stringContaining('无法确认是否已重试')]);
+    expect(cardNote()).toContain('重试送达未确认');
+    expect(retry.textContent).toBe('重试');
+    expect(retry.disabled).toBe(true);
   });
 
   it('writes nothing on a server that cannot confirm a safe switch', async () => {

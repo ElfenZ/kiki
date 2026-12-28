@@ -83,6 +83,7 @@ export interface PromptInput {
   /** When false, enqueue returns the accepted handle without awaiting a turn launch. */
   readonly waitForLaunch?: boolean;
   readonly nativeSteer?: { readonly turnId?: number; readonly preemptForeground?: boolean };
+  readonly validateAdmission?: (willQueue: boolean) => void;
   readonly historyMutationLease?: SessionHistoryMutationLease;
   readonly alreadyMaterialized?: boolean;
   /** Cancels this submission through admission, launch, and its own turn; never a later prompt. */
@@ -205,6 +206,7 @@ export const promptAdmission = Symbol('promptAdmission');
 export interface PromptAdmissionOptions {
   readonly waitForLaunch?: boolean;
   readonly nativeSteer?: PromptInput['nativeSteer'];
+  readonly validateAdmission?: PromptInput['validateAdmission'];
   readonly contentRanges?: readonly PromptContentRange[];
   /** The admission owner publishes this child's task outcome; suppress autonomous duplicate receipts. */
   readonly parentReceiptManaged?: boolean;

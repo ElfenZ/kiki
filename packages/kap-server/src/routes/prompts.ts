@@ -84,6 +84,8 @@ import {
 import {
   turnAbortResponseSchema,
   ErrorCode,
+  failedRunRecoveryQuerySchema,
+  failedRunRecoveryResponseSchema,
   promptAbortResponseSchema,
   promptItemSchema,
   promptListResponseSchema,
@@ -145,6 +147,7 @@ import {
 import { requestLog } from '../lib/requestLog';
 import { withReplyCloseSignal } from '../procedures/requestSignal';
 import { publishedInlineMediaReader } from '../services/publishedMedia';
+import { liveRecoveryState, readFailedRunRecovery } from '../services/messages/failedRunRecovery';
 import type { TranscriptService } from '../services/transcript/transcriptService';
 import { acquireSessionOperation, withSessionOperation, type SessionOperationLease } from '../lib/sessionOperationLease';
 import { observeRestore, timeRestorePhase, withRestoreDeadline } from '@kiki/agent-core-v2/session/agentLifecycle/restoreTiming';
@@ -816,6 +819,23 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
     },
   );
   mountRoute(app, listRoute);
+  const failedRunRecoveryRoute = defineRoute({
+    method: 'GET', path: '/sessions/{session_id}/failed-run-recovery', params: sessionIdParamSchema,
+    querystring: failedRunRecoveryQuerySchema, success: { data: failedRunRecoveryResponseSchema },
+    errors: { [ErrorCode.SESSION_NOT_FOUND]: {}, [ErrorCode.VALIDATION_FAILED]: {} },
+    description: 'Verify the latest recoverable run and queued work for one agent',
+    tags: ['prompts'], operationId: 'readFailedRunRecovery',
+  }, async (req, reply) => withReplyCloseSignal(reply, async (signal) => {
+    try {
+      reply.header('Cache-Control', 'private, no-store');
+      const result = transcriptService === undefined ? { kind: 'unverified' as const }
+        : await readFailedRunRecovery(core, transcriptService, ingress, req.params.session_id, req.query, signal);
+      if (!signal.aborted) reply.send(okEnvelope(result, req.id));
+    } catch (error) {
+      if (!signal.aborted) sendMappedError(reply, req, error);
+    }
+  }, req));
+  mountRoute(app, failedRunRecoveryRoute);
   const ingressRead = defineRoute({ method: 'GET', path: '/sessions/{session_id}/prompts/{prompt_id}',
     params: sessionIdParamSchema.extend({ prompt_id: z.string().min(1).max(256) }),
     querystring: z.object({ admission: z.literal('durable'), agent_id: z.string().min(1).optional() }),
@@ -840,6 +860,8 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
     [ErrorCode.AUTH_MODEL_NOT_RESOLVED]: { detailsSchema: authModelDetailsSchema },
     [ErrorCode.SESSION_NOT_FOUND]: {},
     [ErrorCode.PROMPT_ID_CONFLICT]: {},
+    [ErrorCode.MESSAGE_ACTION_UNAVAILABLE]: {},
+    [ErrorCode.SESSION_BUSY]: { detailsSchema: z.object({ recovery: z.enum(['busy', 'unverified']) }) },
     [ErrorCode.PROMPT_ALREADY_COMPLETED]: { dataSchema: z.object({ aborted: z.literal(false) }) },
     [ErrorCode.WORK_ADMISSION_FENCED]: {},
   };
@@ -871,7 +893,8 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
       if (ingressExecution !== undefined) throw error;
       const bootstrap = core.accessor.get(IBootstrapService);
       const outboxManaged = bootstrap.getEnv('KIKI_RUNTIME_MANAGED') === '1' || bootstrap.getEnv('KIKI_DESKTOP_BUNDLED') === '1';
-      if (sessionAccessToken(req) === undefined && isError2(error) && error.code === ErrorCodes.WORK_ADMISSION_FENCED && req.body.prompt_id !== undefined && outboxManaged) {
+      if (req.body.failed_turn_recovery === undefined && sessionAccessToken(req) === undefined && isError2(error) &&
+          error.code === ErrorCodes.WORK_ADMISSION_FENCED && req.body.prompt_id !== undefined && outboxManaged) {
         try {
           const body = { ...req.body, admission: undefined };
           const live = core.accessor.get(ISessionManager).get(req.params.session_id);
@@ -1028,6 +1051,25 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
             return projectPromptRetryReceipt(retryPromptId, receipt, req.body.content);
           }
         }
+        const recovery = req.body.failed_turn_recovery;
+        let ingressProof: Awaited<ReturnType<PromptIngress['checkRecovery']>> | undefined;
+        if (recovery !== undefined) {
+          const tasks = resolved.accessor.get(IAgentTaskService);
+          if (tasks.hasUnfinishedWork(true) && !tasks.hasUnfinishedWork(false)) {
+            const restoration = tasks.resumeRestoration?.();
+            if (restoration !== undefined) await (signal === undefined ? restoration : abortable(restoration, signal));
+          }
+          const result = transcriptService === undefined ? { kind: 'unverified' as const }
+            : await readFailedRunRecovery(core, transcriptService, ingress, session_id,
+              { ...recovery, agent_id: resolved.agentId }, signal ?? new AbortController().signal, async (agentId) => {
+                ingressProof = await ingress.checkRecovery(session_id, agentId, signal);
+                return ingressProof;
+              });
+          if (result.kind !== 'eligible') {
+            throw new Error2(result.kind === 'stale' ? ErrorCodes.MESSAGE_ACTION_UNAVAILABLE : ErrorCodes.SESSION_BUSY,
+              'The failed turn cannot be recovered now.', { details: { recovery: result.kind } });
+          }
+        }
         const submittedContent = await subphase('media_and_refs', async () => {
           if (req.body.skills !== undefined) await assertActivatableSkills(session.accessor.get(ISessionSkillCatalog), req.body.skills);
           if (isPlainTextOnly) return req.body.content;
@@ -1077,10 +1119,18 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
             });
           }
           reservation = reservePrompt(resolved.prompt, req.body.prompt_id, retryPromptId !== undefined || req.query.receipt === 'true', retryFingerprint, {
-            waitForLaunch: req.query.receipt === 'true' || ingressExecution !== undefined || effectiveDeliveryMode === 'steer' ? false : undefined,
+            waitForLaunch: recovery !== undefined || req.query.receipt === 'true' || ingressExecution !== undefined || effectiveDeliveryMode === 'steer' ? false : undefined,
             nativeSteer: effectiveDeliveryMode === 'steer' && (resolved.profile.data().executorId ?? 'native') === 'native'
               ? { turnId: steerTarget?.turnId, preemptForeground: req.body.preempt_foreground } : undefined,
             contentRanges: retryContentRanges,
+            validateAdmission: recovery === undefined ? undefined : (willQueue) => {
+              signal?.throwIfAborted();
+              const current = liveRecoveryState(session, resolved.agent);
+              if (willQueue || current.busy) throw new Error2(ErrorCodes.SESSION_BUSY, 'The target agent is busy.');
+              if (current.lastEnded?.turnId !== recovery.turn_id || current.lastEnded.reason !== 'failed') {
+                throw new Error2(ErrorCodes.MESSAGE_ACTION_UNAVAILABLE, 'The failed turn changed before recovery.');
+              }
+            },
             parentReceiptManaged: resolved.agentId !== MAIN_AGENT_ID,
           });
           return { parts: nextParts };
@@ -1216,12 +1266,14 @@ export function registerPromptsRoutes(app: RouteHost, core: Scope, transcriptSer
           }
           let handle: PromptHandle;
           try {
-            handle = await subphase('reservation_submit', () => admission.reservation.submit({
+            const submitReservation = () => admission.reservation.submit({
               role: 'user',
               content: parts,
               toolCalls: [],
               origin: token === undefined ? { kind: 'user' } : { kind: 'user', via: { client: token.client.name, channel: token.channel } },
-            }, execution, deferredDisabledTools, req.body.append_timing));
+            }, execution, deferredDisabledTools, req.body.append_timing);
+            handle = await subphase('reservation_submit', () => ingressProof === undefined ? submitReservation()
+              : ingress.commitRecovery(ingressProof, resolved.agentId, submitReservation, signal));
           } catch (submitError) {
             waitObserver?.dispose();
             waitObserver = undefined;
@@ -1671,6 +1723,7 @@ function resolveEffectiveDeliveryMode(
   req: { params: { session_id: string }; body: z.infer<typeof promptSubmissionSchema> },
 ): z.infer<typeof promptSubmissionSchema>['delivery_mode'] {
   if (req.body.delivery_mode !== undefined) return req.body.delivery_mode;
+  if (req.body.failed_turn_recovery !== undefined) return undefined;
   if (req.body.append_timing !== undefined) return undefined;
   if (sessionAccessToken(req)?.channel !== 'terminal') return undefined;
   const liveAgent = core.accessor.get(ISessionManager).get(req.params.session_id)
@@ -2040,6 +2093,7 @@ const PROMPT_ERROR_SPEC: MappedErrorSpec = {
     'prompt.not_found': ErrorCode.PROMPT_NOT_FOUND,
     'prompt.id_conflict': ErrorCode.PROMPT_ID_CONFLICT,
     'session.busy': ErrorCode.SESSION_BUSY,
+    [ErrorCodes.MESSAGE_ACTION_UNAVAILABLE]: ErrorCode.MESSAGE_ACTION_UNAVAILABLE,
     'request.invalid': ErrorCode.VALIDATION_FAILED,
     'validation.failed': ErrorCode.VALIDATION_FAILED,
     'config.invalid': ErrorCode.VALIDATION_FAILED,
@@ -2049,6 +2103,12 @@ const PROMPT_ERROR_SPEC: MappedErrorSpec = {
   custom: (err, requestId, reply, req) => {
     if (!isError2(err)) return false;
     switch (err.code) {
+      case ErrorCodes.SESSION_BUSY: {
+        const recovery = (err.details as { recovery?: unknown } | undefined)?.recovery;
+        if (recovery !== 'busy' && recovery !== 'unverified') return false;
+        reply.send({ ...errEnvelope(ErrorCode.SESSION_BUSY, err.message, requestId), details: { recovery } });
+        return true;
+      }
       case 'prompt.already_completed':
         reply.send({
           code: ErrorCode.PROMPT_ALREADY_COMPLETED,

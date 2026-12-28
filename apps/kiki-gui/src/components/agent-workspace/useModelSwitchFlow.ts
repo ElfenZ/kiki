@@ -34,6 +34,7 @@ import type {
 } from '../../lib/client';
 import { FailedRunSwitchError, UnconfirmedRecoveryError, failedRunSwitchModeAllowed, switchAndRecoverFailedRun,
   type FailedRunRecoveryResult, type FailedRunTarget } from '../../lib/failedRunRecovery';
+import { heldAfterSwitch } from '../timeline/recoveryAttempts';
 import { useModelPickerMemory } from '../../lib/modelPickerMemory';
 import { pushToast } from '../../lib/toasts';
 import { useOptionalConnection } from '../../state/connection';
@@ -504,7 +505,11 @@ export function useModelSwitchFlow({
           modelSwitches.refresh();
           void queryClient.invalidateQueries({ queryKey: ['sessions'] });
           setDialog(undefined);
-          if (result === 'stale') return false;
+          if (result !== 'submitted') {
+            // Held back before the switch: say that neither happened.
+            pushToast({ tone: 'error', text: t(`modelSwitch.retry.${result}`) });
+            return false;
+          }
           record(choice.toModel);
         } else {
           let receipt: ModelSwitchReceipt;
@@ -589,8 +594,12 @@ export function useModelSwitchFlow({
               modelSwitches.refresh();
               void queryClient.invalidateQueries({ queryKey: ['sessions'] });
             }
+            const held = heldAfterSwitch(detail);
             const key = error instanceof UnconfirmedRecoveryError && detail.reason === 'afterSwitch'
-              ? 'modelSwitch.retry.afterSwitchUnconfirmed' : `modelSwitch.retry.${detail.reason}` as const;
+              ? 'modelSwitch.retry.afterSwitchUnconfirmed'
+              : held === 'busy' ? 'modelSwitch.retry.afterSwitchBusy'
+              : held === 'unverified' ? 'modelSwitch.retry.afterSwitchUnverified'
+              : `modelSwitch.retry.${detail.reason}` as const;
             pushToast({ tone: 'error', text: t(key, { model: detail.model ?? choice.toModel }) });
             return false;
           }

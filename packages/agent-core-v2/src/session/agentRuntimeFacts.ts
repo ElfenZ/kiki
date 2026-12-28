@@ -7,7 +7,9 @@ import { logicalByteSize, readLogicalBytes } from '#/persistence/coldSegmentLog'
 import { event2FromRecord } from '#/app/event/event2';
 import { tokenCountingKey } from '#/agent/tokenCounting/tokenCountingOps';
 import { AgentModelSwitch } from '#/agent/modelSwitch/modelSwitchEvent';
-import { turnKey } from '#/agent/loop/turnOps';
+import { hasUnfinishedTurn, turnKey } from '#/agent/loop/turnOps';
+import { promptQueueKey } from '#/agent/prompt/promptService';
+import { modelSwitchQueueKey } from '#/agent/prompt/modelSwitchQueueOps';
 import { panelAccountingKey, type PanelAccountingState } from '#/agent/usage/panelAccounting';
 import { AGENT_WIRE_RECORD_KEY, isWireRecord } from '#/wire/record';
 import { agentScopeOf, sessionScopeOf, workspacePersistenceScope } from '#/workspace/sessionLifecycle/internal/addressing';
@@ -45,6 +47,7 @@ export interface PersistedAgentRuntimeFacts {
   readonly complete: boolean;
   readonly fromCheckpoint?: boolean;
   readonly controls?: PersistedAgentRuntimeControls;
+  readonly recovery?: { readonly lastEnded: ReturnType<typeof turnKey.initial>['lastEnded']; readonly busy: boolean };
   readonly status?: {
     readonly permissionMode: PermissionMode;
     readonly permissionConfigured: boolean;
@@ -56,10 +59,13 @@ export interface PersistedAgentRuntimeFacts {
 const KEYS = [tokenCountingKey, turnKey, panelAccountingKey] as const;
 const CONTROL_KEYS = [permissionModeKey, permissionModeConfiguredKey, planKey, runtimeBindingKey] as const;
 const STATUS_KEYS = [permissionModeKey, permissionModeConfiguredKey, planKey, runtimeBindingKey, contextMemoryKey] as const;
-const ALL_KEYS = [...KEYS, ...STATUS_KEYS] as const;
+const RECOVERY_KEYS = [promptQueueKey, modelSwitchQueueKey] as const;
+const RECOVERY_KEY_NAMES = new Set<string>(RECOVERY_KEYS.map(key => key.name));
+const ALL_KEYS = [...KEYS, ...STATUS_KEYS, ...RECOVERY_KEYS] as const;
 const CONTROL_KEY_NAMES = new Set<string>(CONTROL_KEYS.map(key => key.name));
 const FOLDS = ALL_KEYS.map(key => ({ key, folds: new Map([...expandedStateFolds(key)].map(([event, fold]) => [event.type, { event, fold }])) }));
-const BASE_FOLD_TYPES = new Set<string>(FOLDS.filter(entry => entry.key !== contextMemoryKey && !CONTROL_KEY_NAMES.has(entry.key.name)).flatMap(entry => [...entry.folds.keys()]));
+const BASE_FOLD_TYPES = new Set<string>(FOLDS.filter(entry => entry.key !== contextMemoryKey && !CONTROL_KEY_NAMES.has(entry.key.name) && !RECOVERY_KEY_NAMES.has(entry.key.name)).flatMap(entry => [...entry.folds.keys()]));
+const RECOVERY_FOLD_TYPES = FOLDS.filter(entry => RECOVERY_KEY_NAMES.has(entry.key.name)).flatMap(entry => [...entry.folds.keys()]);
 const CONTROL_FOLD_TYPES = new Set<string>([...BASE_FOLD_TYPES, 'permission.set_mode', ...FOLDS.filter(entry => CONTROL_KEY_NAMES.has(entry.key.name)).flatMap(entry => [...entry.folds.keys()])]);
 const STATUS_FOLD_TYPES = new Set<string>([...CONTROL_FOLD_TYPES, ...FOLDS.filter(entry => entry.key === contextMemoryKey).flatMap(entry => [...entry.folds.keys()])]);
 const BYTE_BUDGET = 8 << 20;
@@ -81,7 +87,7 @@ export async function readPersistedAgentRuntimeFacts(
   agentId: string,
   metadata?: AgentMeta,
   signal?: AbortSignal,
-  options?: { readonly includeStatus?: boolean; readonly includeControls?: boolean; readonly sessionScope?: string },
+  options?: { readonly includeStatus?: boolean; readonly includeControls?: boolean; readonly includeRecovery?: boolean; readonly sessionScope?: string },
 ): Promise<PersistedAgentRuntimeFacts> {
   signal?.throwIfAborted();
   const storage = 'accessor' in host ? host.accessor.get(IFileSystemStorageService) : host.storage;
@@ -111,7 +117,8 @@ export async function readPersistedAgentRuntimeFacts(
   };
   const includeStatus = options?.includeStatus === true;
   const includeControls = includeStatus || options?.includeControls === true;
-  const cacheKey = includeStatus ? `${scope}:status` : includeControls ? `${scope}:controls` : scope;
+  const includeRecovery = options?.includeRecovery === true;
+  const cacheKey = `${scope}${includeStatus ? ':status' : includeControls ? ':controls' : ''}${includeRecovery ? ':recovery' : ''}`;
   const cached = cache.get(cacheKey);
   if (
     cached?.size === size &&
@@ -120,9 +127,11 @@ export async function readPersistedAgentRuntimeFacts(
     cached.contextTokens === metadata?.contextTokens
   ) return wait(cached.promise);
   const read = async (): Promise<PersistedAgentRuntimeFacts> => {
-    const keys = includeStatus ? [...KEYS, ...STATUS_KEYS] : includeControls ? [...KEYS, ...CONTROL_KEYS] : KEYS;
+    const baseKeys = includeStatus ? [...KEYS, ...STATUS_KEYS] : includeControls ? [...KEYS, ...CONTROL_KEYS] : KEYS;
+    const keys = includeRecovery ? [...baseKeys, ...RECOVERY_KEYS] : baseKeys;
     const checkpoint = await readPersistedAgentCheckpoint(docs, storage, scope, size, mtime ?? 0, new Set(keys.map(key => key.name)), workers);
-    const usable = checkpoint !== undefined && KEYS.every(key => checkpoint.states.has(key.name));
+    const requiredKeys = includeRecovery ? [...KEYS, ...RECOVERY_KEYS] : KEYS;
+    const usable = checkpoint !== undefined && requiredKeys.every(key => checkpoint.states.has(key.name));
     const start = usable ? checkpoint.offset : 0;
     if (size - start > BYTE_BUDGET) return fallback;
     const states = usable ? checkpoint.states : new Map<string, unknown>(keys.map(key => [key.name, key.initial()]));
@@ -137,7 +146,8 @@ export async function readPersistedAgentRuntimeFacts(
     let permissionConfigured = controlsComplete && states.get(permissionModeConfiguredKey.name) === true;
     let valid = true;
     let tokensSeen = usable;
-    const relevantTypes = statusComplete ? STATUS_FOLD_TYPES : controlsComplete ? CONTROL_FOLD_TYPES : BASE_FOLD_TYPES;
+    const baseTypes = statusComplete ? STATUS_FOLD_TYPES : controlsComplete ? CONTROL_FOLD_TYPES : BASE_FOLD_TYPES;
+    const relevantTypes = includeRecovery ? new Set([...baseTypes, ...RECOVERY_FOLD_TYPES]) : baseTypes;
     const foldLine = (line: string) => {
       if (line.length === 0) return;
       const trimmedEnd = line.endsWith('\r') ? line.length - 1 : line.length;
@@ -154,6 +164,7 @@ export async function readPersistedAgentRuntimeFacts(
       for (const { key, folds } of FOLDS) {
         if (key === contextMemoryKey && !statusComplete) continue;
         if (CONTROL_KEY_NAMES.has(key.name) && !controlsComplete) continue;
+        if (RECOVERY_KEY_NAMES.has(key.name) && !includeRecovery) continue;
         const entry = folds.get(record.type);
         if (entry === undefined) continue;
         const event = event2FromRecord(entry.event, record);
@@ -209,10 +220,19 @@ export async function readPersistedAgentRuntimeFacts(
       planGate: planState.gate,
       runtimeBinding: states.get(runtimeBindingKey.name) as RuntimeBinding | undefined,
     } : undefined;
+    const turns = states.get(turnKey.name) as ReturnType<typeof turnKey.initial>;
+    const promptQueue = states.get(promptQueueKey.name) as ReturnType<typeof promptQueueKey.initial> | undefined;
+    const switches = states.get(modelSwitchQueueKey.name) as ReturnType<typeof modelSwitchQueueKey.initial> | undefined;
+    const recovery = includeRecovery && promptQueue !== undefined && switches !== undefined ? {
+      lastEnded: turns.lastEnded,
+      busy: hasUnfinishedTurn(turns) || promptQueue.order.length > 0 ||
+        [...switches.values()].some(({ receipt }) => receipt.state === 'pending' || receipt.state === 'preparing'),
+    } : undefined;
     return {
       contextTokens: tokensSeen ? tokenState.tokens : metadata?.contextTokens,
       measuredTokens: tokensSeen ? tokenState.anchors.findLast(anchor => anchor.measured)?.tokens : undefined,
-      turnCount: (states.get(turnKey.name) as ReturnType<typeof turnKey.initial>).nextTurnId,
+      turnCount: turns.nextTurnId,
+      recovery,
       panelAccounting: states.get(panelAccountingKey.name) as PanelAccountingState,
       complete: true,
       fromCheckpoint: usable && start === size,

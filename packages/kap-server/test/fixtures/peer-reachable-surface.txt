@@ -38,6 +38,7 @@ REST personaSettingsApply: POST /sessions/{sessionId}/persona-settings
 REST goal: GET /sessions/{sessionId}/goal
 REST messages: GET /sessions/{sessionId}/messages
 REST stoppedPrompt: GET /sessions/{sessionId}/stopped-prompts/{promptId}
+REST failedRunRecovery: GET /sessions/{sessionId}/failed-run-recovery
 REST messageEdit: POST /sessions/{sessionId}/messages/{messageId}:edit
 REST messageRegenerate: POST /sessions/{sessionId}/messages/{messageId}:regenerate
 REST agentMessageEdit: POST /sessions/{sessionId}/agents/{agentId}/messages/{messageId}:edit

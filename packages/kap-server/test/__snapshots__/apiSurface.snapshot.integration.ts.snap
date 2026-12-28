@@ -958,6 +958,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     ],
     [
       "GET",
+      "/api/sessions/{session_id}/failed-run-recovery",
+    ],
+    [
+      "GET",
       "/api/sessions/{session_id}/fs/{*}",
     ],
     [
@@ -1031,6 +1035,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "GET",
       "/api/sessions/{session_id}/status",
+    ],
+    [
+      "GET",
+      "/api/sessions/{session_id}/stopped-prompts/{prompt_id}",
     ],
     [
       "GET",
@@ -2503,6 +2511,10 @@ exports[`API surface snapshot > matches the documented v2 route table and meta e
     [
       "POST",
       "/api/sessions/{session_id}/ssh/approvals/{approval_id}",
+    ],
+    [
+      "POST",
+      "/api/sessions/{session_id}/tasks:recover/{task_id}",
     ],
     [
       "POST",

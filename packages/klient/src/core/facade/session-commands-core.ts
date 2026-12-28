@@ -2,7 +2,7 @@ import type {
   ApprovalResolveRequest, ApprovalResolveResult, CancelTaskQuery, CreateSessionBranchRequest,
   CreateSessionBranchResponse, DiscardSessionBranchRequest, DiscardSessionBranchResponse,
   EditMessageRequest, FoldSessionBranchRequest, FoldSessionBranchResponse, ForkSessionRequest,
-  MessageActionResponse,
+  FailedRunRecoveryQuery, FailedRunRecoveryResponse, MessageActionResponse,
   PromptAbortResponse, PromptMoveRequest, PromptMoveResult, PromptReplaceRequest, PromptReplaceResult, PromoteAgentRequest,
   PromptSteerRequest, PromptSteerResult, PromptTimingRequest, PromptTimingResult, PromptHoldRequest, PromptHoldResult, TurnAbortResponse,
   PromptSubmission, PromptSubmitResult, QuestionDismissResult, QuestionResolveRequest,
@@ -27,6 +27,7 @@ export interface SessionCommandsFacade {
   promoteAgent(agentId: string, body?: PromoteAgentRequest, options?: CallOptions): Promise<Session>;
   abort(promptId: string, agentId?: string, queuedOnly?: boolean): Promise<PromptAbortResponse>;
   abortTurn(turnId: number): Promise<TurnAbortResponse>;
+  readFailedRunRecovery(query: FailedRunRecoveryQuery, options?: CallOptions): Promise<FailedRunRecoveryResponse>;
   readStoppedPrompt(promptId: string, agentId?: string, options?: CallOptions): Promise<StoppedPromptResponse>;
   move(promptId: string, body: PromptMoveRequest, agentId?: string): Promise<PromptMoveResult>;
   replace(promptId: string, body: PromptReplaceRequest, agentId?: string): Promise<PromptReplaceResult>;
@@ -85,6 +86,7 @@ export function createSessionCommandsFacadeCore(
     promoteAgent: (target, body = {}, options) => invoke('promoteAgent', { target, body }, options),
     abort: (target, agentId, queuedOnly) => invoke('abort', queuedOnly ? { target, query: { agent_id: agentId === 'main' ? undefined : agentId, queued_only: 'true' } } : agentScoped(target, agentId)),
     abortTurn: (turnId) => invoke('abortTurn', { target: String(turnId) }),
+    readFailedRunRecovery: (query, options) => invoke('readFailedRunRecovery', { query }, options),
     readStoppedPrompt: (target, agentId, options) => invoke('readStoppedPrompt', agentScoped(target, agentId), options),
     move: (target, body, agentId) => invoke('move', { ...agentScoped(target, agentId), body }),
     replace: (target, body, agentId) => invoke('replace', { ...agentScoped(target, agentId), body }),
